@@ -167,34 +167,26 @@ struct PendingControlHit {
 }
 
 impl Request {
-    pub(super) fn background_needs_fresh_hit(&self, generation: u64, state: &InputState) -> bool {
-        self.background.is_some()
-            && self.view.is_some_and(|view| state.shows(view))
-            && matches!(self.action, PageInput::Press { generation: Some(previous), .. }
-            | PageInput::Release { generation: Some(previous), .. }
-            | PageInput::Anchor { generation: Some(previous), .. } if previous != generation)
-    }
-
-    pub(super) fn refresh_background_hit(
-        &mut self, frame: &HitView, current: u64, state: &InputState,
-    ) {
+    /// The page can change or scroll before it hears of a click. The click
+    /// still counts when the last view has the same thing at its place.
+    pub(super) fn refresh_background_hit(&mut self, frame: &HitView, current: Option<u64>) {
         let Some(basis) = self.background else { return; };
-        if frame.generation != Some(current) || frame.revision != basis.revision || frame.paint_refused
-            || frame.scroll != basis.scroll || frame.scroll_x != basis.scroll_x
-            || !self.background_needs_fresh_hit(current, state)
-        {
-            return;
-        }
+        if frame.generation != current || frame.revision < basis.revision || frame.paint_refused { return; }
         let Some(viewport) = frame.layout.as_deref() else { return; };
-        let element = viewport.element_node_at(basis.x, basis.y);
-        let found = pointer::target_at(viewport, basis.x, basis.y);
+        // Content has moved with the page since then, and fixed content has not.
+        let places = [(basis.x.saturating_add(basis.scroll_x - frame.scroll_x), basis.y),
+            (basis.x, basis.y.saturating_add(frame.scroll - basis.scroll))];
+        let place = places.into_iter().find(|&(x, y)| viewport.element_node_at(x, y) == basis.element).unwrap_or(places[0]);
+        let element = viewport.element_node_at(place.0, place.1);
+        let found = pointer::target_at(viewport, place.0, place.1);
         match &mut self.action {
-            PageInput::Press { generation, target, rect, .. } if *target == found && element == basis.element => {
+            PageInput::Press { generation, target, rect, x, y, .. } if *target == found && element == basis.element => {
                 if let Some(rect) = rect {
                     let Some(fresh) = viewport.control(rect.node) else { return; };
                     *rect = FieldPlace::of(&fresh);
                 }
-                *generation = Some(current);
+                (*x, *y) = place;
+                *generation = current;
             }
             // The handlers of the press can replace the content under the
             // mouse. A release on plain content goes to what is there now.
@@ -203,16 +195,18 @@ impl Request {
                 if *target == found || matches!((*target, found),
                     (Target::Content(_) | Target::Background, Target::Content(_) | Target::Background)) =>
             {
-                *generation = Some(current);
+                *generation = current;
                 *target = found;
                 if let Some(pointer) = pointer { pointer.node = element; }
             }
             PageInput::Anchor { generation, node, pointer, .. } if found == Target::Link(*node) => {
-                *generation = Some(current);
+                *generation = current;
                 if let Some(pointer) = pointer { pointer.node = element; }
             }
-            _ => {}
+            _ => return,
         }
+        // The view of the click may be left now.
+        self.view = None;
     }
 
     pub(super) fn key_down_for_text(&self) -> Option<InputId> {
@@ -3394,8 +3388,6 @@ form.onformdata = function(e) {
                 element: frame.viewport.element_node_at(x, y), x, y };
             let page_key = app.native_page_key().unwrap();
             let (left, view) = (ShownView(1), ShownView(2));
-            let mut state = InputState::default();
-            state.leave_views(1);
             let request = |background| Request {
                 id: InputId { page_key, sequence: 1 },
                 action: PageInput::Press { generation: before, target,
@@ -3416,23 +3408,32 @@ form.onformdata = function(e) {
             let frame = app.native_input_frame().unwrap();
             let fresh = frame.dom_generation.unwrap();
             let mut unchanged = request(basis);
-            unchanged.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh, &state);
+            unchanged.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), Some(fresh));
             assert_eq!(generation(&unchanged), Some(fresh));
             let mut superseded = request(BackgroundHit { revision: basis.revision + 1, ..basis });
-            superseded.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh, &state);
+            superseded.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), Some(fresh));
             assert_eq!(generation(&superseded), before);
-            let mut cancelled = request(basis);
-            cancelled.view = Some(left);
-            cancelled.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), fresh, &state);
-            assert_eq!(generation(&cancelled), before);
+            // The window has left the view of the click since then.
+            let mut late = request(basis);
+            late.view = Some(left);
+            late.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), Some(fresh));
+            assert_eq!((generation(&late), late.view.is_none()), (Some(fresh), true));
+            // Nothing is known about a page that is leaving or was not drawn.
+            for (current, refused) in [(None, false), (before, false), (Some(fresh), true)] {
+                let mut unknown = request(basis);
+                let mut view = HitView::of(frame, Some(frame.viewport.clone()));
+                view.paint_refused = refused;
+                unknown.refresh_background_hit(&view, current);
+                assert_eq!((generation(&unknown), unknown.view.is_some()), (before, true));
+            }
 
             evaluate(app, "document.getElementById('cover').style.display='block';");
             drive(app, &|app| app.displayed_input_target(x, window_y)
                 .is_some_and(|(_, target, _)| matches!(target, Target::Control(_))));
             let frame = app.native_input_frame().unwrap();
             let mut covered = request(basis);
-            covered.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), frame.dom_generation.unwrap(), &state);
-            assert_eq!(generation(&covered), before);
+            covered.refresh_background_hit(&HitView::of(frame, Some(frame.viewport.clone())), frame.dom_generation);
+            assert_eq!((generation(&covered), covered.view.is_some()), (before, true));
         }).unwrap();
     }
 
