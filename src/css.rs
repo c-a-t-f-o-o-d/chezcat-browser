@@ -1026,6 +1026,8 @@ struct Compound {
     relational: Vec<Vec<Selector>>,
     structural:Vec<structural::Predicate>,
     facts: Vec<facts::Fact>,
+    // Only `:active` and `:hover`, and outside of every function.
+    bare_action: bool,
 }
 
 #[derive(Debug)]
@@ -3209,6 +3211,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
             relational: Vec::new(),
             structural:Vec::new(),
             facts: Vec::new(),
+            bare_action: false,
         };
         let mut typed = false;
         let mut space = selector_names::Space::Unnamed;
@@ -3329,6 +3332,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
         let mut behind = position;
         skip_selector_space(bytes, &mut behind);
         if free_subject && !typed && behind == bytes.len() { part.namespace = None; }
+        part.bare_action = depth == 0 && !typed && target == SelectorTarget::Element && facts::bare_action(&part);
         parts.push(part);
         let separated = skip_selector_space(bytes, &mut position);
         if position == bytes.len() {
@@ -3728,7 +3732,8 @@ fn matches_selector_target(
         if compound.target && context.doc.fragment_target.get() != Some(node) {
             return false;
         }
-        if compound.hover && !context.interaction_matches(context.doc.native_hover.get(),node,true,budget){return false;}
+        if compound.hover && !context.hovered(node, budget) { return false; }
+        if compound.bare_action && quirks && !context.fact(&facts::Fact::Link, node, budget) { return false; }
         if compound.focus {if !context.focus_matches(node,false,budget){return false;}}
         else if compound.focus_within && !context.focus_matches(node,true,budget){return false;}
         for predicate in &compound.structural{if !predicate.matches(context,node,budget){return false;}}

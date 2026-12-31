@@ -163,6 +163,77 @@ fn a_press_activates_an_element_with_all_that_hold_it_and_the_control_of_its_lab
 }
 
 #[test]
+fn the_pointer_hovers_an_element_with_all_that_hold_it_and_the_control_of_its_label() {
+    // The example of the standard, and labels around their control.
+    let doc = page("<p id=p><label id=l for=c><input id=a></label><span id=b><input id=c></span></p>\
+        <label id=i><b id=j>x</b><input id=k type=hidden><select id=m></select><input id=n></label><label id=o for=p><b id=q>x</b></label>");
+    let id = |name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
+    for (over, found) in [("a", "p l a c"), ("c", "p b c"), ("j", "i j m"), ("n", "i m n"), ("q", "o q"), ("b", "p b")] {
+        doc.native_hover.set(Some(id(over)));
+        assert_eq!(ids(&doc, "[id]:HOVER"), found, "{over}");
+        assert_eq!(ids(&doc, "[id]:not(:hover)").split(' ').count() + found.split(' ').count(), 12, "{over}");
+    }
+    doc.native_hover.set(None);
+    assert_eq!(ids(&doc, ":hover"), "");
+}
+
+#[test]
+fn many_controls_find_the_hovered_label_in_one_walk() {
+    let mut doc = page(&format!("<style>input:hover{{color:red}}input:active{{width:9px}}</style><label for=last><b id=over>x</b></label>{}<input id=last>", "<input>".repeat(4_000)));
+    let id = |doc: &Document, name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
+    let (over, last) = (id(&doc, "over"), id(&doc, "last"));
+    doc.native_hover.set(Some(over));
+    let styles = compute(&doc, &HashMap::new());
+    assert_eq!((styles[last].color, styles[last - 1].color), (0xff0000, styles[0].color));
+    assert_ne!(styles[last].width, Length::Px(9.));
+    // A press is kept apart from the pointer.
+    doc.native_hover.set(None);
+    doc.press(Some(over), crate::html::user_action::By::Pointer);
+    let styles = compute(&doc, &HashMap::new());
+    assert_eq!((styles[last].width.clone(), styles[last].color), (Length::Px(9.), styles[0].color));
+    doc.mode = crate::html::DocumentMode::Quirks;
+    assert_eq!(compute(&doc, &HashMap::new())[last].width, Length::Px(9.));
+}
+
+#[test]
+fn a_bare_hover_or_press_matches_links_alone_in_quirks_mode() {
+    let markup = "<html id=h><body id=y><div id=d class=k><a id=a href=x><b id=b>x</b></a><a id=n>x</a></div></body></html>";
+    let quirks = crate::html::parse(markup);
+    let strict = crate::html::parse(&format!("<!doctype html>{markup}"));
+    let limited = crate::html::parse(&format!("<!doctype html public '-//W3C//DTD XHTML 1.0 Transitional//EN'>{markup}"));
+    for (doc, old) in [(&quirks, true), (&strict, false), (&limited, false)] {
+        assert_eq!(selector_names::quirks(doc), old);
+        let id = |name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
+        doc.native_hover.set(Some(id("b")));
+        doc.press(Some(id("b")), crate::html::user_action::By::Pointer);
+        let all = "h y d a b";
+        for name in [":hover", ":active", ":hover:active", ":active:hover:hover"] {
+            // Alone it is meant for links.
+            assert_eq!(ids(doc, name), if old { "a" } else { all }, "{name}");
+            assert_eq!(ids(doc, &format!("div {name}")), if old { "a" } else { "a b" }, "{name}");
+            assert_eq!(ids(doc, &format!("{name} > b")), "b", "{name}");
+            assert_eq!(ids(doc, &format!("{name} > a")), if old { "" } else { "a n" }, "{name}");
+            // Everything else in the compound ends that, and so does a function.
+            for whole in ["*NAME", "[id]NAME", ":is(NAME)", ":where(NAME)", ":not(:not(NAME))", "NAME:not(p)", "NAME:nth-child(n)", "NAME:lang(\"\")"] {
+                assert_eq!(ids(doc, &whole.replace("NAME", name)), all, "{whole} {name}");
+            }
+            for (whole, found) in [("divNAME", "d"), (".kNAME", "d"), ("#dNAME", "d"), (":rootNAME", "h"), ("NAME:any-link", "a"), (":has(> NAME)", "h y d a"), ("bNAME", "b")] {
+                assert_eq!(ids(doc, &whole.replace("NAME", name)), found, "{whole} {name}");
+            }
+        }
+        doc.native_hover.set(Some(id("n")));
+        assert_eq!(ids(doc, ":hover"), if old { "" } else { "h y d n" });
+    }
+}
+
+#[test]
+fn a_bare_hover_with_a_pseudo_element_matches_everything_in_quirks_mode() {
+    for (selector, bare) in [(":hover", true), (":active", true), (":hover::before", false), (":hover:after", false), (":hover .a::before", true), (":focus-visible", false), (":active:focus", false)] {
+        assert_eq!(parse_selector(selector).unwrap().parts[0].bare_action, bare, "{selector}");
+    }
+}
+
+#[test]
 fn a_shown_focus_belongs_to_the_focused_element_alone() {
     let doc = page("<div id=a><button id=b>x</button></div><input id=c>");
     let id = |name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
