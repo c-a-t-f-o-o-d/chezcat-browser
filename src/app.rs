@@ -114,6 +114,8 @@ fn redact_activity_export_text(value: &str) -> String {
 
 #[path = "app_observations.rs"]
 mod observations;
+#[path = "app_page_report.rs"]
+mod page_report;
 #[path = "app_keyboard.rs"]
 pub(crate) mod keyboard;
 #[path="app_script_requests.rs"]
@@ -418,6 +420,8 @@ pub struct App {
     last_failed_navigation: Option<String>,
     scripts_enabled: bool,
     script_report_requested: bool,
+    /// The timers of the page do not run now.
+    timers_rest: bool,
     images_enabled: bool,
     bookmark_bar_visible: bool,
     profile: crate::profile::View,
@@ -599,6 +603,7 @@ impl App {
             last_failed_navigation: None,
             scripts_enabled: true,
             script_report_requested: cfg!(test),
+            timers_rest: false,
             images_enabled: true,
             bookmark_bar_visible: true,
             profile: crate::profile::View::default(),
@@ -1704,7 +1709,10 @@ impl App {
                 None if self.is_loading() || self.scripting.as_ref().is_some_and(|page|page.has_native_script_requests()) => {
                     std::time::Instant::now() + std::time::Duration::from_millis(10)
                 }
-                None => break,
+                None => match self.ask_for_next_turn(deadline) {
+                    Some(due) => due,
+                    None => break,
+                },
             };
             let wait = due
                 .min(deadline)
@@ -2398,6 +2406,9 @@ impl App {
         self.process_media_selection();
         self.apply_history_replacement();
         let script_errors = self.scripting.as_ref().map_or(0, |page| page.error_count());
+        self.count_script_errors(script_errors);
+    }
+    fn count_script_errors(&mut self, script_errors: usize) {
         if script_errors != 0 {
             self.status = format!("JavaScript subset: {script_errors} script error(s). Ctrl+I shows details; Ctrl+J toggles scripting.");
         }
@@ -2832,14 +2843,13 @@ impl App {
         self.toggle_view(View::Resources);
     }
     fn script_activity(&self) -> String {
-        if self.native_page_active() {
-            return self.native_page_frame().and_then(|frame| frame.script_report.as_deref().map(str::to_owned))
-                .unwrap_or_else(|| "Awaiting a completed document activity snapshot.".into());
-        }
         if !self.scripts_enabled {
             "JavaScript is OFF. Ctrl+J enables it and reloads the page.".to_owned()
         } else if let Some(reason) = &self.scripting_blocked {
             format!("JavaScript blocked on this page: {reason}")
+        } else if self.native_page_active() {
+            self.native_page_frame().and_then(|frame| frame.script_report.as_deref().map(str::to_owned))
+                .unwrap_or_else(|| "Awaiting a completed document activity snapshot.".into())
         } else {
             self.scripting
                 .as_ref()
@@ -2869,7 +2879,8 @@ impl App {
             self.events.join("\n\n"),
             self.script_activity(),
         );
-        for error in crate::css::stylesheet_diagnostics(&self.document,&self.styles) {report.push_str(&format!("CSS: {error}\n"));}
+        let sheets = self.page_notes().map_or_else(|| crate::css::stylesheet_diagnostics(&self.document, &self.styles), |notes| notes.sheets.clone());
+        for error in sheets { report.push_str(&format!("CSS: {error}\n")); }
         if let Some(notice) = self.page_limit_notice() { report.push_str(&format!("LAYOUT: {notice}\n")); }
         report.push_str(&self.opacity_paint_report());
         report.push_str(&self.stage_report());

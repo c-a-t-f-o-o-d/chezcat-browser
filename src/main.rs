@@ -43,6 +43,7 @@ mod fonts;
 mod forms;
 mod form_multipart_boundary;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+mod headless;
 mod history;
 mod hpack;
 mod session_history;
@@ -169,7 +170,6 @@ mod x509;
 mod xpath;
 mod zstandard;
 
-use std::io::Write;
 use std::path::PathBuf;
 
 fn main() {
@@ -614,71 +614,25 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     if let Some(zoom) = zoom {
         browser.set_zoom(zoom as f32 / 100.0);
     }
-    let await_views = source_view || resource_view || find.is_some() || inspector_view.is_some();
     let views = desktop_startup::Views { source: source_view, resources: resource_view, find, scroll,
         inspector: inspector_view, inspector_window, width, height, browser: browser_view };
     #[cfg(target_os = "windows")]
     if !headless { return platform::run(browser, address, views); }
-    if let Some(address) = address {
-        browser.open_argument(&address);
-    } else {
-        browser.open_startup_home();
-    }
-    if headless || await_views {
-        browser.wait_for_load();
-    }
-    browser.wait_for_script_timers(std::time::Duration::from_millis(wait_ms as u64));
-    if let (Some(script), Some(output)) = (input_script, input_output) {
-        return browser.run_input_script(&script, &output);
-    }
-    if let Some(path) = activity_report {
-        std::fs::write(&path, browser.activity_report_export())
-            .map_err(|error| format!("Cannot write activity report {}: {error}", path.display()))?;
-    }
-    if !browser.failed {
-        if let Some(path) = save_source {
-            std::fs::write(&path, browser.document_source())
-                .map_err(|error| format!("Cannot write page source {}: {error}", path.display()))?;
+    let wait = std::time::Duration::from_millis(wait_ms as u64);
+    let (Some(script), Some(output)) = (input_script, input_output) else {
+        if !headless {
+            return Err("The desktop window currently targets Windows. Use --render output.ppm to exercise the same engine here.".to_owned());
         }
+        return headless::run(browser, address, views, headless::Outputs { picture: render, activity: activity_report, source: save_source, wait });
+    };
+    // This mode still looks into the page itself, so the page runs here.
+    match address {
+        Some(address) => browser.open_argument(&address),
+        None => browser.open_startup_home(),
     }
-    if headless && render.is_none() {
-        return if browser.failed {
-            Err(browser.status.clone())
-        } else {
-            Ok(())
-        };
-    }
-    views.apply(&mut browser);
-    if let Some(path) = render {
-        if browser.failed {
-            return Err(browser.status.clone());
-        }
-        let canvas = if inspector_window {
-            browser.draw_inspector_window()
-        } else {
-            browser.draw()
-        };
-        if canvas.pixels.is_empty() {
-            return Err("Could not allocate the drawing surface.".to_owned());
-        }
-        let output = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-        let mut out = std::io::BufWriter::new(output);
-        write!(out, "P6\n{} {}\n255\n", canvas.width, canvas.height).map_err(|e| e.to_string())?;
-        for pixel in &canvas.pixels {
-            out.write_all(&[(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8])
-                .map_err(|e| e.to_string())?;
-        }
-        out.flush().map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Err("The requested headless output was not produced.".into())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("The desktop window currently targets Windows. Use --render output.ppm to exercise the same engine here.".to_owned())
-    }
+    browser.wait_for_load();
+    browser.wait_for_script_timers(wait);
+    browser.run_input_script(&script, &output)
 }
 
 fn number(value: Option<std::ffi::OsString>, name: &str) -> Result<i32, String> {

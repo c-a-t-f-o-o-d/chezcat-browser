@@ -337,7 +337,7 @@ impl App {
             || self.initial_fragment_pending()
             || self.native_fragment_focus_pending()
             || page.fragment_scroll_sync == Some(owner);
-        let turns = if !runs { Turns::None } else if moving { Turns::Start } else { Turns::All };
+        let turns = if !runs { Turns::None } else if moving || self.timers_rest { Turns::Start } else { Turns::All };
         #[cfg(test)]
         let turns = if page.test_hold { turns.min(Turns::Start) } else { turns };
         let requests = runs && page.script_history.is_none() && page.scripts.is_none()
