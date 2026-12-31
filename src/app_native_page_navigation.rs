@@ -1018,6 +1018,43 @@ mod tests {
     }
 
     #[test]
+    fn a_late_move_to_a_missing_fragment_leaves_the_status_of_a_new_load() {
+        for framed in [false, true] {
+            let mut session = Session::adopt(Box::new(App::new()), Limits::default())
+                .map_err(|(_, error)| error).unwrap();
+            let window = session.window_ids().next().unwrap();
+            session.with_active(window, |app| {
+                app.scripts_enabled = false;
+                assert!(app.finish_navigation(NavigationKind::New, loaded("page"), false));
+                app.test_wait_for_native_page();
+                let mut fragment = app.location.clone();
+                fragment.fragment = Some("one".into());
+                // Without another load the message is there.
+                app.navigate(fragment.clone());
+                drive(app, |app| app.status == "No anchor named one");
+                app.test_wait_for_native_page();
+                fragment.fragment = Some("two".into());
+                app.navigate(fragment);
+                // The old page has moved already and only its frame is late,
+                // or its whole answer is.
+                if framed {
+                    drive(app, |app| app.location.fragment.as_deref() == Some("two") && !app.native_page.present);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                app.home();
+                let progress = app.status.clone();
+                assert!(progress.starts_with("Loading"), "{progress}");
+                if framed { drive(app, |app| app.native_scroll_fragment().is_none()); }
+                else { drive(app, |app| app.location.fragment.as_deref() == Some("two")); }
+                assert!(app.pending.is_some());
+                assert_eq!((app.status.as_str(), app.address.text()), (progress.as_str(), Location::home().display()), "framed {framed}");
+                app.test_wait_for_native_page();
+                assert_eq!(app.location, Location::home());
+            }).unwrap();
+        }
+    }
+
+    #[test]
     fn native_home_keeps_pending_address_across_outgoing_page_frames() {
         let mut session = Session::adopt(Box::new(App::new()), Limits::default())
             .map_err(|(_, error)| error).unwrap();

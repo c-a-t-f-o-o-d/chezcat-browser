@@ -375,7 +375,19 @@ fn group_label(doc: &Document, node: usize) -> String {
     doc.attr(node, "label").unwrap_or("").chars().take(256).collect()
 }
 
+/// The control that a click on each label works on. A label that names a
+/// meter, an output or a progress bar has none, whatever else is inside of it.
 pub fn label_targets(doc: &Document) -> HashMap<usize, usize> {
+    let mut labels = labeled_elements(doc);
+    labels.retain(|_, element| kind(doc, *element).is_some());
+    labels
+}
+
+/// The element that each label is for: the labeled control.
+/// https://html.spec.whatwg.org/multipage/forms.html#labeled-control
+pub(crate) fn labeled_elements(doc: &Document) -> HashMap<usize, usize> {
+    let labelable = |node: usize| kind(doc, node).map_or_else(
+        || matches!(crate::html::html_name(&doc.nodes[node]), "meter" | "output" | "progress"), |kind| kind != Kind::Hidden);
     // Borrow authoritative native records. DomString ordering compares exact
     // UTF-16 units, so raw IDs and literal replacement characters stay distinct.
     let mut ids = BTreeMap::new();
@@ -412,7 +424,7 @@ pub fn label_targets(doc: &Document) -> HashMap<usize, usize> {
         let target = if let Some(id) = doc.dom_attr(node, "for") {
             ids.get(id)
                 .copied()
-                .filter(|&index| kind(doc, index).is_some_and(|k| k != Kind::Hidden))
+                .filter(|&index| labelable(index))
         } else {
             let mut stack: Vec<_> = doc.nodes[node].children.iter().rev().copied().collect();
             let mut found = None;
@@ -420,7 +432,7 @@ pub fn label_targets(doc: &Document) -> HashMap<usize, usize> {
                 if !active[child] {
                     continue;
                 }
-                if kind(doc, child).is_some_and(|k| k != Kind::Hidden) {
+                if labelable(child) {
                     found = Some(child);
                     break;
                 }

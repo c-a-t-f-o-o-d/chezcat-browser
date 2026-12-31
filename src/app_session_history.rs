@@ -349,7 +349,11 @@ impl App {
             if let Ok(Some(IndicatedPart::Element(node))) = &part {
                 self.arm_native_fragment_focus(page_key, &target.location, entry_revision, *node);
             }
-            self.show_fragment(target.location.fragment, false, part);
+            if !self.another_document_loads() {
+                self.show_fragment(target.location.fragment, false, part);
+            } else if let (Some(fragment), Ok(part)) = (target.location.fragment, part) {
+                self.apply_loading_scroll(Some(LoadingScroll::NamedFragment(fragment, part)));
+            }
         }
     }
 
@@ -477,6 +481,11 @@ impl App {
             }
         }
     }
+
+    /// Whether another document loads. The address, the status and the menus
+    /// belong to it then, and a late answer of the page before it leaves them
+    /// alone.
+    fn another_document_loads(&self) -> bool { self.pending.as_ref().is_some_and(|pending| !pending.committed) }
 
     /// The page went to a fragment for the user. Ask it again when loading can
     /// have changed the place or brought the target.
@@ -624,7 +633,7 @@ impl App {
                         }
                     }
                 }
-                self.apply_fragment_scroll(&fragment, result);
+                if result != layout::FragmentScroll::Missing || !self.another_document_loads() { self.apply_fragment_scroll(&fragment, result); }
                 if self.scroll != rendered_scroll { return true; }
                 self.request_native_presentation();
             }
@@ -667,8 +676,7 @@ impl App {
         // A Home/address request can start between traversal and delivery.
         // Apply the outgoing document's history, leaving the newer check,
         // provisional loader and browser controls alone.
-        let replacing = self.beforeunload.is_some()
-            || self.pending.as_ref().is_some_and(|p| !p.committed);
+        let replacing = self.beforeunload.is_some() || self.another_document_loads();
         if let Some(pending) = self.pending.as_mut().filter(|p| p.committed) {
             pending.location = self.location.clone();
             pending.scroll_target = target.restored_scroll.map(LoadingScroll::Offset);

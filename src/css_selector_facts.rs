@@ -216,7 +216,7 @@ impl MatchContext<'_> {
     fn holds_or_is_labeled(&self, meant: Option<usize>, node: usize, place: impl Fn(&Known) -> &std::cell::OnceCell<Vec<usize>>, budget: &mut usize) -> bool {
         meant.is_some() && (self.interaction_matches(meant, node, true, budget)
             || self.doc.nodes[node].namespace == Namespace::Html
-                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if matches!(tag.as_str(), "button" | "input" | "select" | "textarea"))
+                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if matches!(tag.as_str(), "button" | "input" | "meter" | "output" | "progress" | "select" | "textarea"))
                 && self.meant_by_label(meant, node, place, budget))
     }
 
@@ -231,7 +231,7 @@ impl MatchContext<'_> {
             }
             if found.is_empty() { return Some(found); }
             if !pay(budget, self.doc.nodes.len()) { return None; }
-            let controls = crate::forms::label_targets(self.doc);
+            let controls = crate::forms::labeled_elements(self.doc);
             Some(found.iter().filter_map(|label| controls.get(label).copied()).collect())
         };
         let Some(known) = self.positions.map(|known| place(&known.facts)) else {
