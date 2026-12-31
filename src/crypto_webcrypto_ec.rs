@@ -106,6 +106,31 @@ pub(crate) fn import_ecdsa_raw_public(
     }, usages.to_vec(), KeyMaterial::Public(key_data.to_vec())))
 }
 
+/// Import an uncompressed SEC1 point as a native ECDH public key. The
+/// selected raw branch admits the named curve before its public-key usages.
+/// The browser owns format dispatch, WebIDL conversion and result realms.
+pub(crate) fn import_ecdh_raw_public(
+    named_curve: &str, key_data: &[u8], usages: &[KeyUsage],
+) -> Result<NativeKey, RawImportError> {
+    let verify = match named_curve {
+        "P-256" => crypto_ec::verify_p256_raw,
+        "P-384" => crypto_ec::verify_p384_raw,
+        "P-521" => crypto_ec::verify_p521_raw,
+        _ => return Err(RawImportError::NotSupported),
+    };
+    if !usages.is_empty() {
+        return Err(RawImportError::Syntax);
+    }
+    match verify(key_data, &[0; 32], &[]) {
+        Ok(false) => {},
+        Ok(true) => return Err(RawImportError::Data("Unexpected empty verifier signature.".into())),
+        Err(reason) => return Err(RawImportError::Data(reason)),
+    }
+    Ok(NativeKey::new(true, AlgorithmMetadata {
+        name: "ECDH".into(), hash: None, named_curve: Some(named_curve.into()), length: None,
+    }, Vec::new(), KeyMaterial::Public(key_data.to_vec())))
+}
+
 /// Build a native ECDSA key pair from a matching curve producer. WebIDL
 /// conversion, secure-context checks and Promise ownership stay in the browser.
 pub(crate) fn generate_ecdsa_key_pair(
@@ -706,5 +731,42 @@ mod tests {
             KeyMaterial::Public(vec![0; 65]));
         assert_eq!(derive_ecdh_bits(&private, &malformed, None).unwrap_err().name(),
             "OperationError");
+    }
+
+    #[test]
+    fn raw_ecdh_import_round_trips_generated_peers_into_agreement() {
+        for curve in ["P-256", "P-384", "P-521"] {
+            let (alice_public, alice_private) = generate_ecdh_key_pair(curve, false,
+                &[KeyUsage::DeriveBits]).unwrap();
+            let (bob_public, bob_private) = generate_ecdh_key_pair(curve, false,
+                &[KeyUsage::DeriveBits]).unwrap();
+            let raw = bob_public.with_material(|point| point.to_vec());
+            let imported = import_ecdh_raw_public(curve, &raw, &[]).unwrap();
+            assert_eq!(imported.key_type(), KeyType::Public);
+            assert!(imported.extractable());
+            assert!(imported.usages_view().is_empty());
+            assert_eq!(imported.algorithm_view().name, "ECDH");
+            assert_eq!(imported.algorithm_view().named_curve.as_deref(), Some(curve));
+            assert_eq!(imported.with_material(|point| point.to_vec()), raw);
+            assert_eq!(derive_ecdh_bits(&alice_private, &imported, None),
+                derive_ecdh_bits(&bob_private, &alice_public, None));
+        }
+    }
+
+    #[test]
+    fn raw_ecdh_import_refuses_unknown_curve_usages_and_bad_points() {
+        let point = generator("P-256");
+        assert_eq!(import_ecdh_raw_public("P-999", &point, &[KeyUsage::Sign])
+            .err().unwrap().name(), "NotSupportedError");
+        for usage in [KeyUsage::DeriveBits, KeyUsage::DeriveKey, KeyUsage::Verify] {
+            assert_eq!(import_ecdh_raw_public("P-256", &point, &[usage])
+                .err().unwrap().name(), "SyntaxError");
+        }
+        for bad in [&point[..64], &[0][..], &[2; 65][..], &[4; 65][..]] {
+            assert_eq!(import_ecdh_raw_public("P-256", bad, &[])
+                .err().unwrap().name(), "DataError");
+        }
+        assert_eq!(import_ecdh_raw_public("P-384", &point, &[])
+            .err().unwrap().name(), "DataError");
     }
 }
