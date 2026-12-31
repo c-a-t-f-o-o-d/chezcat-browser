@@ -19,6 +19,9 @@ pub(crate) mod webcrypto_der;
 #[path = "crypto_webcrypto_rsa.rs"]
 pub(crate) mod webcrypto_rsa;
 
+#[path = "crypto_webcrypto_rsa_format.rs"]
+pub(crate) mod webcrypto_rsa_format;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
