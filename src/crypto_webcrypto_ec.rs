@@ -177,6 +177,91 @@ pub(crate) fn generate_ecdh_key_pair(
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum DeriveError {
+    InvalidAccess,
+    NotSupported,
+    Operation(String),
+}
+
+impl DeriveError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::NotSupported => "NotSupportedError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Derive a native ECDH secret from actual private and peer-public key slots.
+/// The browser owns genuine CryptoKey branding, deriveBits usage admission,
+/// asynchronous completion and result realm. A non-byte prefix clears unused
+/// low bits of its final octet, preserving the requested leading bits.
+pub(crate) fn derive_ecdh_bits(
+    base: &NativeKey, peer: &NativeKey, length_bits: Option<usize>,
+) -> Result<Vec<u8>, DeriveError> {
+    if base.key_type != KeyType::Private {
+        return Err(DeriveError::InvalidAccess);
+    }
+    if peer.key_type != KeyType::Public {
+        return Err(DeriveError::InvalidAccess);
+    }
+    if peer.algorithm.name != base.algorithm.name {
+        return Err(DeriveError::InvalidAccess);
+    }
+    if peer.algorithm.named_curve != base.algorithm.named_curve {
+        return Err(DeriveError::InvalidAccess);
+    }
+    if base.algorithm.name != "ECDH" {
+        return Err(DeriveError::NotSupported);
+    }
+    base.with_material(|private| peer.with_material(|public| {
+        let mut secret = match base.algorithm.named_curve.as_deref() {
+            Some("P-256") => {
+                let scalar: &[u8; 32] = private.try_into().map_err(|_| DeriveError::Operation(
+                    "P-256 ECDH private scalar has the wrong width.".into()))?;
+                p256_keypair::shared_secret(scalar, public).map(|mut value| {
+                    let result = value.to_vec();
+                    value.fill(0);
+                    result
+                })
+            }
+            Some("P-384") => {
+                let scalar: &[u8; 48] = private.try_into().map_err(|_| DeriveError::Operation(
+                    "P-384 ECDH private scalar has the wrong width.".into()))?;
+                crypto_ec::p384_keypair::shared_secret(scalar, public).map(|mut value| {
+                    let result = value.to_vec();
+                    value.fill(0);
+                    result
+                })
+            }
+            Some("P-521") => {
+                let scalar: &[u8; 66] = private.try_into().map_err(|_| DeriveError::Operation(
+                    "P-521 ECDH private scalar has the wrong width.".into()))?;
+                crypto_ec::p521_keypair::shared_secret(scalar, public).map(|mut value| {
+                    let result = value.to_vec();
+                    value.fill(0);
+                    result
+                })
+            }
+            _ => return Err(DeriveError::NotSupported),
+        }.map_err(DeriveError::Operation)?;
+        let bits = length_bits.unwrap_or(secret.len() * 8);
+        if bits > secret.len() * 8 {
+            secret.fill(0);
+            return Err(DeriveError::Operation("Requested ECDH length exceeds the secret.".into()));
+        }
+        let bytes = bits.div_ceil(8);
+        let mut result = secret[..bytes].to_vec();
+        if bits % 8 != 0 {
+            result[bytes - 1] &= 0xff << (8 - bits % 8);
+        }
+        secret.fill(0);
+        Ok(result)
+    }))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
     InvalidAccess,
     Operation(String),
@@ -567,5 +652,59 @@ mod tests {
         assert!(public.usages_view().is_empty());
         assert_eq!(private.usages_view(), vec![KeyUsage::DeriveKey]);
         assert!(private.extractable());
+    }
+
+    #[test]
+    fn derive_ecdh_peer_symmetry_and_bit_prefixes_on_all_curves() {
+        for (curve, width) in [("P-256", 32), ("P-384", 48), ("P-521", 66)] {
+            let (alice_public, alice_private) = generate_ecdh_key_pair(
+                curve, false, &[KeyUsage::DeriveBits]).unwrap();
+            let (bob_public, bob_private) = generate_ecdh_key_pair(
+                curve, false, &[KeyUsage::DeriveBits]).unwrap();
+            let whole = derive_ecdh_bits(&alice_private, &bob_public, None).unwrap();
+            assert_eq!(whole.len(), width);
+            assert_eq!(derive_ecdh_bits(&bob_private, &alice_public, None), Ok(whole.clone()));
+            assert_eq!(derive_ecdh_bits(&alice_private, &bob_public, Some(0)), Ok(vec![]));
+            assert_eq!(derive_ecdh_bits(&alice_private, &bob_public, Some(16)),
+                Ok(whole[..2].to_vec()));
+            let first_bit = whole[0] & 0x80;
+            assert_eq!(derive_ecdh_bits(&alice_private, &bob_public, Some(1)), Ok(vec![first_bit]));
+            assert_eq!(derive_ecdh_bits(&alice_private, &bob_public, Some(width * 8)),
+                Ok(whole));
+            assert_eq!(derive_ecdh_bits(&alice_private, &bob_public, Some(width * 8 + 1))
+                .unwrap_err().name(), "OperationError");
+        }
+    }
+
+    #[test]
+    fn derive_ecdh_refuses_wrong_key_slots_algorithm_curve_and_peer_point() {
+        let (public, private) = generate_ecdh_key_pair("P-256", false,
+            &[KeyUsage::DeriveBits]).unwrap();
+        assert_eq!(derive_ecdh_bits(&public, &public, None).unwrap_err().name(),
+            "InvalidAccessError");
+        assert_eq!(derive_ecdh_bits(&private, &private, None).unwrap_err().name(),
+            "InvalidAccessError");
+        let point = public.with_material(|bytes| bytes.to_vec());
+        let wrong_algorithm = NativeKey::new(true, AlgorithmMetadata {
+            name: "ECDSA".into(), hash: None, named_curve: Some("P-256".into()), length: None,
+        }, vec![], KeyMaterial::Public(point.clone()));
+        assert_eq!(derive_ecdh_bits(&private, &wrong_algorithm, None).unwrap_err().name(),
+            "InvalidAccessError");
+        let (other_curve, _) = generate_ecdh_key_pair("P-384", false,
+            &[KeyUsage::DeriveBits]).unwrap();
+        assert_eq!(derive_ecdh_bits(&private, &other_curve, None).unwrap_err().name(),
+            "InvalidAccessError");
+        let unknown = AlgorithmMetadata {
+            name: "ECDH".into(), hash: None, named_curve: Some("P-999".into()), length: None,
+        };
+        let unknown_private = NativeKey::new(false, unknown.clone(), vec![KeyUsage::DeriveBits],
+            KeyMaterial::Private(private.with_material(|bytes| bytes.to_vec())));
+        let unknown_public = NativeKey::new(true, unknown, vec![], KeyMaterial::Public(point));
+        assert_eq!(derive_ecdh_bits(&unknown_private, &unknown_public, None)
+            .unwrap_err().name(), "NotSupportedError");
+        let malformed = NativeKey::new(true, public.algorithm_view(), vec![],
+            KeyMaterial::Public(vec![0; 65]));
+        assert_eq!(derive_ecdh_bits(&private, &malformed, None).unwrap_err().name(),
+            "OperationError");
     }
 }
