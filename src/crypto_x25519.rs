@@ -12,6 +12,9 @@
 #[path = "crypto_ed25519.rs"]
 pub(crate) mod ed25519;
 
+#[path = "crypto_key.rs"]
+pub(crate) mod key_authority;
+
 const LIMB_BITS: usize = 51;
 const RADIX: u64 = 1u64 << LIMB_BITS;
 const MASK: u64 = RADIX - 1;
