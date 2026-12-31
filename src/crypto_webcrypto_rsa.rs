@@ -1,4 +1,4 @@
-//! Native RSASSA-PKCS1-v1_5 verification with opaque CryptoKey authority.
+//! Native RSA public operations with opaque CryptoKey authority.
 //! The browser binding owns WebIDL conversion, usage checks, promises and realms.
 
 use super::{KeyType, NativeKey};
@@ -9,6 +9,21 @@ use crate::x509::crypto_der::keyformat::decode_rsa_spki;
 pub(crate) enum VerifyError {
     InvalidAccess,
     Operation(String),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum EncryptError {
+    InvalidAccess,
+    Operation(String),
+}
+
+impl EncryptError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
 }
 
 impl VerifyError {
@@ -74,6 +89,27 @@ pub(crate) fn verify_pss(
             Err(reason) if reason == "RSA signature verification failed." => Ok(false),
             Err(reason) => Err(VerifyError::Operation(reason)),
         }
+    })
+}
+
+pub(crate) fn encrypt_oaep(
+    key: &NativeKey, label: &[u8], message: &[u8],
+) -> Result<Vec<u8>, EncryptError> {
+    if key.key_type != KeyType::Public || key.algorithm.name != "RSA-OAEP" {
+        return Err(EncryptError::InvalidAccess);
+    }
+    let hash = native_hash(key.algorithm.hash.as_deref().ok_or_else(||
+        EncryptError::Operation("Missing native RSA-OAEP hash.".into()))?)
+        .map_err(|error| match error {
+            VerifyError::Operation(reason) => EncryptError::Operation(reason),
+            VerifyError::InvalidAccess => EncryptError::InvalidAccess,
+        })?;
+    key.with_material(|material| {
+        let public = decode_rsa_spki(material).map_err(EncryptError::Operation)?;
+        crypto_rsa::validate_key(public.modulus, public.exponent)
+            .map_err(EncryptError::Operation)?;
+        crypto_rsa::encrypt_oaep(public.modulus, public.exponent, hash, label, message)
+            .map_err(EncryptError::Operation)
     })
 }
 
@@ -180,5 +216,38 @@ mod tests {
         }, vec![KeyUsage::Sign], KeyMaterial::Private(vec![1]));
         assert_eq!(verify_pss(&private, message, &signature, 64)
             .unwrap_err().name(), "InvalidAccessError");
+    }
+
+    #[test]
+    fn oaep_public_key_uses_os_seed_and_captured_label() {
+        let mut n = [0x81u8; 256];
+        n[255] = 0x83;
+        let key = NativeKey::new(true, AlgorithmMetadata {
+            name: "RSA-OAEP".into(), hash: Some("SHA-256".into()),
+            named_curve: None, length: Some(2048),
+        }, vec![KeyUsage::Encrypt], KeyMaterial::Public(
+            encode_rsa_spki(&n, &[1, 0, 1]).unwrap()));
+        let first = encrypt_oaep(&key, b"captured label", b"message").unwrap();
+        let second = encrypt_oaep(&key, b"captured label", b"message").unwrap();
+        assert_eq!(first.len(), 256);
+        assert_eq!(second.len(), 256);
+        assert_ne!(first, second);
+        assert_eq!(encrypt_oaep(&key, b"", &[0; 191]).unwrap_err().name(),
+                   "OperationError");
+        let private = NativeKey::new(false, key.algorithm_view(), vec![KeyUsage::Decrypt],
+            KeyMaterial::Private(vec![1]));
+        assert_eq!(encrypt_oaep(&private, b"", b"message").unwrap_err().name(),
+                   "InvalidAccessError");
+        let malformed = NativeKey::new(true, key.algorithm_view(), vec![KeyUsage::Encrypt],
+            KeyMaterial::Public(vec![1, 2, 3]));
+        assert_eq!(encrypt_oaep(&malformed, b"", b"message").unwrap_err().name(),
+                   "OperationError");
+        let wrong_hash = NativeKey::new(true, AlgorithmMetadata {
+            name: "RSA-OAEP".into(), hash: Some("SHA-1".into()),
+            named_curve: None, length: Some(2048),
+        }, vec![KeyUsage::Encrypt], KeyMaterial::Public(
+            encode_rsa_spki(&n, &[1, 0, 1]).unwrap()));
+        assert_eq!(encrypt_oaep(&wrong_hash, b"", b"message").unwrap_err().name(),
+                   "OperationError");
     }
 }

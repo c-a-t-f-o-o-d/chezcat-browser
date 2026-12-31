@@ -1,7 +1,7 @@
-//! Original RSA public-signature verification from RFC 8017 sections 5, 8, 9.
+//! Original RSA public verification and OAEP encryption from RFC 8017.
 //!
 //! This module performs public operations only: no signing, private exponents,
-//! encryption, or key generation. Its arithmetic need not hide public values
+//! private decryption, or key generation. Its arithmetic need not hide public values
 //! and must not be reused for private RSA operations. Fixed-size storage bounds
 //! the arithmetic to odd 2048–4096-bit moduli and odd 32-bit public exponents.
 //! Key validation here checks representation and policy, not factorization.
@@ -183,6 +183,74 @@ pub fn verify_pss(
     Ok(())
 }
 
+/// Encrypt a message with RSAES-OAEP, MGF1 using the selected hash, and a
+/// fresh operating-system seed. The result is exactly the modulus width.
+/// This native slice retains the currently validated 2048–4096-bit key policy.
+pub fn encrypt_oaep(
+    n: &[u8], e: &[u8], hash: Hash, label: &[u8], message: &[u8],
+) -> Result<Vec<u8>, String> {
+    encrypt_oaep_with_source(n, e, hash, label, message, crate::random::fill)
+}
+
+fn encrypt_oaep_with_source(
+    n: &[u8], e: &[u8], hash: Hash, label: &[u8], message: &[u8],
+    fill: impl FnOnce(&mut [u8]) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    let mut seed = [0u8; 64];
+    let hash_len = hash.length();
+    // Refuse invalid inputs before consuming operating-system entropy.
+    let _ = oaep_capacity(n, e, hash, message.len())?;
+    if let Err(error) = fill(&mut seed[..hash_len]) {
+        seed.fill(0);
+        return Err(error);
+    }
+    let result = encrypt_oaep_with_seed(n, e, hash, label, message, &seed[..hash_len]);
+    seed.fill(0);
+    result
+}
+
+fn oaep_capacity(n: &[u8], e: &[u8], hash: Hash, message_len: usize) -> Result<usize, String> {
+    parameters(n, e)?;
+    let capacity = n.len().checked_sub(2 * hash.length() + 2)
+        .ok_or_else(|| "RSA-OAEP key is too short for the selected hash.".to_string())?;
+    if message_len > capacity {
+        return Err("RSA-OAEP message exceeds the selected key and hash capacity.".into());
+    }
+    Ok(capacity)
+}
+
+// Fixed-seed entry is only reachable by this module's tests and the OS-seeded
+// production entry above. The seed is exactly the hash width.
+fn encrypt_oaep_with_seed(
+    n: &[u8], e: &[u8], hash: Hash, label: &[u8], message: &[u8], seed: &[u8],
+) -> Result<Vec<u8>, String> {
+    oaep_capacity(n, e, hash, message.len())?;
+    let hash_len = hash.length();
+    if seed.len() != hash_len {
+        return Err("RSA-OAEP seed length must equal the hash width.".into());
+    }
+    let data_len = n.len() - hash_len - 1;
+    let mut data = [0u8; MAX_BYTES];
+    let label_hash = hash.digest(label)?;
+    data[..hash_len].copy_from_slice(&label_hash[..hash_len]);
+    let separator = data_len - message.len() - 1;
+    data[separator] = 1;
+    data[separator + 1..data_len].copy_from_slice(message);
+    xor_mgf1(hash, seed, &mut data[..data_len])?;
+    let mut masked_seed = [0u8; 64];
+    masked_seed[..hash_len].copy_from_slice(seed);
+    xor_mgf1(hash, &data[..data_len], &mut masked_seed[..hash_len])?;
+    let mut encoded = [0u8; MAX_BYTES];
+    encoded[1..1 + hash_len].copy_from_slice(&masked_seed[..hash_len]);
+    encoded[1 + hash_len..n.len()].copy_from_slice(&data[..data_len]);
+    let result = public_operation(n, e, &encoded[..n.len()])
+        .map_err(|_| "RSA-OAEP public encryption failed.".to_string())?;
+    encoded.fill(0);
+    data.fill(0);
+    masked_seed.fill(0);
+    Ok(result.bytes[..result.length].to_vec())
+}
+
 fn equal(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len()
         && left
@@ -192,10 +260,13 @@ fn equal(left: &[u8], right: &[u8]) -> bool {
             == 0
 }
 
-// The only caller uses a hash-sized seed and a <=512-byte destination, so the
-// four-byte counter cannot wrap and no input-sized temporary allocation occurs.
+// Callers use at most a 512-byte seed and destination. The four-byte counter
+// cannot wrap and no input-sized temporary allocation occurs.
 fn xor_mgf1(hash: Hash, seed: &[u8], output: &mut [u8]) -> Result<(), String> {
-    let mut input = [0u8; 68];
+    if seed.len() > MAX_BYTES || output.len() > MAX_BYTES {
+        return Err("RSA MGF1 input exceeds native bounds.".into());
+    }
+    let mut input = [0u8; MAX_BYTES + 4];
     input[..seed.len()].copy_from_slice(seed);
     for (counter, chunk) in output.chunks_mut(hash.length()).enumerate() {
         input[seed.len()..seed.len() + 4].copy_from_slice(&(counter as u32).to_be_bytes());
@@ -204,6 +275,7 @@ fn xor_mgf1(hash: Hash, seed: &[u8], output: &mut [u8]) -> Result<(), String> {
             *byte ^= mask;
         }
     }
+    input.fill(0);
     Ok(())
 }
 
@@ -510,5 +582,49 @@ mod tests {
         assert!(verify_pss(&n, &e, Hash::Sha512, 64, message, &signature).is_ok());
         assert!(verify_pss(&n, &e, Hash::Sha512, 63, message, &signature).is_err());
         assert!(verify_pss(&n, &e, Hash::Sha512, 64, b"changed", &signature).is_err());
+    }
+
+    // RFC 8017 section 7.1.1 publishes this SHA-256 empty-label digest and
+    // defines the k - 2*hLen - 2 message bound and fixed-width ciphertext.
+    #[test]
+    fn oaep_sha256_label_seed_and_capacity_are_bounded() {
+        assert_eq!(&Hash::Sha256.digest(b"").unwrap()[..32], hex(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855").as_slice());
+        let mut n = [0x81u8; 256];
+        n[255] = 0x83;
+        let e = [1, 0, 1];
+        let seed = [0x53u8; 32];
+        let first = encrypt_oaep_with_seed(&n, &e, Hash::Sha256, b"", b"message", &seed).unwrap();
+        assert_eq!(first.len(), n.len());
+        assert_eq!(first, encrypt_oaep_with_seed(&n, &e, Hash::Sha256,
+            b"", b"message", &seed).unwrap());
+        assert_ne!(first, encrypt_oaep_with_seed(&n, &e, Hash::Sha256,
+            b"label", b"message", &seed).unwrap());
+        assert_ne!(first, encrypt_oaep_with_seed(&n, &e, Hash::Sha256,
+            b"", b"changed", &seed).unwrap());
+        assert_ne!(first, encrypt_oaep_with_seed(&n, &e, Hash::Sha256,
+            b"", b"message", &[0x54; 32]).unwrap());
+        assert_eq!(encrypt_oaep_with_seed(&n, &e, Hash::Sha256,
+            b"", &[0x41; 190], &seed).unwrap().len(), 256);
+        assert!(encrypt_oaep_with_seed(&n, &e, Hash::Sha256,
+            b"", &[0x41; 191], &seed).is_err());
+        assert!(encrypt_oaep_with_seed(&n, &e, Hash::Sha256,
+            b"", b"message", &[0x53; 31]).is_err());
+    }
+
+    #[test]
+    fn oaep_refuses_before_entropy_and_fails_closed_on_entropy_error() {
+        let mut n = [0x81u8; 256];
+        n[255] = 0x83;
+        let e = [1, 0, 1];
+        assert!(encrypt_oaep_with_source(&n, &e, Hash::Sha256, b"", &[0; 191],
+            |_| panic!("overlong message must refuse before entropy")).is_err());
+        let failure = encrypt_oaep_with_source(&n, &e, Hash::Sha256, b"", b"message",
+            |seed| { seed.fill(0x51); Err("OS entropy unavailable".into()) });
+        assert_eq!(failure, Err("OS entropy unavailable".into()));
+        let mut short = n;
+        short[0] = 0;
+        assert!(encrypt_oaep_with_source(&short, &e, Hash::Sha256, b"", b"message",
+            |_| panic!("invalid key must refuse before entropy")).is_err());
     }
 }
