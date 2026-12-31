@@ -847,3 +847,23 @@ fn the_window_knows_itself_how_a_document_was_loaded() {
         assert_eq!(facts(app), honest);
     });
 }
+
+#[test]
+fn waiting_for_a_page_waits_for_what_it_has_asked_for() {
+    let site = Site::new(&[("/answered", "text/html", b"<title>before</title><script>fetch('/echo',{referrerPolicy:'no-referrer'}).then(function(answer){return answer.text()}).then(function(){setTimeout(function(){document.title='after'},30)})</script>"),
+        ("/open", "text/html", b"<title>before</title><script>fetch('/slow',{referrerPolicy:'no-referrer'}).then(function(){document.title='after'})</script>")]);
+    in_both(|app| {
+        app.navigate_location(site.at("/answered"), true);
+        app.wait_for_load();
+        let start = Instant::now();
+        app.wait_for_script_timers(Duration::from_secs(40));
+        assert_eq!(app.document.title, "after");
+        assert!(start.elapsed() < Duration::from_secs(30));
+        app.navigate_location(site.at("/open"), true);
+        app.wait_for_load();
+        let start = Instant::now();
+        app.wait_for_script_timers(Duration::from_millis(500));
+        assert!(start.elapsed() >= Duration::from_millis(500), "it did not wait for the answer: {:?}", start.elapsed());
+        assert_eq!(app.document.title, "before");
+    });
+}

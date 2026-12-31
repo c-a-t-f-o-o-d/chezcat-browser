@@ -18,14 +18,16 @@ fn include(bounds: &mut Option<ClipRect>, rect: Option<ClipRect>) {
 
 impl App {
     pub(super) fn opacity_paint_report(&self) -> String {
+        let notes = self.page_notes().map_or_else(
+            || super::page_report::OpacityNotes::of(&self.page, self.page.opacity_draw_refused.get()), |notes| notes.opacity);
         let mut report = String::new();
-        if self.page.opacity_root_background_unsupported {
+        if notes.root {
             report.push_str("PAINT: root/body group opacity is deferred because page-background propagation is outside this slice. Prior root/body painting is retained. Ordinary descendant opacity groups remain active.\n");
         }
-        if self.page.opacity_unsupported {
+        if notes.unsupported {
             report.push_str("PAINT: an unsupported computed opacity retains prior painting for that element. Its computed readback remains unavailable. Independent opacity groups remain active.\n");
         }
-        if self.page.opacity_unavailable || self.page.opacity_draw_refused.get() {
+        if notes.refused {
             report.push_str("PAINT: document painting refused before authored pixels because opacity scene, work, memory or internal consistency limits prevent a complete content frame. Browser chrome and inspector remain available.\n");
         }
         report

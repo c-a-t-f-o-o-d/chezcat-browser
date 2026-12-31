@@ -131,7 +131,10 @@ fn layout_fields(stamp: LayoutStamp) -> String {
         number(stamp.generation), stamp.document, number(stamp.dom), u8::from(stamp.page_view))
 }
 impl App {
-    fn observed_dom(&self) -> Option<u64> { self.scripting.as_ref().and_then(crate::scripting::Page::dom_commit_generation) }
+    fn observed_dom(&self) -> Option<u64> {
+        if self.native_page_active() { return self.native_page_frame()?.dom_generation; }
+        self.scripting.as_ref().and_then(crate::scripting::Page::dom_commit_generation)
+    }
 
     pub(super) fn observe_layout(&mut self) {
         self.observations.layout = LayoutStamp {
@@ -139,15 +142,22 @@ impl App {
             document: self.script_epoch, dom: self.observed_dom(), page_view: self.alternate.is_none(),
         };
     }
+    /// The layout that the window shows. A page elsewhere has made its own.
+    fn shown_layout(&self) -> LayoutStamp {
+        if !self.native_page_active() { return self.observations.layout; }
+        let frame = self.native_page_frame();
+        LayoutStamp { generation: frame.map(|frame| frame.revision), document: self.script_epoch,
+            dom: frame.and_then(|frame| frame.dom_generation), page_view: self.view == View::Page }
+    }
     pub(super) fn observe_canvas(&self, canvas: &Canvas) {
         if canvas.pixels.is_empty() { return; }
         let generation = self.observations.canvas_generation.get().and_then(|n| n.checked_add(1));
         self.observations.canvas_generation.set(generation);
-        self.observations.canvas.set(Some(CanvasStamp { generation, layout: self.observations.layout,
+        self.observations.canvas.set(Some(CanvasStamp { generation, layout: self.shown_layout(),
             document: self.script_epoch, dom: self.observed_dom(), scroll: self.scroll, width: self.width, height: self.height }));
     }
     pub(super) fn observe_link_hit(&mut self, x: i32, y: i32, page_y: i32, node: Option<usize>, matched: bool) {
-        self.observations.hit = Some(Hit { layout: self.observations.layout, document: self.script_epoch,
+        self.observations.hit = Some(Hit { layout: self.shown_layout(), document: self.script_epoch,
             dom: self.observed_dom(), x, y, page_y, scroll: self.scroll, node, matched });
     }
 
@@ -165,8 +175,8 @@ impl App {
         let mut text = format!("\nStage document={} dom_commit={} navigation_queued={} navigation_committed={} pending_request={} pending_committed={}\nStage {} viewport_link_regions={}\n",
             self.script_epoch, number(self.observed_dom()), number((self.next_request != 0).then_some(self.next_request)),
             number(self.committed_request), number(self.pending.as_ref().map(|p| p.id)),
-            number(self.pending.as_ref().map(|p| u8::from(p.committed))), layout_fields(self.observations.layout),
-            self.page.viewport_link_regions(self.width, self.scroll, self.viewport_height()));
+            number(self.pending.as_ref().map(|p| u8::from(p.committed))), layout_fields(self.shown_layout()),
+            self.page_notes().map_or_else(|| self.page.viewport_link_regions(self.width, self.scroll, self.viewport_height()), |notes| notes.link_regions));
         if let Some(stamp) = self.observations.canvas.get() {
             text.push_str(&format!("Stage canvas={} document={} dom_commit={} {} scroll={} width={} height={}\n",
                 number(stamp.generation), stamp.document, number(stamp.dom), layout_fields(stamp.layout), stamp.scroll, stamp.width, stamp.height));
