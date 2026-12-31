@@ -117,6 +117,16 @@ pub(crate) fn export_aes_ctr_raw_key(key: &NativeKey) -> Result<Vec<u8>, RawExpo
     })
 }
 
+/// Return a normalized AES-CTR derived-key length without inventing a default.
+/// WebIDL conversion, normalization and the generic deriveKey join belong to the binding.
+pub(crate) fn get_aes_ctr_key_length(length_bits: Option<u16>) -> Result<u16, GenerateError> {
+    match length_bits {
+        Some(length @ (128 | 192 | 256)) => Ok(length),
+        _ => Err(GenerateError::Operation(
+            "AES-CTR derived key length must be 128, 192 or 256 bits.".into())),
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum EncryptError {
     InvalidAccess,
@@ -337,5 +347,20 @@ mod tests {
             name: "AES-CTR".into(), hash: None, named_curve: None, length: Some(256),
         }, vec![], KeyMaterial::Secret(vec![0; 16]));
         assert_eq!(export_aes_ctr_raw_key(&inconsistent).unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_aes_ctr_get_key_length_returns_exact_selected_width() {
+        for length in [128, 192, 256] {
+            assert_eq!(get_aes_ctr_key_length(Some(length)), Ok(length));
+        }
+    }
+
+    #[test]
+    fn native_aes_ctr_get_key_length_refuses_missing_and_other_widths() {
+        assert_eq!(get_aes_ctr_key_length(None).unwrap_err().name(), "OperationError");
+        for length in [0, 1, 127, 129, 191, 193, 255, 257, u16::MAX] {
+            assert_eq!(get_aes_ctr_key_length(Some(length)).unwrap_err().name(), "OperationError");
+        }
     }
 }
