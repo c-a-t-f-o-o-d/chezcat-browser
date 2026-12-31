@@ -34,6 +34,29 @@ pub(crate) fn encrypt_aes_cbc(
         bytes, iv, padded.as_bytes()).map_err(EncryptError::Operation))
 }
 
+/// Decrypt complete AES-CBC blocks and release plaintext only after padding is valid.
+/// The captured IV and ciphertext shape are checked before native key material is read.
+pub(crate) fn decrypt_aes_cbc(
+    key: &NativeKey, iv: &[u8], ciphertext: &[u8],
+) -> Result<Vec<u8>, EncryptError> {
+    let iv: &[u8; 16] = iv.try_into().map_err(|_| EncryptError::Operation(
+        "AES-CBC IV must have exactly 16 bytes.".into()))?;
+    if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+        return Err(EncryptError::Operation(
+            "AES-CBC ciphertext must have complete nonempty blocks.".into()));
+    }
+    if key.key_type() != KeyType::Secret || key.algorithm.name != "AES-CBC" {
+        return Err(EncryptError::InvalidAccess);
+    }
+    let mut padded = key.with_material(|bytes| crate::crypto_aes_gcm::cbc_decrypt_aligned(
+        bytes, iv, ciphertext).map_err(EncryptError::Operation))?;
+    let plaintext = crate::x509::crypto_der::keyformat::pkcs7_padding::unpad(&padded)
+        .map(|value| value.to_vec())
+        .map_err(|_| EncryptError::Operation("AES-CBC padding is invalid.".into()));
+    padded.fill(0);
+    plaintext
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +114,39 @@ mod tests {
         assert_eq!(encrypt_aes_cbc(&public, &[0; 16], b"data").unwrap_err().name(), "InvalidAccessError");
         let invalid = key("AES-CBC", KeyMaterial::Secret(vec![0; 15]));
         assert_eq!(encrypt_aes_cbc(&invalid, &[0; 16], b"data").unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_aes_cbc_decrypt_recovers_empty_aligned_and_unaligned_plaintext() {
+        let native = key("AES-CBC", KeyMaterial::Secret(vec![0x29; 16]));
+        let iv = [0x57; 16];
+        for plaintext in [&[][..], &b"one"[..], &b"exactly16octets!"[..], &b"one more than sixteen"[..]] {
+            let ciphertext = encrypt_aes_cbc(&native, &iv, plaintext).unwrap();
+            assert_eq!(decrypt_aes_cbc(&native, &iv, &ciphertext), Ok(plaintext.to_vec()));
+        }
+    }
+
+    #[test]
+    fn native_aes_cbc_decrypt_checks_iv_and_ciphertext_before_key() {
+        let foreign = key("AES-CTR", KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(decrypt_aes_cbc(&foreign, &[0; 15], &[]).unwrap_err().name(), "OperationError");
+        for ciphertext in [&[][..], &[0; 1], &[0; 17]] {
+            assert_eq!(decrypt_aes_cbc(&foreign, &[0; 16], ciphertext).unwrap_err().name(), "OperationError");
+        }
+        assert_eq!(decrypt_aes_cbc(&foreign, &[0; 16], &[0; 16]).unwrap_err().name(), "InvalidAccessError");
+        let public = key("AES-CBC", KeyMaterial::Public(vec![0; 16]));
+        assert_eq!(decrypt_aes_cbc(&public, &[0; 16], &[0; 16]).unwrap_err().name(), "InvalidAccessError");
+    }
+
+    #[test]
+    fn native_aes_cbc_decrypt_refuses_bad_padding_without_plaintext() {
+        let key_bytes = vec![0x83; 16];
+        let native = key("AES-CBC", KeyMaterial::Secret(key_bytes.clone()));
+        let iv = [0x17; 16];
+        for mut padded in [[0u8; 16], [17u8; 16], [4u8; 16]] {
+            if padded[15] == 4 { padded[14] = 3; }
+            let ciphertext = crate::crypto_aes_gcm::cbc_encrypt_aligned(&key_bytes, &iv, &padded).unwrap();
+            assert_eq!(decrypt_aes_cbc(&native, &iv, &ciphertext).unwrap_err().name(), "OperationError");
+        }
     }
 }
