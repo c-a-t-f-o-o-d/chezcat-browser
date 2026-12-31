@@ -17,6 +17,8 @@ pub(super) struct RemoteHistory {
     controls: TraversalView,
     action: Option<HistoryAction>,
     selection: Option<(Ticket, bool)>,
+    /// The place of the entry that the user chose last.
+    chosen: Option<usize>,
     destination: Option<(PageKey, usize, Traversal, bool)>,
     scroll_when_laid_out: Option<(u64, DeferredScroll)>,
     initial_fragment: Option<InitialFragment>,
@@ -83,7 +85,7 @@ impl App {
             .ok_or("The installed document does not own the current session entry.")?;
         let controls = state.traversal_view(current.document, None, None);
         let remote = RemoteHistory { tab, handover, page_key: None, controls, action: None,
-            selection: None, destination: None, scroll_when_laid_out: None, initial_fragment: None, fragment_focus: None };
+            selection: None, chosen: None, destination: None, scroll_when_laid_out: None, initial_fragment: None, fragment_focus: None };
         drop(state);
         let HistorySlot::Local(local) = std::mem::replace(&mut self.history, HistorySlot::Worker(remote)) else {
             unreachable!("local history was checked");
@@ -233,6 +235,17 @@ impl App {
                 || remote.selection.is_some_and(|(ticket, _)| ticket.page_key == owner))
     }
 
+    /// Whether the way to another entry waits for the page. Its place, if so.
+    pub(super) fn history_choice_waits_for_page(&self) -> Option<usize> {
+        let HistorySlot::Worker(remote) = &self.history else { return None };
+        remote.chosen.filter(|_| self.native_history_selection_pending() || matches!(remote.action, Some(HistoryAction::Traverse(..))))
+    }
+
+    /// Goes to the entry that the user chose while the page did not answer.
+    pub(super) fn go_to_entry(&mut self, place: usize) {
+        self.history_move(place as isize - self.history_controls().index() as isize);
+    }
+
     pub(super) fn history_selection_restores_stop(&self) -> bool {
         matches!(&self.history, HistorySlot::Worker(remote) if
             remote.page_key.is_some_and(|page_key| page_key.document == self.script_epoch)
@@ -244,9 +257,10 @@ impl App {
         let restore_stop = self.navigation_restores_stop();
         let HistorySlot::Worker(remote) = &mut self.history else { return false; };
         if let Some(page_key) = remote.page_key {
-            if selection.resolve(remote.controls).is_some() && page_key.document == self.script_epoch {
+            if let Some(chosen) = selection.resolve(remote.controls).filter(|_| page_key.document == self.script_epoch) {
                 if remote.action.is_none() {
                     remote.selection = None;
+                    remote.chosen = Some(chosen);
                     remote.action = Some(HistoryAction::Select(selection, restore_stop));
                     self.cancel_beforeunload();
                     self.resubmission = None;

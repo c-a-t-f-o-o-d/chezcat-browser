@@ -2613,6 +2613,20 @@ mod tests {
         assert_eq!(target.fragment.as_deref(), Some("done"));
     }
     #[test]
+    fn the_address_of_a_form_is_one_that_the_parser_writes() {
+        // The query comes from the encoder of forms, and the window takes no other address.
+        let doc = html::parse("<form action='/a%2fb/../ü'><input name=q></form>");
+        let current = location("http://example.test/");
+        for value in (0..0x180).chain([0x20ac, 0x1f600]).filter_map(char::from_u32).map(String::from).chain(["%41%zz~*'\"<>?#&=+/ \\".to_owned()]) {
+            let mut forms = Forms::new(&doc);
+            let control = forms.controls.values_mut().next().unwrap();
+            let owner = control.owner.unwrap();
+            control.value.set(&value);
+            let url = forms.submit(&doc, owner, None, &current, &current).unwrap().url.unwrap();
+            assert!(url.is_canonical(), "{value:?}: {url:?}");
+        }
+    }
+    #[test]
     fn disabled_fieldset_first_legend_inert_controls_and_radio_reset() {
         let doc = html::parse("<form><fieldset disabled><legend><input name=yes value=ok></legend><input name=no value=bad><legend><input name=no2></legend></fieldset><template><input name=no3></template><input type=radio name=r value=a checked><input type=radio name=r value=b checked><input type=radio name=r value=c><button>Go</button></form>");
         let mut forms = Forms::new(&doc);

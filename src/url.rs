@@ -27,7 +27,30 @@ pub struct HttpUrl {
     pub path: String,
     pub query: Option<String>,
 }
-crate::wire::wire!(struct HttpUrl { secure, host, port, path, query });
+/// The window sends what it reads here to servers. So an address that the
+/// parser does not write is no address, whoever sends it.
+impl crate::wire::Wire for HttpUrl {
+    fn write(&self, out: &mut crate::wire::Output) {
+        let Self { secure, host, port, path, query } = self;
+        secure.write(out);
+        host.write(out);
+        port.write(out);
+        path.write(out);
+        query.write(out);
+    }
+    fn read(input: &mut crate::wire::Input<'_>) -> Result<Self, crate::wire::Broken> {
+        use crate::wire::Wire;
+        let url = Self { secure: Wire::read(input)?, host: Wire::read(input)?, port: Wire::read(input)?, path: Wire::read(input)?, query: Wire::read(input)? };
+        if url.is_canonical() { Ok(url) } else { Err(crate::wire::Broken::Value) }
+    }
+    #[cfg(test)]
+    fn any(pick: &mut crate::wire::Pick) -> Self {
+        let (scheme, host) = (["http", "https"][pick.below(2)], ["example.test", "127.0.0.1", "[::1]"][pick.below(3)]);
+        let port = ["", ":80", ":443", ":8080"][pick.below(4)];
+        let rest = ["", "/", "/a%20b/c", "/a?", "/?q=1&r=%C3%A4"][pick.below(5)];
+        parse(&format!("{scheme}://{host}{port}{rest}")).unwrap().0
+    }
+}
 
 /// Parse an explicit HTTP(S) URL. The fragment is validated as escaped UTF-8
 /// and returned in its serialized form, separate from the request target.
@@ -636,8 +659,15 @@ mod tests {
             HttpUrl { path: "/a/../b".into(), ..good.clone() }, HttpUrl { query: Some("b\n".into()), ..good.clone() }, HttpUrl { query: Some("b#c".into()), ..good.clone() },
             HttpUrl { host: "example.test/x".into(), ..good.clone() }, HttpUrl { host: "Example.test".into(), ..good.clone() }, HttpUrl { host: String::new(), ..good.clone() },
             HttpUrl { host: "user@example.test".into(), ..good.clone() }, HttpUrl { port: 0, ..good.clone() },
-        ] { assert!(!wrong.is_canonical(), "{wrong:?}"); }
+        ] {
+            assert!(!wrong.is_canonical(), "{wrong:?}");
+            let mut bytes = crate::wire::Output::new();
+            crate::wire::Wire::write(&wrong, &mut bytes);
+            let read = <HttpUrl as crate::wire::Wire>::read(&mut crate::wire::Input::new(&bytes));
+            assert!(matches!(read, Err(crate::wire::Broken::Value)), "{wrong:?}");
+        }
         assert!(good.is_canonical());
+        assert_eq!(crate::wire::across(good.clone()), good);
     }
 
     #[test]
