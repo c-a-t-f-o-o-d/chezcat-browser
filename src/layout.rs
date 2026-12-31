@@ -416,6 +416,8 @@ struct ContainingBlock {
     rtl: bool,
     /// It begins at its lower side.
     up: bool,
+    /// Its lines run down or up.
+    vertical: bool,
 }
 
 #[derive(Debug)]
@@ -723,6 +725,9 @@ pub struct ViewportLayout {
     /// Layout pixels for one CSS pixel.
     pub(crate) zoom: f32,
     pub(crate) unpainted_backgrounds:Vec<(usize,css::BackgroundImage)>,
+    /// Characters that stand at the end of another text, because all of them
+    /// share one room: that text, their own one, and how many there are.
+    pub(crate) lent: Vec<(usize, usize, usize)>,
     pub(crate) has_hover_styles:bool,
     /// The print of the control states that the styles have asked for.
     pub(crate) control_states: Option<u64>,
@@ -2047,6 +2052,7 @@ fn format_in(
     let mut page = ViewportLayout {
         zoom,
         unpainted_backgrounds:Vec::new(),
+        lent: Vec::new(),
         has_hover_styles: false,
         control_states: None,
         hover_node: doc.native_hover.get(),
@@ -2215,6 +2221,7 @@ fn format_in(
     }, |node| forms::kind(doc, node).is_some_and(control_turn::follows_lines)).with_stretches(stretches.take().unwrap_or_default());
     let levels = Levels::new(doc, &styles);
     let page_rtl = scrolling::page_is_rtl(doc, &styles);
+    let page_vertical = { let [root, body] = scrolling::page_elements(doc, &styles); body.or(root).is_some_and(|node| styles[node].writing.mode.vertical()) };
     let mut engine = Engine {
         room,
         waiting: Vec::new(),
@@ -2283,6 +2290,7 @@ fn format_in(
             definite_height: true,
             rtl: page_rtl,
             up: false,
+            vertical: page_vertical,
         },
         turns,
         mirrored: false,
@@ -2508,6 +2516,7 @@ impl<'a> Engine<'a> {
             };
             let style = self.page_style(index);
             let starts = scrolling::block_starts(style, self.turns.mode(index));
+            let vertical = self.turns.mode(index).vertical();
             if !positioned || self.transform_establishes_cb(index) || !fixed && style.position != Position::Static {
                 if let Some(record) = self.boxes.get(index) {
                     return if positioned {
@@ -2517,7 +2526,7 @@ impl<'a> Engine<'a> {
                             width: record.width + record.padding[1] + record.padding[3],
                             height: record.height + record.padding[0] + record.padding[2],
                             definite_height: true,
-                            rtl: starts[0], up: starts[1],
+                            rtl: starts[0], up: starts[1], vertical,
                         }
                     } else {
                         ContainingBlock {
@@ -2526,7 +2535,7 @@ impl<'a> Engine<'a> {
                             width: record.width,
                             height: record.height,
                             definite_height: record.definite_height,
-                            rtl: starts[0], up: starts[1],
+                            rtl: starts[0], up: starts[1], vertical,
                         }
                     };
                 }
@@ -2552,7 +2561,7 @@ impl<'a> Engine<'a> {
                                 width: right - x + padding[1] + padding[3],
                                 height: bottom - y + padding[0] + padding[2],
                                 definite_height: true,
-                                rtl: starts[0], up: starts[1],
+                                rtl: starts[0], up: starts[1], vertical,
                             };
                         }
                     }
@@ -2598,7 +2607,8 @@ impl<'a> Engine<'a> {
         auto_margin: [bool; 2],
         // The place in the flow, and whether it is the end of the box.
         (fallback, from_end): (i32, bool),
-        vertical: bool,
+        // Whether the blocks of the container follow each other here.
+        blocks: bool,
         rtl: bool,
     ) -> (i32,[i32;2]) {
         let [start, end] = inset;
@@ -2608,7 +2618,7 @@ impl<'a> Engine<'a> {
             let spare = size - start - end - extent - before - after;
             match (auto_before, auto_after) {
                 (true, true) => {
-                    before = if vertical {
+                    before = if blocks {
                         spare / 2
                     } else if rtl && spare < 0 {
                         spare
@@ -2629,6 +2639,19 @@ impl<'a> Engine<'a> {
         (position,[before,after])
     }
 
+    /// A style whose margins and paddings have their size. Percentages belong
+    /// to the length of the lines of the containing block.
+    /// https://www.w3.org/TR/css-writing-modes-4/#dimension-mapping
+    #[inline(never)]
+    fn with_edges_along(&self, style: &std::sync::Arc<Style>, length: i32) -> std::sync::Arc<Style> {
+        if !style.margin.iter().chain(&style.padding).any(Length::has_percentage) { return style.clone(); }
+        let mut used = (**style).clone();
+        for edge in used.margin.iter_mut().chain(&mut used.padding).filter(|edge| edge.has_percentage()) {
+            if let Some(size) = self.length(edge.clone(), length, style) { *edge = Length::Px(size as f32 / self.zoom); }
+        }
+        std::sync::Arc::new(used)
+    }
+
     fn place_positioned(&mut self) {
         let mut cursor = 0;
         while cursor < self.pending.len() {
@@ -2642,8 +2665,9 @@ impl<'a> Engine<'a> {
             if self.finished() {
                 break;
             }
-            let mut original = self.styles[node].clone();
+            let own = self.styles[node].clone();
             let cb = self.containing_block(node, true);
+            let mut original = if cb.vertical { self.with_edges_along(&own, cb.height) } else { own.clone() };
             let margin = self.edges(original.margin.clone(), cb.width, &original, true);
             let control = !original.skip_contents && forms::kind(self.doc, node).is_some();
             let image = !original.skip_contents && self.replaced_image(node);
@@ -2669,10 +2693,9 @@ impl<'a> Engine<'a> {
                     &original,
                 )
             });
-            let own = original.clone();
             let room = [(1, 3, cb.width), (0, 2, cb.height)].map(|(a, b, whole)|
                 Some((whole - inset[a].unwrap_or(0) - inset[b].unwrap_or(0) - margin[a] - margin[b] - edges[usize::from(a == 0)]).max(0)));
-            if let Some(settled) = self.settled(node, &own, cb.width, room, edges, depth) { original = settled; }
+            if let Some(settled) = self.settled(node, &original.clone(), cb.width, room, edges, depth) { original = settled; }
             // Positioning has resolved the containing padding-box height,
             // including an auto-height ancestor or the fixed viewport.
             // Constrain a definite axis before deriving the automatic other
@@ -2785,7 +2808,7 @@ impl<'a> Engine<'a> {
                         original.margin[1] == Length::Auto,
                     ],
                     (fallback.0 - cb.x, from_end[0]),
-                    false,
+                    cb.vertical,
                     cb.rtl,
                 );
             let (offset_y,vertical_margin)=Self::positioned_axis(
@@ -2798,7 +2821,7 @@ impl<'a> Engine<'a> {
                         original.margin[2] == Length::Auto,
                     ],
                     (fallback.1 - cb.y, from_end[1]),
-                    true,
+                    !cb.vertical,
                     cb.up,
                 );
             let x=cb.x.saturating_add(offset_x);let y=cb.y.saturating_add(offset_y);
@@ -3449,6 +3472,8 @@ impl<'a> Engine<'a> {
         if self.flow.atoms.is_empty() && !(style.display.block_level() && matches!(node.kind, NodeKind::Element { .. })) { self.narrow(); }
         match &node.kind {
             NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => {},
+            // An earlier text holds all of its letters.
+            NodeKind::Text(_) | NodeKind::Cdata(_) if style.display == Display::None => {}
             NodeKind::Text(_) | NodeKind::Cdata(_) => {
                 let Some(text) = self.laid_text(index) else { return };
                 self.last_inline_unforced = self.text(&text, &style, link).map(|strut_only| (index, strut_only));

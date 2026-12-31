@@ -211,6 +211,106 @@ fn boxes_and_letters_of_mixed_text_meet_in_their_middle() {
     }
 }
 
+/// Left and right are the ends of the lines here, and top and bottom are the
+/// sides of their letters.
+/// https://www.w3.org/TR/css-writing-modes-4/#line-mappings
+#[test]
+fn names_of_sides_follow_the_lines() {
+    for direction in ["ltr", "rtl"] {
+        for align in ["left", "right", "center", "start", "end"] { twins(&format!("direction:{direction};text-align:{align}"), "<p id=a style='margin:0'>one two</p>", &[]); }
+        for clear in ["left", "right", "both"] {
+            twins(&format!("direction:{direction}"), &format!("<div id=a style='float:left;inline-size:60px;block-size:30px'></div><div id=b style='float:right;inline-size:20px;block-size:50px'></div><div id=c style='clear:{clear};block-size:9px'>one</div>"), &[]);
+        }
+    }
+    for side in ["top", "bottom"] { twins("", &format!("<table id=t cellspacing=0 cellpadding=0 style='caption-side:{side}'><caption id=a style='text-align:left'>one</caption><tr><td id=b>two three</table>"), &[]); }
+    for align in ["top", "bottom", "text-top", "text-bottom", "super", "sub", "6px", "-6px"] {
+        for mode in ["vertical-rl", "sideways-rl", "sideways-lr"] {
+            let turn = Turn::of(MODES.iter().find(|own| own.0 == mode).unwrap().1);
+            let of = |mode: &str| places(&format!("<div id=r style='writing-mode:{mode};text-orientation:sideways;inline-size:200px;display:flow-root'>one <span id=a style='display:inline-block;inline-size:9px;block-size:50px'></span> <span style='vertical-align:{align}'>two</span></div>"), 1.0);
+            let ((size, _, level), (_, _, own)) = (of("horizontal-tb"), of(mode));
+            for (level, own) in level.iter().zip(&own) { assert_eq!((&own.0, own.1), (&level.0, turn.place(level.1, size)), "{mode} {align}"); }
+        }
+    }
+}
+
+/// Without a font, letters reach 14 above their baseline and 4 below it at 16
+/// px, and their middle is 5 above it.
+#[test]
+fn parts_of_a_line_with_other_letters_meet_the_baseline_of_their_parent() {
+    // How far the middle of the letters is from the left side of the page.
+    let middle = |body: &str, wanted: &str| { let [x, _, width, _] = text(body, wanted); x * 2 + width };
+    let level = |body: &str, wanted: &str| text(body, wanted)[0];
+    for mode in ["vertical-rl", "vertical-lr"] { for (open, close) in [("", ""), ("<span>", "</span>"), ("<span style='display:contents'>", "</span>"), ("<bdo dir=ltr>", "</bdo>")] {
+        // Letters of one size share both baselines, whichever counts.
+        for (outer, inner) in [("mixed", "sideways"), ("upright", "sideways"), ("sideways", "mixed"), ("sideways", "upright")] {
+            let body = format!("<div id=r style='writing-mode:{mode};text-orientation:{outer};block-size:100px'>one <i style='text-orientation:{inner}'>{open}two{close}</i> three</div>");
+            assert_eq!(middle(&body, "two"), middle(&body, "one"), "{mode} {outer} {inner} {open}");
+        }
+    } }
+    for mode in ["vertical-rl", "vertical-lr"] {
+        // Small letters lie around the middle of large ones that stand, and on
+        // the baseline of large ones that lie.
+        let body = |outer: &str, inner: &str, more: &str| format!("<div id=r style='writing-mode:{mode};text-orientation:{outer};block-size:100px;font-size:32px'>one <span style='font-size:16px;text-orientation:{inner};{more}'>two</span></div>");
+        assert!((middle(&body("mixed", "sideways", ""), "two") - middle(&body("mixed", "sideways", ""), "one")).abs() <= 2, "{mode}");
+        let lying = body("sideways", "sideways", "");
+        for inner in ["mixed", "upright"] { assert_eq!(middle(&body("sideways", inner, ""), "two") - middle(&body("sideways", inner, ""), "one"), middle(&lying, "two") - middle(&lying, "one"), "{mode} {inner}"); }
+        // A shift counts from there. The upper side of the letters is right.
+        for (inner, more) in [("sideways", "vertical-align:7px"), ("mixed", "vertical-align:7px")] { for outer in ["mixed", "sideways"] {
+            let [with, without] = [more, ""].map(|more| { let body = body(outer, inner, more); level(&body, "two") - level(&body, "one") });
+            assert_eq!(with - without, 7, "{mode} {outer} {inner}");
+        } }
+        // Two such edges cancel out.
+        let twice = format!("<div id=r style='writing-mode:{mode};block-size:100px'>one <i style='text-orientation:sideways'><b style='font-weight:400;text-orientation:mixed'>two</b></i></div>");
+        assert_eq!(middle(&twice, "two"), middle(&twice, "one"), "{mode}");
+        // The lines of a box in a line do the same.
+        for kind in ["inline-block", "inline-flex", "inline-grid"] { for (outer, inner) in [("mixed", "sideways"), ("sideways", "mixed")] {
+            let boxed = format!("<div id=r style='writing-mode:{mode};text-orientation:{outer};block-size:100px'>one <span style='display:{kind};text-orientation:{inner}'><span>two</span></span></div>");
+            assert_eq!(middle(&boxed, "two"), middle(&boxed, "one"), "{mode} {kind} {outer}");
+        } }
+    }
+    // Lines of the other modes have one baseline.
+    for mode in ["horizontal-tb", "sideways-rl", "sideways-lr"] {
+        let of = |inner: &str| { let (_, layout) = page(&format!("<div style='writing-mode:{mode};block-size:100px'>one <i style='text-orientation:{inner}'>two</i></div>")); layout.runs.iter().map(|run| (run.x, run.y)).collect::<Vec<_>>() };
+        assert_eq!(of("sideways"), of("mixed"), "{mode}");
+    }
+}
+
+/// https://www.w3.org/TR/css-writing-modes-4/#dimension-mapping
+/// https://www.w3.org/TR/css-writing-modes-4/#logical-direction-layout
+#[test]
+fn placed_boxes_take_margins_and_percentages_from_the_lines_of_their_container() {
+    // A container that is 300 wide and 100 high.
+    let of = |style: &str, own: &str| { let [r, a] = rects(&format!("<div id=r style='position:relative;width:300px;height:100px;{style}'><div id=a style='position:absolute;inset:0;width:40px;height:20px;margin:auto;{own}'></div></div>"), &["r", "a"])[..] else { panic!() }; [a[0] - r[0], a[1] - r[1], a[2], a[3]] };
+    for mode in ["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"] {
+        let across = mode != "horizontal-tb";
+        for direction in ["ltr", "rtl"] {
+            let style = format!("writing-mode:{mode};direction:{direction}");
+            assert_eq!(of(&style, ""), [130, 40, 40, 20], "{style}");
+            // Too large by 60 along the lines and by 40 along the blocks: only
+            // the blocks keep it in the middle.
+            let up = across && (mode == "sideways-lr") != (direction == "rtl");
+            let (wide, high) = (of(&style, "width:360px"), of(&style, "height:160px"));
+            assert_eq!(wide[0], if across { -30 } else if direction == "rtl" { -60 } else { 0 }, "{style}");
+            assert_eq!(high[1], if !across { -30 } else if up { -60 } else { 0 }, "{style}");
+            // Margins and paddings are parts of the length of the lines.
+            let line = if across { 100 } else { 300 };
+            assert_eq!(of(&style, "inset:auto auto auto 0;top:0;right:auto;margin:10%;padding:0 5%;width:0;height:0")[..2], [line / 10; 2], "{style}");
+            assert_eq!(of(&style, "padding:10%")[2..], [40 + line / 5, 20 + line / 5], "{style}");
+            assert_eq!(of(&style, "margin:calc(10% + 1px);right:auto;bottom:auto")[..2], [line / 10 + 1; 2], "{style}");
+            // The mode of the box itself does not matter.
+            assert_eq!(of(&style, "padding:10%;writing-mode:horizontal-tb")[2..], [40 + line / 5, 20 + line / 5], "{style}");
+            assert_eq!(of(&style, "padding:10%;writing-mode:vertical-rl")[2..], [40 + line / 5, 20 + line / 5], "{style}");
+        }
+    }
+    // The window has the lines of the body.
+    for (mode, along) in [("horizontal-tb", 60), ("vertical-rl", 50)] {
+        let mut doc = crate::html::parse(&format!("<!doctype html><html><body style='margin:0;writing-mode:{mode}'><div id=a style='position:fixed;top:0;left:0;margin:10%;width:5px;height:5px'></div></body></html>"));
+        doc.scripting_enabled = true;
+        let layout = build_viewport(&doc, 600, 500, 1.0, &HashMap::new(), &HashMap::new());
+        assert_eq!(rect(&doc, &layout, "a")[..2], [along; 2], "{mode}");
+    }
+}
+
 #[test]
 fn upright_text_goes_down_in_every_script() {
     let (_, layout) = page("<div style='writing-mode:vertical-rl;text-orientation:upright'>one שלום two</div>");

@@ -113,8 +113,24 @@ impl Engine<'_> {
     /// lie. This is how far it is above their baseline.
     /// https://www.w3.org/TR/css-writing-modes-4/#text-baselines
     pub(super) fn central(&self, style: &Style) -> i32 {
-        if !Self::meets_in_the_middle(style) { return 0; }
-        self.font_spec(style).map_or_else(|| (GLYPH_HEIGHT - 2) * self.scale(style) / 2, |font| font.central())
+        if Self::meets_in_the_middle(style) { self.middle(style) } else { 0 }
+    }
+
+    /// How far the middle of the letters is above their baseline.
+    fn middle(&self, style: &Style) -> i32 {
+        self.font_spec(style).map_or_else(|| (GLYPH_HEIGHT - 2) * self.scale(style) / 2, |font| { let (ascent, descent) = font.metrics(); (ascent - descent) / 2 })
+    }
+
+    /// How far the baseline of a text is from the one that lines around it
+    /// have, if only one of them has its letters in the middle. The kind that
+    /// the parent has counts for both.
+    /// https://www.w3.org/TR/css-writing-modes-4/#text-baselines
+    pub(super) fn other_baseline(&self, parent: &Style, style: &Style) -> i32 {
+        match [parent, style].map(Self::meets_in_the_middle) {
+            [true, false] => self.middle(style),
+            [false, true] => -self.middle(style),
+            _ => 0,
+        }
     }
 
     pub(super) fn meets_in_the_middle(style: &Style) -> bool {
@@ -155,13 +171,14 @@ impl Engine<'_> {
         let around = self.standing();
         let parent = &self.styles[self.around_box(node)];
         let line = if style.alignment_baseline == AlignmentBaseline::Baseline { parent.dominant_baseline } else { style.alignment_baseline };
-        if line == AlignmentBaseline::Baseline && style.baseline_shift == BaselineShift::NONE { return around; }
+        let usual = line == AlignmentBaseline::Baseline;
+        if usual && style.baseline_shift == BaselineShift::NONE && Self::meets_in_the_middle(parent) == Self::meets_in_the_middle(style) { return around; }
         let edge = match style.baseline_shift {
             BaselineShift::Top => Some(Edge::Top), BaselineShift::Center => Some(Edge::Center), BaselineShift::Bottom => Some(Edge::Bottom),
             _ => None,
         };
         if let Some(edge) = edge { return Stand { apart: Some((node, edge)), raise: 0 }; }
-        let met = if line == AlignmentBaseline::Baseline { 0.0 } else { self.height_of(parent, line) - own(self, line) };
+        let met = if usual { 0.0 } else { self.height_of(parent, line) } - own(self, line);
         let size = parent.font_size * self.zoom;
         let moved = match &style.baseline_shift {
             BaselineShift::Sub => -size / 5.0,
@@ -175,7 +192,10 @@ impl Engine<'_> {
 
     /// The place of an inline element in its line.
     pub(super) fn stand_of_inline(&self, node: usize, style: &Style) -> Stand {
-        self.place_in_line(node, style, |engine, line| engine.height_of(style, line))
+        self.place_in_line(node, style, |engine, line| match line {
+            AlignmentBaseline::Baseline => engine.other_baseline(&engine.styles[engine.around_box(node)], style) as f32,
+            _ => engine.height_of(style, line),
+        })
     }
 
     /// The place of a box that reaches this far above and below its baseline,

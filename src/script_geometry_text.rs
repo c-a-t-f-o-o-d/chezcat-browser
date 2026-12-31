@@ -67,6 +67,17 @@ impl TextPlaces {
             previous = Some((run.node, [x, right], baseline));
             nodes.entry(run.node).or_default().push(piece);
         }
+        // Texts that share a room get their own characters back.
+        for &(host, own, count) in layout.lent.iter().rev() {
+            let Some(last) = nodes.get_mut(&host).and_then(|pieces| pieces.last_mut()) else { continue };
+            let Some(from) = last.characters.len().checked_sub(count) else { continue };
+            let part = Piece {
+                characters: last.characters.split_off(from), edges: last.edges[from..].to_vec(),
+                space: [0., std::mem::take(&mut last.space[1])], ..*last
+            };
+            last.edges.truncate(from + 1);
+            nodes.entry(own).or_default().insert(0, part);
+        }
         Self { nodes, known: None }
     }
 
