@@ -80,6 +80,25 @@ pub(crate) fn export_ecdsa_raw_public(key: &NativeKey) -> Result<Vec<u8>, RawExp
     })
 }
 
+/// Emit the native ECDH public point in uncompressed SEC1 form. Common
+/// exportKey owns format support, extractability and result realm admission.
+pub(crate) fn export_ecdh_raw_public(key: &NativeKey) -> Result<Vec<u8>, RawExportError> {
+    if key.key_type != KeyType::Public || key.algorithm.name != "ECDH" {
+        return Err(RawExportError::InvalidAccess);
+    }
+    let verify = match key.algorithm.named_curve.as_deref() {
+        Some("P-256") => crypto_ec::verify_p256_raw,
+        Some("P-384") => crypto_ec::verify_p384_raw,
+        Some("P-521") => crypto_ec::verify_p521_raw,
+        _ => return Err(RawExportError::NotSupported),
+    };
+    key.with_material(|point| match verify(point, &[0; 32], &[]) {
+        Ok(false) => Ok(point.to_vec()),
+        Ok(true) => Err(RawExportError::Operation("Unexpected empty verifier signature.".into())),
+        Err(reason) => Err(RawExportError::Operation(reason)),
+    })
+}
+
 /// Import an uncompressed SEC1 public point into native ECDSA key authority.
 /// The selected raw procedure checks the normalized curve before usages.
 /// Point validation reuses the reviewed public verifier, which parses and
@@ -768,5 +787,41 @@ mod tests {
         }
         assert_eq!(import_ecdh_raw_public("P-384", &point, &[])
             .err().unwrap().name(), "DataError");
+    }
+
+    #[test]
+    fn raw_ecdh_export_round_trips_generated_and_imported_public_keys() {
+        for curve in ["P-256", "P-384", "P-521"] {
+            let (public, _) = generate_ecdh_key_pair(curve, false,
+                &[KeyUsage::DeriveBits]).unwrap();
+            let raw = export_ecdh_raw_public(&public).unwrap();
+            assert_eq!(raw, public.with_material(|point| point.to_vec()));
+            let imported = import_ecdh_raw_public(curve, &raw, &[]).unwrap();
+            assert_eq!(export_ecdh_raw_public(&imported), Ok(raw));
+        }
+    }
+
+    #[test]
+    fn raw_ecdh_export_refuses_private_wrong_algorithm_curve_and_point() {
+        let (_, private) = generate_ecdh_key_pair("P-256", true,
+            &[KeyUsage::DeriveBits]).unwrap();
+        assert_eq!(export_ecdh_raw_public(&private).unwrap_err().name(),
+            "InvalidAccessError");
+        let point = generator("P-256");
+        let wrong_algorithm = NativeKey::new(true, AlgorithmMetadata {
+            name: "ECDSA".into(), hash: None, named_curve: Some("P-256".into()), length: None,
+        }, vec![], KeyMaterial::Public(point.clone()));
+        assert_eq!(export_ecdh_raw_public(&wrong_algorithm).unwrap_err().name(),
+            "InvalidAccessError");
+        let unknown = NativeKey::new(true, AlgorithmMetadata {
+            name: "ECDH".into(), hash: None, named_curve: Some("P-999".into()), length: None,
+        }, vec![], KeyMaterial::Public(point));
+        assert_eq!(export_ecdh_raw_public(&unknown).unwrap_err().name(),
+            "NotSupportedError");
+        let malformed = NativeKey::new(true, AlgorithmMetadata {
+            name: "ECDH".into(), hash: None, named_curve: Some("P-256".into()), length: None,
+        }, vec![], KeyMaterial::Public(vec![4; 65]));
+        assert_eq!(export_ecdh_raw_public(&malformed).unwrap_err().name(),
+            "OperationError");
     }
 }
