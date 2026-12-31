@@ -178,6 +178,25 @@ fn the_pointer_hovers_an_element_with_all_that_hold_it_and_the_control_of_its_la
 }
 
 #[test]
+fn a_label_hovers_and_presses_every_element_that_it_can_name() {
+    let doc = page("<label id=a for=m><b id=over>x</b></label><meter id=m></meter><label id=b><i id=in>x</i><progress id=p></progress><input id=n></label>\
+        <label id=c for=o><u id=out>x</u></label><output id=o></output><label id=d for=s><s id=list>x</s></label><select id=s multiple></select>");
+    let id = |name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
+    for (over, found) in [("over", "a over m"), ("in", "b in p"), ("out", "c out o"), ("list", "d list s")] {
+        doc.native_hover.set(Some(id(over)));
+        assert_eq!(ids(&doc, "[id]:hover"), found, "{over}");
+        doc.press(Some(id(over)), crate::html::user_action::By::Pointer);
+        assert_eq!(ids(&doc, "[id]:active"), found, "{over}");
+        doc.press(None, crate::html::user_action::By::Pointer);
+    }
+    // A click has no control to work on, also when one comes later.
+    let targets = crate::forms::label_targets(&doc);
+    assert!(["a", "b", "c"].iter().all(|label| !targets.contains_key(&id(label))));
+    let named = crate::forms::labeled_elements(&doc);
+    for (label, element) in [("a", "m"), ("b", "p"), ("c", "o"), ("d", "s")] { assert_eq!(named.get(&id(label)), Some(&id(element)), "{label}"); }
+}
+
+#[test]
 fn many_controls_find_the_hovered_label_in_one_walk() {
     let mut doc = page(&format!("<style>input:hover{{color:red}}input:active{{width:9px}}</style><label for=last><b id=over>x</b></label>{}<input id=last>", "<input>".repeat(4_000)));
     let id = |doc: &Document, name: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(name)).unwrap();
