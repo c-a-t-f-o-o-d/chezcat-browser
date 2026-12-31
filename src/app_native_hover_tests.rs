@@ -212,7 +212,7 @@ fn native_hover_actual_app_transparent_cover_ancestors_clips_editor_and_leave() 
         "chezcat-native-hover-app-{}.html",
         std::process::id()
     )));
-    std::fs::write(&file.0,r#"<html><head><style>html,body{margin:0;background:#fff}#wrap{position:absolute;left:20px;top:110px;width:240px;height:80px;color:#e03040}#wrap:hover{color:#20a040}#under,#cover{position:absolute;left:10px;top:10px;width:100px;height:40px}#under{display:block;background:#2040e0}#cover:hover{background:#20a040}#empty{position:absolute;left:140px;top:10px;width:60px;height:40px}#empty:hover{background:#e03040}#clip{position:absolute;left:20px;top:220px;width:60px;height:40px;overflow:hidden}#inside{position:absolute;left:45px;top:0;display:block;width:50px;height:30px;background:#2040e0}#neighbor{position:absolute;left:300px;top:120px;width:140px;height:32px}</style></head><body><div id=wrap><a id=under href=#destination></a><div id=cover></div><div id=empty></div></div><div id=clip><a id=inside href=#destination></a></div><input id=neighbor value=seed><div id=destination></div></body></html>"#).unwrap();
+    std::fs::write(&file.0,r#"<!doctype html><html><head><style>html,body{margin:0;background:#fff}#wrap{position:absolute;left:20px;top:110px;width:240px;height:80px;color:#e03040}#wrap:hover{color:#20a040}#under,#cover{position:absolute;left:10px;top:10px;width:100px;height:40px}#under{display:block;background:#2040e0}#cover:hover{background:#20a040}#empty{position:absolute;left:140px;top:10px;width:60px;height:40px}#empty:hover{background:#e03040}#clip{position:absolute;left:20px;top:220px;width:60px;height:40px;overflow:hidden}#inside{position:absolute;left:45px;top:0;display:block;width:50px;height:30px;background:#2040e0}#neighbor{position:absolute;left:300px;top:120px;width:140px;height:32px}</style></head><body><div id=wrap><a id=under href=#destination></a><div id=cover></div><div id=empty></div></div><div id=clip><a id=inside href=#destination></a></div><input id=neighbor value=seed><div id=destination></div></body></html>"#).unwrap();
     let mut app = App::new();
     app.resize(640, 440);
     app.set_javascript_enabled(true);
@@ -283,7 +283,7 @@ fn native_hover_without_hover_rules_tracks_queries_without_invalidating_native_g
         "chezcat-native-hover-plain-{}.html",
         std::process::id()
     )));
-    std::fs::write(&file.0,"<html><head><style>html,body{margin:0}p{height:40px}</style></head><body><p id=target>Plain native text</p></body></html>").unwrap();
+    std::fs::write(&file.0,"<!doctype html><html><head><style>html,body{margin:0}p{height:40px}</style></head><body><p id=target>Plain native text</p></body></html>").unwrap();
     let mut app = App::new();
     app.resize(640, 400);
     app.set_javascript_enabled(true);
@@ -344,7 +344,7 @@ fn native_hover_rechecks_a_stationary_pointer_when_native_scroll_changes_the_dis
         "chezcat-native-hover-scroll-{}.html",
         std::process::id()
     )));
-    std::fs::write(&file.0,"<html><head><style>html,body{margin:0}#target{position:absolute;left:20px;top:80px;width:100px;height:40px}#target:hover{background:#20a040}#tail{position:absolute;top:1000px;height:20px}</style></head><body><div id=target></div><div id=tail></div></body></html>").unwrap();
+    std::fs::write(&file.0,"<!doctype html><html><head><style>html,body{margin:0}#target{position:absolute;left:20px;top:80px;width:100px;height:40px}#target:hover{background:#20a040}#tail{position:absolute;top:1000px;height:20px}</style></head><body><div id=target></div><div id=tail></div></body></html>").unwrap();
     let mut app = App::new();
     app.resize(640, 400);
     app.set_javascript_enabled(true);

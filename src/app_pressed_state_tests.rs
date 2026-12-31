@@ -116,6 +116,78 @@ fn a_pressed_label_activates_its_control() {
 }
 
 #[test]
+fn the_control_of_a_label_looks_hovered_with_it() {
+    window("<style>*{border:0;padding:0;margin:0}body *{display:block;width:100px;height:20px}button:hover{width:60px}</style>\
+        <button id=a>x</button><button id=other>x</button><label for=a>Name</label>", "", |app| {
+        let (a, other) = (node(app, "a"), node(app, "other"));
+        let top = app.content_top();
+        sized(app, a, (100, 20), "the control at rest");
+        app.pointer_move(5, top + 45, false);
+        sized(app, a, (60, 20), "the pointer over the label");
+        sized(app, other, (100, 20), "the other control");
+        app.pointer_move(5, top + 25, false);
+        sized(app, other, (60, 20), "the pointer over the other control");
+        sized(app, a, (100, 20), "the control after the pointer left the label");
+    });
+}
+
+#[test]
+fn what_holds_the_pointer_or_the_focus_follows_it_through_functions() {
+    window("<style>*{border:0;padding:0;margin:0}body *{display:block;width:100px;height:20px}
+        #one:has(b:hover){width:90px}b:not(:is(:hover)){height:10px}
+        #two:not(:focus-within){width:70px}#two:has(:focus-visible){height:40px}#two:is(:active){width:50px}</style>\
+        <div id=one><b id=in>x</b></div><div id=two><button id=key>x</button></div><button id=other>x</button>", "", |app| {
+        let [one, inner, two, other] = ["one", "in", "two", "other"].map(|id| node(app, id));
+        let top = app.content_top();
+        let look = |app: &mut App, what: &str, sizes: [(i32, i32); 3]| for (node, size) in [one, inner, two].into_iter().zip(sizes) { sized(app, node, size, what) };
+        look(app, "a new page", [(100, 20), (100, 10), (70, 20)]);
+        app.pointer_move(5, top + 5, false);
+        look(app, "the pointer over the text", [(90, 20), (100, 20), (70, 20)]);
+        press(app, 5, 25);
+        look(app, "a press on the button", [(100, 20), (100, 10), (50, 20)]);
+        release(app, 5, 25);
+        look(app, "the focus after the press", [(100, 20), (100, 10), (100, 20)]);
+        tap(app, "F7", 0x76);
+        look(app, "the focus after a key", [(100, 20), (100, 10), (100, 40)]);
+        app.pointer_move(5, top + 5, false);
+        look(app, "the pointer away from the focus", [(90, 20), (100, 20), (100, 40)]);
+        click(app, other);
+        look(app, "the focus on another button", [(100, 20), (100, 10), (70, 20)]);
+        assert_eq!(app.native_input_frame().unwrap().native_focus, Some(other));
+    });
+}
+
+#[test]
+fn a_bare_hover_rule_of_an_old_page_changes_its_links_alone() {
+    use crate::app::session::{Limits, Session};
+    const PAGE: &str = "<title>x</title><style>body{margin:0}p{margin:0}p,a{display:block;width:100px;height:20px}:hover{width:60px}</style><p id=p>x</p><a id=a href=x>x</a>";
+    for (start, plain) in [("", 100), ("<!doctype html>", 60)] {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let id = session.window_ids().next().unwrap();
+        session.with_active(id, |app| {
+            app.scripts_enabled = true;
+            app.resize(400, 300);
+            let html = format!("{start}{PAGE}");
+            let mut loaded = crate::loader::local_with_scripts(&crate::navigation::Location::home(), true).unwrap();
+            loaded.document = crate::html::parse_loaded_document_with_scripting(&html, true, &|| Ok(())).unwrap();
+            loaded.raw = html.into();
+            loaded.scripts.clear();
+            loaded.initial_viewport = None;
+            assert!(app.finish_navigation(crate::app::NavigationKind::New, loaded, false));
+            app.test_wait_for_native_page();
+            let (text, link) = (node(app, "p"), node(app, "a"));
+            let top = app.content_top();
+            app.pointer_move(5, top + 25, false);
+            sized(app, link, (60, 20), "the pointer over the link");
+            sized(app, text, (100, 20), "the text beside it");
+            app.pointer_move(5, top + 5, false);
+            sized(app, link, (100, 20), "the link after the pointer left it");
+            sized(app, text, (plain, 20), "the pointer over the text");
+        }).unwrap();
+    }
+}
+
+#[test]
 fn what_holds_a_pressed_element_stays_pressed_when_a_script_takes_that_away() {
     window(&format!("{LOOK}<div id=a><b id=in style='height:10px'>x</b></div>"),
         &format!("{STATE}by('a').addEventListener('mousedown',function(e){{by('a').textContent='new';state(e)}})"), |app| {

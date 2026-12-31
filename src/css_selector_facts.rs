@@ -62,6 +62,16 @@ pub(super) fn parse(name: &str, source: &str, position: &mut usize) -> Result<Op
     ))
 }
 
+/// Whether a compound has `:active` or `:hover` and nothing else. In quirks mode
+/// such a one matches links alone.
+/// https://quirks.spec.whatwg.org/#the-active-and-hover-quirk
+pub(super) fn bare_action(part: &Compound) -> bool {
+    (part.hover || !part.facts.is_empty()) && part.facts.iter().all(|fact| *fact == Fact::Active)
+        && part.ids.is_empty() && part.classes.is_empty() && part.attributes.is_empty()
+        && !(part.root || part.scope || part.checked || part.focus || part.focus_within || part.target || part.disabled)
+        && part.negations.is_empty() && part.groups.is_empty() && part.relational.is_empty() && part.structural.is_empty()
+}
+
 /// What stands between the parentheses of `:lang()` and `:dir()`, and in
 /// `:lang()` also strings and more than one word.
 pub(crate) fn words(source: &str, position: &mut usize, lang: bool) -> Result<Vec<String>, ()> {
@@ -117,7 +127,9 @@ pub(super) struct Known {
     /// The first button that sends each form.
     submitters: std::cell::OnceCell<std::collections::HashSet<usize>>,
     /// The controls whose label the user presses.
-    labeled: std::cell::OnceCell<Vec<usize>>,
+    pressed: std::cell::OnceCell<Vec<usize>>,
+    /// The controls whose label is under the pointer.
+    hovered: std::cell::OnceCell<Vec<usize>>,
 }
 
 /// The language of a document: that of its last `meta` element for it, or else
@@ -187,18 +199,30 @@ impl MatchContext<'_> {
             }
             Fact::Active => {
                 let pressed = self.doc.user_action.ask_pressed();
-                pressed.is_some() && (self.interaction_matches(pressed, node, true, budget)
-                    || matches!(tag, "button" | "input" | "select" | "textarea") && self.pressed_by_label(node, budget))
+                self.holds_or_is_labeled(pressed, node, |known| &known.pressed, budget)
             }
             Fact::FocusVisible => self.focus_matches(node, false, budget) && self.doc.user_action.ask_shown(),
             Fact::Open => matches!(tag, "details" | "dialog") && self.attribute(node, "open", budget).is_some(),
         }
     }
 
-    /// Whether the user presses the label of a control.
-    fn pressed_by_label(&self, node: usize, budget: &mut usize) -> bool {
+    /// `:hover`: the pointer is over the element, something in it or its label.
+    pub(super) fn hovered(&self, node: usize, budget: &mut usize) -> bool {
+        self.holds_or_is_labeled(self.doc.native_hover.get(), node, |known| &known.hovered, budget)
+    }
+
+    /// Whether an element holds the one that the user means, or is the control
+    /// of a label that does.
+    fn holds_or_is_labeled(&self, meant: Option<usize>, node: usize, place: impl Fn(&Known) -> &std::cell::OnceCell<Vec<usize>>, budget: &mut usize) -> bool {
+        meant.is_some() && (self.interaction_matches(meant, node, true, budget)
+            || self.doc.nodes[node].namespace == Namespace::Html
+                && matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if matches!(tag.as_str(), "button" | "input" | "select" | "textarea"))
+                && self.meant_by_label(meant, node, place, budget))
+    }
+
+    fn meant_by_label(&self, meant: Option<usize>, node: usize, place: impl Fn(&Known) -> &std::cell::OnceCell<Vec<usize>>, budget: &mut usize) -> bool {
         let labels = |budget: &mut usize| -> Option<Vec<usize>> {
-            let (mut found, mut next) = (Vec::new(), self.doc.user_action.pressed());
+            let (mut found, mut next) = (Vec::new(), meant);
             while let Some(at) = next {
                 if !pay(budget, 1) { return None; }
                 if self.doc.nodes[at].namespace == Namespace::Html
@@ -210,7 +234,7 @@ impl MatchContext<'_> {
             let controls = crate::forms::label_targets(self.doc);
             Some(found.iter().filter_map(|label| controls.get(label).copied()).collect())
         };
-        let Some(known) = self.positions.map(|known| &known.facts.labeled) else {
+        let Some(known) = self.positions.map(|known| place(&known.facts)) else {
             return labels(budget).is_some_and(|controls| controls.contains(&node));
         };
         if known.get().is_none() {
