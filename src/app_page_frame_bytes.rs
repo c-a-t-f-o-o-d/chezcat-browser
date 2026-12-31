@@ -20,7 +20,7 @@ wire!(struct NativePageFrame {
     title, ready, script_errors, start_failure, last_console, shown, #[cfg(test)] viewport, canvas, held, paint_refused, scroll, scroll_x, inspected,
 });
 wire!(struct ShownPage { height, scroll_width, from_right, fixed, root, limit, texts, parts, controls, summaries, backgrounds, aims });
-wire!(struct Text { x, y, width, height, text, separator, clip, edges });
+wire!(struct Text { x, y, width, height, text, separator, clip, edges, quarters });
 wire!(struct Part { kind, area, clip });
 wire!(enum PartKind { Text(index), Color(positioned), Image(node), Background(node), Control(node, icon) });
 wire!(struct ControlPlace { node, x, y, width, height, scale, rtl, image });

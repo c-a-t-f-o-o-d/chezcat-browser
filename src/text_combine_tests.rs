@@ -125,3 +125,17 @@ fn the_middle_of_the_letters_is_that_of_the_room() {
     let [first, last] = [ink(&shape.glyphs[0]), ink(&shape.glyphs[1])];
     assert!(first[0] >= middle - half - 2.0 && last[1] <= middle + half + 2.0 && first[1] <= last[0] + 2.0, "{first:?} {last:?} {middle} {half}");
 }
+
+#[test]
+fn no_selection_ends_between_letters_of_one_room() {
+    let digits = font(Vec::new(), TextOrientation::Mixed, Combine::Digits(2));
+    let shape = digits.shape("\u{65e5}12\u{65e5}");
+    assert_eq!(shape.stops(), [0, 1, 3, 4]);
+    let (start, end) = (shape.x(1), shape.x(3));
+    assert_eq!([start - 1, start + 1, start + 49, start + 51, end - 1, end + 1].map(|x| shape.hit(x)), [1, 1, 1, 3, 3, 3]);
+    // A letter and its accent count as before, and digits beside each other too.
+    let apart = font(Vec::new(), TextOrientation::Upright, Combine::None);
+    assert_eq!(apart.shape("12").stops(), [0, 1, 2]);
+    assert_eq!(apart.shape("1\u{301}2").stops(), [0, 2, 3]);
+    assert_eq!(font(Vec::new(), TextOrientation::Mixed, Combine::All).shape("A 1").stops(), [0, 3]);
+}

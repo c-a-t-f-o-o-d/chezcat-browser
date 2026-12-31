@@ -1146,14 +1146,23 @@ impl Shape {
             .take_while(|unit| (unit.x + unit.advance - origin).round() as i32 <= pixels.max(0))
             .count()
     }
+    /// Where a selection can start or end: beside each character of the reader,
+    /// and not between letters that share the room of one.
+    pub(crate) fn stops(&self) -> Vec<usize> {
+        // Places alone do not tell which characters they belong to.
+        if self.units.is_empty() { return (0..self.positions.len()).collect(); }
+        let characters: Vec<char> = self.units.iter().map(|unit| unit.character).collect();
+        let mut stops: Vec<usize> = crate::text_graphemes::starts(&characters).chain([characters.len()]).collect();
+        if self.glyphs.iter().any(|glyph| glyph.upright.is_some() && glyph.count > 1) {
+            let shared: Vec<bool> = self.shared();
+            stops.retain(|&at| shared.get(at) != Some(&true));
+        }
+        stops
+    }
     /// The nearest edge of a character of the reader.
     pub fn hit(&self, x: i32) -> usize {
         let x = if self.rtl { self.width().saturating_sub(x) } else { x };
-        // Places alone do not tell which characters they belong to.
-        let places: Vec<usize> = if self.units.is_empty() { (0..self.positions.len()).collect() } else {
-            let characters: Vec<char> = self.units.iter().map(|unit| unit.character).collect();
-            crate::text_graphemes::starts(&characters).chain([characters.len()]).collect()
-        };
+        let places = self.stops();
         if self.non_monotonic {
             // Signed spacing can move a later caret behind an earlier one.
             let (mut best, mut distance) = (0, i64::MAX);

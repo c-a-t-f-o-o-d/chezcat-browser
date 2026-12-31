@@ -18,10 +18,47 @@ pub(crate) trait ShownText {
     fn text(&self) -> &str;
     /// What stands between the text before and this one.
     fn separator(&self) -> &'static str;
-    /// The nearest edge of a character of the reader, from the left side.
+    /// The nearest edge of a character of the reader, from the left side of
+    /// the text before it is turned.
     fn character_at(&self, x: i32) -> usize;
-    /// The left side and the width of a part of the text.
+    /// The left side and the width of a part of the text, before it is turned.
     fn part(&self, start: usize, end: usize) -> (i32, i32);
+    /// How often the text is turned to the right, by a quarter each time.
+    fn quarters(&self) -> u8;
+    /// Whether the text runs up or down.
+    fn lies(&self) -> bool { self.quarters() % 2 == 1 }
+    /// The room of the text from its upper to its lower side, before it is turned.
+    fn thickness(&self) -> i32 { if self.lies() { self.width() } else { self.height() } }
+    /// Where a pixel of the page is in the text before it is turned: from its
+    /// left side, and from its upper one.
+    fn place(&self, x: i32, y: i32) -> (i32, i32) {
+        let area = ClipRect::new(self.x(), self.y(), self.width(), self.height());
+        let pixel = crate::paint::Quarters::new(area, self.quarters()).back(ClipRect::new(x, y, 1, 1));
+        (pixel.left.saturating_sub(area.left), pixel.top.saturating_sub(area.top))
+    }
+    /// How far a pixel is from the text, beside it and above or below it.
+    fn apart(&self, x: i32, y: i32) -> (i64, i64) {
+        let far = |at: i32, start: i32, size: i32| {
+            let (at, start) = (i64::from(at), i64::from(start));
+            (start - at).max(at - start - i64::from(size)).max(0)
+        };
+        (far(x, self.x(), self.width()), far(y, self.y(), self.height()))
+    }
+}
+
+/// The text that is meant by a pixel outside of all texts: the one on the
+/// nearest line, and there the nearest one. Lines that run across the page and
+/// lines that run down it are each searched in their own way.
+pub(crate) fn nearest<'a>(texts: impl Iterator<Item = (usize, &'a dyn ShownText)>, x: i32, y: i32) -> Option<(usize, &'a dyn ShownText)> {
+    let mut best: [Option<((i64, i64), usize, &dyn ShownText)>; 2] = [None; 2];
+    for (index, text) in texts {
+        let (beside, above) = text.apart(x, y);
+        let far = if text.lies() { (beside, above) } else { (above, beside) };
+        let best = &mut best[usize::from(text.lies())];
+        if best.is_none_or(|best| far < best.0) { *best = Some((far, index, text)); }
+    }
+    let way = |far: (i64, i64)| i128::from(far.0) * i128::from(far.0) + i128::from(far.1) * i128::from(far.1);
+    best.into_iter().flatten().min_by_key(|best| way(best.0)).map(|(_, index, text)| (index, text))
 }
 
 /// What the pointer meets. Node 0 stands for no element.
@@ -126,6 +163,7 @@ pub(crate) struct Text {
     pub(crate) separator: &'static str,
     pub(crate) clip: Option<ClipRect>,
     pub(crate) edges: Edges,
+    pub(crate) quarters: u8,
 }
 
 /// Where the characters of a text are.
@@ -210,8 +248,9 @@ impl Inset {
 }
 
 impl Text {
+    fn length(&self) -> i32 { if self.lies() { self.height } else { self.width } }
     fn edge(&self, index: usize) -> i32 {
-        if self.text == "\t" { return if index == 0 { 0 } else { self.width }; }
+        if self.text == "\t" { return if index == 0 { 0 } else { self.length() }; }
         match &self.edges {
             Edges::Even(advance) => (index as i32).saturating_mul(*advance),
             Edges::Shaped { along, rtl, .. } => {
@@ -230,12 +269,13 @@ impl ShownText for Text {
     fn height(&self) -> i32 { self.height }
     fn text(&self) -> &str { &self.text }
     fn separator(&self) -> &'static str { self.separator }
+    fn quarters(&self) -> u8 { self.quarters }
     fn part(&self, start: usize, end: usize) -> (i32, i32) {
         let (start, end) = (self.edge(start), self.edge(end));
         (self.x.saturating_add(start.min(end)), end.saturating_sub(start).saturating_abs())
     }
     fn character_at(&self, x: i32) -> usize {
-        if self.text == "\t" { return usize::from(x.saturating_mul(2) >= self.width); }
+        if self.text == "\t" { return usize::from(x.saturating_mul(2) >= self.length()); }
         match &self.edges {
             Edges::Even(advance) => crate::text_graphemes::nearest(&self.text.chars().collect::<Vec<_>>(), *advance, x),
             Edges::Shaped { along, starts, rtl } => {
