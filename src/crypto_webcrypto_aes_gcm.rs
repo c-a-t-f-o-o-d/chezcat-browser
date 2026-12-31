@@ -49,6 +49,42 @@ pub(crate) fn generate_aes_gcm_key(
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawImportError {
+    Syntax,
+    Data(String),
+}
+
+impl RawImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Data(_) => "DataError",
+        }
+    }
+}
+
+/// Import captured raw AES-GCM key bytes into genuine secret CryptoKey authority.
+/// Browser format dispatch, JWK parsing and WebIDL conversion remain in the binding.
+pub(crate) fn import_aes_gcm_raw_key(
+    key_data: &[u8], extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, RawImportError> {
+    if usages.iter().any(|usage| !matches!(usage,
+        KeyUsage::Encrypt | KeyUsage::Decrypt | KeyUsage::WrapKey | KeyUsage::UnwrapKey)) {
+        return Err(RawImportError::Syntax);
+    }
+    let length = match key_data.len() {
+        16 => 128,
+        24 => 192,
+        32 => 256,
+        _ => return Err(RawImportError::Data(
+            "AES-GCM raw key must have 128, 192 or 256 bits.".into())),
+    };
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "AES-GCM".into(), hash: None, named_curve: None, length: Some(length),
+    }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum EncryptError {
     InvalidAccess,
     Operation(String),
@@ -308,5 +344,36 @@ mod tests {
             &[KeyUsage::WrapKey, KeyUsage::UnwrapKey]).unwrap();
         assert!(generated.extractable());
         assert_eq!(generated.usages_view(), vec![KeyUsage::WrapKey, KeyUsage::UnwrapKey]);
+    }
+
+    #[test]
+    fn native_aes_gcm_raw_import_preserves_key_and_mode_results() {
+        let iv = [0x47; 12];
+        for width in [16, 24, 32] {
+            let bytes = vec![0x51; width];
+            let imported = import_aes_gcm_raw_key(&bytes, false,
+                &[KeyUsage::Encrypt, KeyUsage::Decrypt]).unwrap();
+            assert_eq!(imported.key_type(), KeyType::Secret);
+            assert!(!imported.extractable());
+            assert_eq!(imported.algorithm_view().name, "AES-GCM");
+            assert_eq!(imported.algorithm_view().length, Some((width * 8) as u16));
+            assert_eq!(imported.usages_view(), vec![KeyUsage::Encrypt, KeyUsage::Decrypt]);
+            assert_eq!(imported.with_material(|material| material.to_vec()), bytes);
+            let ciphertext = encrypt_aes_gcm(&imported, &iv, Some(b"header"), None, b"raw key").unwrap();
+            assert_eq!(decrypt_aes_gcm(&imported, &iv, Some(b"header"), None, &ciphertext),
+                Ok(b"raw key".to_vec()));
+        }
+    }
+
+    #[test]
+    fn native_aes_gcm_raw_import_checks_usages_before_length() {
+        assert_eq!(import_aes_gcm_raw_key(&[], true, &[KeyUsage::Sign]).err().unwrap().name(), "SyntaxError");
+        for width in [0, 15, 17, 23, 25, 31, 33] {
+            assert_eq!(import_aes_gcm_raw_key(&vec![0; width], true,
+                &[KeyUsage::Encrypt]).err().unwrap().name(), "DataError");
+        }
+        let imported = import_aes_gcm_raw_key(&[0x83; 16], true, &[]).unwrap();
+        assert!(imported.extractable());
+        assert!(imported.usages_view().is_empty());
     }
 }
