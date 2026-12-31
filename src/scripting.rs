@@ -1697,7 +1697,9 @@ impl Page {
     }
 
     pub(crate) fn native_startup_task_pending(&self) -> bool {
+        // A script that waited for its file or for a style sheet is no timer.
         !self.state.retiring && (self.state.content_ready_due.is_some() || self.startup_interrupted()
+            || self.state.dynamic.ordered_retry.is_some()
             || (self.state.ready == "interactive" && self.state.load_retry.is_some()))
     }
 
@@ -1712,7 +1714,9 @@ impl Page {
         if self.state.content_ready_due.is_some_and(|due| due <= now) {
             return Some(self.dispatch_next_startup_event(doc, forms));
         }
-        if self.startup_interrupted() { return Some(self.drain_ordered_scripts(doc, forms)); }
+        if self.startup_interrupted() || self.state.dynamic.ordered_retry.is_some_and(|due| due <= now) {
+            return Some(self.drain_ordered_scripts(doc, forms));
+        }
         if self.state.ready == "interactive" && self.state.load_retry.is_some_and(|due| due <= now) {
             return Some(self.finish_loading(doc, forms));
         }

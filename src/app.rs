@@ -420,6 +420,8 @@ pub struct App {
     last_failed_navigation: Option<String>,
     scripts_enabled: bool,
     script_report_requested: bool,
+    /// An input script needs to know what it can aim at.
+    input_notes_requested: bool,
     /// The timers of the page do not run now.
     timers_rest: bool,
     images_enabled: bool,
@@ -603,6 +605,7 @@ impl App {
             last_failed_navigation: None,
             scripts_enabled: true,
             script_report_requested: cfg!(test),
+            input_notes_requested: false,
             timers_rest: false,
             images_enabled: true,
             bookmark_bar_visible: true,

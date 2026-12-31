@@ -1,7 +1,7 @@
 //! Standalone local video viewer. These are native viewer controls and lifecycle
 //! diagnostics, not a claim of HTMLMediaElement, WebM, audio or YouTube support.
 use super::{App, Canvas, Focus, View};
-use super::page_presentation::shown_page::ShownContent;
+use super::page_presentation::shown_page::{PartKind, ShownContent};
 use crate::image::Bitmap;
 use crate::media::{self, Clock};
 use crate::media_tasks::{Film, Scope as MediaScope, Line, Source, WindowTasks};
@@ -674,7 +674,9 @@ impl App {
         self.install_media_with_readiness(asset,node,embedded,false);
     }
     pub(super) fn install_media_with_readiness(&mut self, asset: Option<media::Asset>,node:Option<usize>,embedded:bool,defer_data:bool) {
-        let node=node.filter(|&node|self.document.nodes.get(node).is_some_and(|item|item.namespace==crate::html::Namespace::Html&&matches!(&item.kind,crate::html::NodeKind::Element {tag,..} if tag==if embedded{"video"}else{"img"})));
+        // Only a document that is here can be asked. The loader of a page
+        // elsewhere has found the element itself.
+        let node=node.filter(|&node|self.native_page.enabled()||self.document.nodes.get(node).is_some_and(|item|item.namespace==crate::html::Namespace::Html&&matches!(&item.kind,crate::html::NodeKind::Element {tag,..} if tag==if embedded{"video"}else{"img"})));
         if let (Some(asset),Some(node))=(asset,node) {
             self.install_checked_media(asset,node,embedded,defer_data);
         } else {
@@ -1317,19 +1319,9 @@ impl App {
         let Some(player) = &self.media else {
             return element+"Local video: none\n";
         };
-        let rect = self.page.items.iter().find_map(|item| match item {
-            crate::layout::PaintItem::Image {
-                node,
-                x,
-                y,
-                width,
-                height,
-                ..
-            } if *node == player.node => {
-                Some((*x, *y + self.content_top() - self.scroll, *width, *height))
-            }
-            _ => None,
-        });
+        let rect = self.media_layout().and_then(|page| page.parts().find(|part| part.kind == PartKind::Image(player.node)))
+            .map(|part| (part.area.left, part.area.top + self.content_top() - self.scroll,
+                part.area.right - part.area.left, part.area.bottom - part.area.top));
         let scope=if player.embedded&&player.sync.is_some(){"authored Matroska VP8/PCM16, acknowledged sample clock, script load/play/pause/currentTime and native controls; no streaming/MSE"}else if player.embedded{"authored HTML video, IVF/VP8, script load/play/pause/currentTime and native controls; video only, no MSE"}else if player.sync.is_some(){"local Matroska VP8/PCM16, device-sample clock; native viewer events (no HTMLMediaElement)"}else{"standalone IVF/VP8, video only; native viewer events (no HTMLMediaElement)"};
         element+&format!("Local video: {scope}\nMedia playing={} ended={} time_ms={} duration_ms={} frame={} frames={} pending={:?} canvas={}x{} generation={} error={:?}\nMedia timeline_eof={}\nMedia lifecycle dropped={} {}\nMedia rendered rect={rect:?}\n",player.playing(),player.ended_reported,player.position(Instant::now()).as_millis(),player.clip.duration.as_millis(),player.displayed,player.clip.frame_count(),player.pending,player.clip.width,player.clip.height,player.generation,player.error,player.position(Instant::now())>=player.clip.duration,player.dropped,player.events.iter().copied().collect::<Vec<_>>().join(","))
     }

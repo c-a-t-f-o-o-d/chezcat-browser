@@ -1,5 +1,5 @@
 //! The modes without a window: a picture, an activity report or the source of
-//! one page. The page runs in its page process, like that of a tab.
+//! one page, or an input script. The page runs in its page process, like that of a tab.
 use crate::app::session::{Limits, Session};
 use crate::app::App;
 use crate::desktop_startup::Views;
@@ -12,6 +12,8 @@ pub(crate) struct Outputs {
     pub(crate) picture: Option<PathBuf>,
     pub(crate) activity: Option<PathBuf>,
     pub(crate) source: Option<PathBuf>,
+    /// The input script and the new folder for what it writes, instead of the others.
+    pub(crate) script: Option<(PathBuf, PathBuf)>,
     /// How long the page goes on after it has loaded.
     pub(crate) wait: Duration,
 }
@@ -30,12 +32,9 @@ fn write(app: &mut App, address: Option<OsString>, views: Views, outputs: Output
         None => app.open_startup_home(),
     }
     app.wait_for_load();
-    if !outputs.wait.is_zero() {
-        app.rest_page_timers(false);
-        app.wait_for_script_timers(outputs.wait);
-        app.rest_page_timers(true);
-    }
+    app.run_page_timers(outputs.wait);
     app.show_page_errors();
+    if let Some((script, folder)) = outputs.script { return app.run_input_script(&script, &folder); }
     if let Some(path) = outputs.activity {
         std::fs::write(&path, app.activity_report_export())
             .map_err(|error| format!("Cannot write activity report {}: {error}", path.display()))?;
@@ -63,4 +62,4 @@ fn write_picture(canvas: &crate::paint::Canvas, path: &Path) -> Result<(), Strin
 
 #[cfg(test)]
 #[path = "headless_tests.rs"]
-mod tests;
+pub(crate) mod tests;

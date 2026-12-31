@@ -1212,7 +1212,7 @@ impl InputState {
                             );
                         }
                     }
-                } else if !ctrl && matches!(key, 0x26 | 0x28 | 0x21 | 0x22 | 0x20 | 0x24 | 0x23) {
+                } else if !ctrl && matches!(key, 0x26 | 0x28 | 0x21 | 0x22 | 0x20 | 0x24 | 0x23 | 0x25 | 0x27) {
                     result.effect = Some(Effect::Scroll { key, shift });
                 }
             }
@@ -2306,6 +2306,7 @@ impl App {
             pointer: self.release_pointer(hit, x, y, input, false),
         };
         let Some(ticket) = self.enqueue_input_at(press.page_key, command, (x, page_y)) else { return false };
+        self.observe_link_hit(x, y, page_y, Some(node), true);
         self.native_input.anchor_result = Some(PendingAnchor {
             ticket,
             scope: self.platform_request_scope.clone(),
@@ -2449,6 +2450,8 @@ impl App {
                 }
             }
             Some(Effect::Address | Effect::Reveal(..)) => {}
+            // The keys of the media controls come before those of the page view.
+            Some(Effect::Scroll { key: key @ (0x20 | 0x25 | 0x27), .. }) if self.media_key(key) => {}
             Some(Effect::Scroll { key, shift }) => match key {
                 0x26 => self.scroll_by(-24),
                 0x28 => self.scroll_by(24),

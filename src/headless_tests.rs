@@ -18,7 +18,7 @@ impl Folder {
     }
     fn read(&self, name: &str) -> Option<String> { std::fs::read(self.0.join(name)).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned()) }
     fn outputs(&self, wait: Duration) -> Outputs {
-        Outputs { picture: Some(self.0.join("picture.ppm")), activity: Some(self.0.join("report.txt")), source: Some(self.0.join("source.html")), wait }
+        Outputs { picture: Some(self.0.join("picture.ppm")), activity: Some(self.0.join("report.txt")), source: Some(self.0.join("source.html")), script: None, wait }
     }
 }
 impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
@@ -185,4 +185,37 @@ fn a_busy_script_does_not_make_the_wait_longer() {
         app.wait_for_script_timers(Duration::from_millis(300));
         assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
     }).unwrap();
+}
+
+/// Serves a page with a style sheet that arrives after the markup.
+pub(crate) fn serve(page: &'static str) -> (String, std::thread::JoinHandle<()>, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::spawn(move || for stream in listener.incoming() {
+        if stopped.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        let Ok(mut stream) = stream else { continue };
+        let (mut request, mut byte) = (Vec::new(), [0u8]);
+        while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|count| count == 1) { request.push(byte[0]); }
+        let (kind, body) = if request.starts_with(b"GET / ") { ("text/html", page) } else { ("text/css", "body{margin:0}") };
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    });
+    (format!("http://{address}/"), thread, stop)
+}
+
+#[test]
+fn a_script_that_waits_for_a_style_sheet_runs_before_the_outputs() {
+    let folder = Folder::new("held");
+    let (address, server, stop) = serve("<!doctype html><title>0</title><link rel=stylesheet href=/a.css><p>text<script>document.title='script';\
+        var n=0;setInterval(function(){document.title='timer '+(++n)},1)</script><script>onload=function(){document.title+=' loaded'}</script>");
+    for _ in 0..3 {
+        run(browser(true), Some(address.clone().into()), views(), folder.outputs(Duration::ZERO)).unwrap();
+        // The timers of the page still rest.
+        assert!(folder.read("report.txt").unwrap().contains("Page title: script loaded\n"), "{}", folder.read("report.txt").unwrap());
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::net::TcpStream::connect(address.trim_start_matches("http://").trim_end_matches('/'));
+    server.join().unwrap();
 }

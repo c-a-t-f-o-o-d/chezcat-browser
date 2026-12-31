@@ -756,6 +756,7 @@ pub(crate) struct ViewportRequest {
     script_notice: Option<String>,
     script_report_requested: bool,
     notes_requested: bool,
+    input_notes_requested: bool,
     inspection: Option<inspector::InspectionRequest>,
     epoch: u64,
     revision: u64,
@@ -784,7 +785,7 @@ mod bytes {
     wire!(struct ViewportRequest {
         cascade_request, password_location, password_base, password_verification, stopped, resolved_scroll, resolved_scroll_x, document_scroll,
         find, scroll_fragment, fragment, media_node, previous_svg, background_bindings, alternate, environment, script_notice,
-        script_report_requested, notes_requested, inspection, epoch, revision, seen_frame, inspected_node, raster, films, svg_files, styles, style_bases, base,
+        script_report_requested, notes_requested, input_notes_requested, inspection, epoch, revision, seen_frame, inspected_node, raster, films, svg_files, styles, style_bases, base,
         natural_sizes, fonts, zoom, link_preferences, pictures,
     });
     type Inputs = RasterInputs<'static>;
@@ -854,6 +855,8 @@ pub(crate) struct NativePageFrame {
     pub(crate) script_report: Option<Arc<str>>,
     /// For an activity report, when one was asked for.
     pub(super) notes: Option<super::page_report::PageNotes>,
+    /// For an input script, when one runs.
+    pub(super) input_notes: Option<super::page_report::InputNotes>,
     /// When the page goes on by itself.
     pub(super) next_turn: Option<std::time::Instant>,
     pub(crate) document_epoch: u64,
@@ -1063,6 +1066,7 @@ impl App {
             script_report_requested: self.script_report_requested || self.view == View::Resources
                 || self.inspector.inspection_request().is_some(),
             notes_requested: self.script_report_requested,
+            input_notes_requested: self.input_notes_requested,
             inspection: self.inspector.inspection_request(),
             epoch: self.script_epoch,
             revision,
@@ -1485,6 +1489,7 @@ impl ViewportRequest {
                 opacity: super::page_report::OpacityNotes::of(&viewport, paint.refused),
                 link_regions: viewport.viewport_link_regions(raster.width, scroll, height),
             }),
+            input_notes: self.input_notes_requested.then(|| super::page_report::InputNotes::of(&viewport, &page.document, &page.forms)),
             next_turn: super::page_report::next_turn(scripting),
             document_epoch: self.epoch,
             revision: self.revision,

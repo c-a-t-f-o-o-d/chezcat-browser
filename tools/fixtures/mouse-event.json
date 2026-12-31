@@ -10,8 +10,8 @@
   },
   "files": {
     "mouse-event.html": {
-      "bytes": 9607,
-      "sha256": "022028c1e43141882961fc5f9dfeb9c4312b926de09227329d8ce9602652155f"
+      "bytes": 9692,
+      "sha256": "f278cc80dc0e7a6f90bee3097a99ea1ff1ff8b6ea90d45fb833dfb91e0cf9a47"
     }
   },
   "revisions": [
@@ -24,6 +24,11 @@
       "change": "Verify the implemented KeyboardEvent constructor and prototype chain while preserving the PointerEvent absence check.",
       "previous_html_sha256": "ba7d10e6e9bc803446f832c93aba31d1c16c81d044081f9c3d4e4b24f19d9722",
       "html_sha256": "022028c1e43141882961fc5f9dfeb9c4312b926de09227329d8ce9602652155f"
+    },
+    {
+      "change": "The trusted click of the button is a MouseEvent with its place on the button and its count, where the guard before required a base Event without them.",
+      "previous_html_sha256": "022028c1e43141882961fc5f9dfeb9c4312b926de09227329d8ce9602652155f",
+      "html_sha256": "f278cc80dc0e7a6f90bee3097a99ea1ff1ff8b6ea90d45fb833dfb91e0cf9a47"
     }
   ]
 }
