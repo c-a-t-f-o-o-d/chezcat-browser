@@ -290,3 +290,56 @@ fn keys_and_letters_keep_the_caret_of_a_field_in_view() {
         }
     }
 }
+
+/// A page that is busy hears of a click after the window has scrolled on, and
+/// its scripts have changed the page meanwhile.
+#[test]
+fn a_click_reaches_a_busy_page_that_has_scrolled_since() {
+    let body = "<style>body{margin:0}button,a{display:block;position:absolute;left:20px;width:120px;height:40px}</style>\
+        <button id=still style='position:fixed;top:120px'>fixed</button><button id=moves style='top:40px'>moves</button>\
+        <a id=link href='#there' style='top:40px;left:180px'>link</a><p style='position:absolute;top:90px;left:20px' id=plain>plain text</p>\
+        <div style='width:1200px;height:3000px'></div>";
+    let script = "var log='';for(const id of ['still','moves','link','plain'])document.getElementById(id).addEventListener('click',function(e){log+=' '+id;e.preventDefault();});\
+        document.addEventListener('mousedown',function(e){log+=' down'});setInterval(function(){document.title=log+'|'+Math.random();},20);\
+        function busy(){var end=Date.now()+300;while(Date.now()<end);}addEventListener('keydown',busy);";
+    for (id, name) in [("still", " still"), ("moves", " moves"), ("link", " link"), ("plain", " plain")] {
+        for (across, down) in [(0, 25), (30, 0), (15, 60), (0, 0)] {
+            window(body, script, |app| {
+                until(app, "the page", |app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+                let node = app.test_page_read(move |doc, _, _| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap());
+                let frame = app.native_input_frame().unwrap();
+                let rect = frame.viewport.border_rects[node].unwrap();
+                let (x, y) = (rect.x + 30, rect.y + rect.height / 2 + app.content_top());
+                app.key_event(crate::scripting::KeyboardInput { key_code: 0x10, down: true, shift: true, ..Default::default() });
+                app.pointer_down(x, y, false);
+                // The window has a way of its own for links.
+                if id == "link" { app.release_anchor_pointer(None, x, y, false, AnchorMouseInput::default()); } else { app.pointer_up(x, y); }
+                app.set_scroll(down);
+                app.set_scroll_x(across);
+                until(app, name, |app| app.title().contains(name));
+                assert!(app.title().starts_with(&format!("down{name}|")), "{id} {across} {down}: {}", app.title());
+            });
+        }
+    }
+}
+
+/// What comes to the place of a click later does not get it.
+#[test]
+fn a_late_click_does_not_reach_what_came_to_its_place() {
+    window("<style>body{margin:0}button{position:absolute;left:20px;width:120px;height:40px}</style><button id=old style='top:40px'>old</button><button id=new style='top:140px'>new</button><div style='height:3000px'></div>",
+        "var log='';for(const id of ['old','new'])document.getElementById(id).addEventListener('click',function(){log+=' '+id;});var turns=0;\
+         setInterval(function(){turns+=1;document.title=log+'|'+turns;},20);\
+         addEventListener('keydown',function(){var a=document.getElementById('old').style,b=document.getElementById('new').style;a.top='140px';b.top='40px';b.width;log+=' changed';var end=Date.now()+300;while(Date.now()<end);});", |app| {
+        until(app, "the page", |app| app.native_input_frame().is_some_and(|frame| frame.dom_generation.is_some()));
+        let y = app.content_top() + 60;
+        app.key_event(crate::scripting::KeyboardInput { key_code: 0x10, down: true, shift: true, ..Default::default() });
+        app.pointer_down(60, y, false);
+        app.pointer_up(60, y);
+        app.set_scroll(20);
+        until(app, "the change", |app| app.title().contains("changed"));
+        let turns = |app: &App| app.title().split('|').nth(1).and_then(|count| count.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok()).unwrap_or(0);
+        let now = turns(app);
+        until(app, "more turns", |app| turns(app) > now + 5 && !app.native_input_pending());
+        assert!(!app.title().contains("new") && !app.title().contains("old"), "{}", app.title());
+    });
+}

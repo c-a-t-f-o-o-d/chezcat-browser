@@ -159,7 +159,7 @@ fn painter(incoming: Inbox<view_lane::Ask>, #[cfg(test)] pause: view_lane::Pause
         Ok(frame)
     }, move |input, state, generation| {
         if let Some(view) = last.lock().ok().as_deref().and_then(Option::as_ref) {
-            if let Some(generation) = generation { input.refresh_background_hit(view, generation, state); }
+            input.refresh_background_hit(view, generation);
             state.look(input, view);
         }
     })

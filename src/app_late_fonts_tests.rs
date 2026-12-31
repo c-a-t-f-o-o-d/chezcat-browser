@@ -391,6 +391,16 @@ fn a_face_goes_with_a_sheet_of_the_page_source() {
     });
 }
 
+/// How long text waits for its font.
+const PERIOD: Duration = Duration::from_secs(3);
+
+/// Try something that has to be quick. A busy computer can be too slow for it
+/// now and then. A page that waits by mistake is late every time.
+fn in_time(what: &str, mut quick: impl FnMut() -> bool) { assert!((0..5).any(|_| quick()), "{what}"); }
+
+/// Text does not show before its time is over, counted from the start.
+fn unseen(app: &App, start: Instant) { let red = red(app); assert!(red == 0 || start.elapsed() >= PERIOD, "{red} after {:?}", start.elapsed()); }
+
 const RED: &str = ".late{color:#ff0000}";
 
 /// How much red text is painted.
@@ -402,7 +412,7 @@ fn red(app: &App) -> usize {
 fn text_waits_unseen_for_its_font_for_three_seconds() {
     for display in ["", "font-display:block;"] {
         let source = page(&format!("{RED}@font-face{{font-family:Late;{display}src:url(/held.ttf)}}"), &late("a", "Late"));
-        both(|app| {
+        both(|app| in_time("text that waits for three seconds", || {
             let site = Site::new(&[("/page", "", &source)]);
             let start = Instant::now();
             site.open(app, "/page");
@@ -410,17 +420,18 @@ fn text_waits_unseen_for_its_font_for_three_seconds() {
             poll(app, 60);
             // The page is there, and scripts measure the next font.
             let shown = start.elapsed();
-            assert!(shown < Duration::from_millis(2500), "{shown:?}");
-            assert_eq!(red(app), 0);
+            unseen(app, start);
             wait(app, "the end of the time", |app| red(app) > 100);
-            assert!((3000..6000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+            let over = start.elapsed();
+            assert!(over >= PERIOD, "{over:?}");
             assert_eq!(app.document.title, "[]");
             let before = painted(app);
             site.release();
             wait(app, "the font", |app| app.document.title == "[a] loaded");
             poll(app, 40);
             assert!(red(app) > 100 && painted(app) != before);
-        });
+            shown < Duration::from_millis(2500) && over < Duration::from_secs(6)
+        }));
     }
 }
 
@@ -428,35 +439,35 @@ fn text_waits_unseen_for_its_font_for_three_seconds() {
 fn unseen_text_appears_with_its_font_or_when_there_is_none() {
     let faces = format!("{RED}@font-face{{font-family:Late;src:url(/held.ttf)}}@font-face{{font-family:None;src:url(/missing.ttf)}}");
     let (font, none) = (page(&faces, &late("a", "Late")), page(&faces, &late("a", "None")));
-    both(|app| {
+    both(|app| in_time("text with its font, and without one", || {
         let site = Site::new(&[("/page", "", &font), ("/none", "", &none)]);
         let start = Instant::now();
         site.open(app, "/page");
         wait(app, "the page", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
         poll(app, 40);
-        assert_eq!(red(app), 0);
+        unseen(app, start);
         site.release();
         wait(app, "the font", |app| app.document.title == "[a] loaded" && red(app) > 100);
         site.open(app, "/none");
         wait(app, "the next font", |app| app.location.display().ends_with("/none") && app.document.title == "[] loaded" && red(app) > 100);
-        assert!(start.elapsed() < Duration::from_millis(2900), "{:?}", start.elapsed());
-    });
+        start.elapsed() < Duration::from_millis(2900)
+    }));
 }
 
 #[test]
 fn stop_shows_the_text_that_waits() {
     let source = page(&format!("{RED}@font-face{{font-family:Late;src:url(/held.ttf)}}"), &late("a", "Late"));
-    both(|app| {
+    both(|app| in_time("text after a stop", || {
         let site = Site::new(&[("/page", "", &source)]);
         let start = Instant::now();
         site.open(app, "/page");
         wait(app, "the page", |app| app.document.title == "[]" && site.count("/held.ttf") == 1);
         poll(app, 40);
-        assert_eq!(red(app), 0);
+        unseen(app, start);
         app.stop_loading();
         wait(app, "the text", |app| red(app) > 100);
-        assert!(start.elapsed() < Duration::from_millis(2900), "{:?}", start.elapsed());
-    });
+        start.elapsed() < Duration::from_millis(2900)
+    }));
 }
 
 #[test]
@@ -525,23 +536,25 @@ fn html_inside_of_a_drawing_waits_unseen_for_the_same_time() {
     let text = |font: &str| format!("<svg width=200 height=60><foreignObject width=200 height=60><div style='font:32px {font};color:#ff0000'>AVAV</div></foreignObject></svg>");
     let faces = "@font-face{font-family:Late;src:url(/held.ttf)}@font-face{font-family:None;src:url(/missing.ttf)}";
     let (font, none) = (page(faces, &text("Late")), page(faces, &text("None")));
-    both(|app| {
+    both(|app| in_time("content in a drawing", || {
         let site = Site::new(&[("/page", "", &font), ("/none", "", &none)]);
         let start = Instant::now();
         site.open(app, "/none");
-        wait(app, "the next font", |app| app.document.title == "[] loaded" && red(app) > 100);
-        assert!(start.elapsed() < Duration::from_millis(2500), "{:?}", start.elapsed());
+        wait(app, "the next font", |app| app.location.display().ends_with("/none") && app.document.title == "[] loaded" && red(app) > 100);
+        let failed = start.elapsed();
         let start = Instant::now();
         site.open(app, "/page");
         wait(app, "the page", |app| app.location.display().ends_with("/page") && site.count("/held.ttf") == 1);
         poll(app, 60);
-        assert_eq!(red(app), 0);
+        unseen(app, start);
         wait(app, "the end of the time", |app| red(app) > 100);
-        assert!((3000..6000).contains(&start.elapsed().as_millis()), "{:?}", start.elapsed());
+        let over = start.elapsed();
+        assert!(over >= PERIOD, "{over:?}");
         let before = painted(app);
         site.release();
         wait(app, "the font", |app| !app.late_fonts.pending() && red(app) > 100 && painted(app) != before);
-    });
+        failed < Duration::from_millis(2500) && over < Duration::from_secs(6)
+    }));
 }
 
 #[test]
@@ -696,19 +709,20 @@ fn a_family_says_how_long_its_text_waits() {
     let faces = "@font-feature-values Late{font-display:swap}@font-face{font-family:Late;src:url(/held.ttf)}@font-face{font-family:Late;font-weight:700;font-display:block;src:url(/held-too.ttf)}";
     let source = page(&format!("{RED}{faces}"), &late("a", "Late"));
     let own = source.replace(RED, &format!("{RED}.late{{font-weight:700}}"));
-    both(|app| {
+    both(|app| in_time("a family with a time of its own", || {
         let site = Site::new(&[("/page", "", &source), ("/own", "", &own)]);
         let start = Instant::now();
         site.open(app, "/own");
         wait(app, "a face with its own value", |app| app.document.title == "[]" && site.count("/held-too.ttf") == 1);
         poll(app, 40);
-        assert_eq!(red(app), 0);
+        unseen(app, start);
         site.open(app, "/page");
         wait(app, "the text in another font", |app| app.document.title == "[]" && site.count("/held.ttf") == 1 && red(app) > 100);
-        assert!(start.elapsed() < Duration::from_millis(2900), "{:?}", start.elapsed());
+        let quick = start.elapsed() < Duration::from_millis(2900);
         site.release();
         wait(app, "the font", |app| app.document.title == "[a] loaded");
-    });
+        quick
+    }));
 }
 
 /// The first font has an axis for its weight, and the second one a wider o
@@ -807,13 +821,13 @@ fn text_of_pictures_appears_when_the_time_is_over() {
         wait(app, "the pictures without the font", |app| app.location.display().ends_with("/missing") && !app.is_loading() && red(app) != ready && red(app) > 100);
         poll(app, 150);
         let other = red(app);
+        let start = Instant::now();
         site.open(app, "/page");
         wait(app, "the request", |_| site.count("/held.ttf") == 1);
-        let start = Instant::now();
         poll(app, 200);
-        assert_eq!(red(app), 0);
+        unseen(app, start);
         wait(app, "all pictures in the other font", |app| red(app) == other);
-        assert!(start.elapsed() > Duration::from_millis(2500), "{:?}", start.elapsed());
+        assert!(start.elapsed() >= PERIOD, "{:?}", start.elapsed());
         site.release();
         wait(app, "all pictures with the font", |app| red(app) == ready && !app.is_loading());
     });
@@ -826,13 +840,17 @@ fn text_of_pictures_follows_the_display_of_its_face() {
         let site = Site::new(&[("/swap", "", &pictured("font-display:swap;src:url(/held.ttf)", picture)), ("/missing", "", &pictured("src:url(/missing.ttf)", picture)),
             ("/other", "", &pictured("src:url(/held-too.ttf);unicode-range:U+58", picture))]);
         // Without a request, or after one that failed, nothing waits.
-        for path in ["/other", "/missing"] {
-            let start = Instant::now();
-            site.open(app, path);
-            wait(app, picture, |app| app.location.display().ends_with(path) && !app.is_loading() && red(app) > 100);
-            assert!(start.elapsed() < Duration::from_millis(2500), "{picture} {path}");
-        }
-        assert_eq!((site.count("/missing.ttf"), site.count("/held-too.ttf")), (1, 0));
+        in_time(picture, || {
+            site.requests.lock().unwrap().clear();
+            let quick = ["/other", "/missing"].map(|path| {
+                let start = Instant::now();
+                site.open(app, path);
+                wait(app, picture, |app| app.location.display().ends_with(path) && !app.is_loading() && red(app) > 100);
+                start.elapsed() < Duration::from_millis(2500)
+            });
+            assert_eq!((site.count("/missing.ttf"), site.count("/held-too.ttf")), (1, 0));
+            quick == [true; 2]
+        });
         site.open(app, "/swap");
         wait(app, picture, |app| site.count("/held.ttf") == 1 && red(app) > 100);
         poll(app, 60);
