@@ -1,0 +1,132 @@
+//! Native X25519 operations from opaque CryptoKey material.
+//! Browser binding owns WebIDL conversion, usage admission, promises and realms.
+
+use super::{KeyType, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum DeriveError {
+    InvalidAccess,
+    NotSupported,
+    Operation(String),
+}
+
+impl DeriveError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::NotSupported => "NotSupportedError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Derive an X25519 secret from actual private and peer-public key slots.
+/// For non-byte lengths, preserve the leading requested bits in the last octet.
+pub(crate) fn derive_x25519_bits(
+    base: &NativeKey, peer: &NativeKey, length_bits: Option<usize>,
+) -> Result<Vec<u8>, DeriveError> {
+    if base.key_type != KeyType::Private {
+        return Err(DeriveError::InvalidAccess);
+    }
+    if peer.key_type != KeyType::Public {
+        return Err(DeriveError::InvalidAccess);
+    }
+    if peer.algorithm.name != base.algorithm.name {
+        return Err(DeriveError::InvalidAccess);
+    }
+    if base.algorithm.name != "X25519" {
+        return Err(DeriveError::NotSupported);
+    }
+    base.with_material(|private| peer.with_material(|public| {
+        let scalar: &[u8; 32] = private.try_into().map_err(|_| DeriveError::Operation(
+            "X25519 private scalar has the wrong width.".into()))?;
+        let coordinate: &[u8; 32] = public.try_into().map_err(|_| DeriveError::Operation(
+            "X25519 public coordinate has the wrong width.".into()))?;
+        let mut secret = crate::crypto_x25519::shared_secret(scalar, coordinate)
+            .map_err(DeriveError::Operation)?;
+        let bits = length_bits.unwrap_or(secret.len() * 8);
+        if bits > secret.len() * 8 {
+            secret.fill(0);
+            return Err(DeriveError::Operation("Requested X25519 length exceeds the secret.".into()));
+        }
+        let bytes = bits.div_ceil(8);
+        let mut result = secret[..bytes].to_vec();
+        if bits % 8 != 0 {
+            result[bytes - 1] &= 0xff << (8 - bits % 8);
+        }
+        secret.fill(0);
+        Ok(result)
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto_x25519::key_authority::{AlgorithmMetadata, KeyMaterial, KeyUsage};
+
+    fn key(name: &str, material: KeyMaterial) -> NativeKey {
+        let usages = if matches!(&material, KeyMaterial::Private(_)) {
+            vec![KeyUsage::DeriveBits]
+        } else {
+            vec![]
+        };
+        NativeKey::new(false, AlgorithmMetadata {
+            name: name.into(), hash: None, named_curve: None, length: None,
+        }, usages, material)
+    }
+
+    fn hex<const N: usize>(source: &str) -> [u8; N] {
+        assert_eq!(source.len(), N * 2);
+        std::array::from_fn(|index| {
+            u8::from_str_radix(&source[index * 2..index * 2 + 2], 16).unwrap()
+        })
+    }
+
+    #[test]
+    fn native_x25519_matches_rfc7748_agreement_and_bit_prefixes() {
+        let alice = hex::<32>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+        let bob = hex::<32>("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+        let alice_public = hex::<32>("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+        let bob_public = hex::<32>("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f");
+        let expected = hex::<32>("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+        let alice_key = key("X25519", KeyMaterial::Private(alice.to_vec()));
+        let bob_key = key("X25519", KeyMaterial::Private(bob.to_vec()));
+        let alice_peer = key("X25519", KeyMaterial::Public(alice_public.to_vec()));
+        let bob_peer = key("X25519", KeyMaterial::Public(bob_public.to_vec()));
+        assert_eq!(derive_x25519_bits(&alice_key, &bob_peer, None), Ok(expected.to_vec()));
+        assert_eq!(derive_x25519_bits(&bob_key, &alice_peer, None), Ok(expected.to_vec()));
+        assert_eq!(derive_x25519_bits(&alice_key, &bob_peer, Some(0)), Ok(vec![]));
+        assert_eq!(derive_x25519_bits(&alice_key, &bob_peer, Some(16)), Ok(expected[..2].to_vec()));
+        assert_eq!(derive_x25519_bits(&alice_key, &bob_peer, Some(1)), Ok(vec![expected[0] & 0x80]));
+        assert_eq!(derive_x25519_bits(&alice_key, &bob_peer, Some(255)).unwrap().len(), 32);
+        assert_eq!(derive_x25519_bits(&alice_key, &bob_peer, Some(256)), Ok(expected.to_vec()));
+        assert_eq!(derive_x25519_bits(&alice_key, &bob_peer, Some(257))
+            .unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_x25519_refuses_wrong_keys_widths_and_zero_secret() {
+        let private = key("X25519", KeyMaterial::Private(vec![7; 32]));
+        let public = key("X25519", KeyMaterial::Public(vec![9; 32]));
+        assert_eq!(derive_x25519_bits(&public, &public, None).unwrap_err().name(),
+            "InvalidAccessError");
+        assert_eq!(derive_x25519_bits(&private, &private, None).unwrap_err().name(),
+            "InvalidAccessError");
+        let wrong = key("ECDH", KeyMaterial::Public(vec![9; 32]));
+        assert_eq!(derive_x25519_bits(&private, &wrong, None).unwrap_err().name(),
+            "InvalidAccessError");
+        let unsupported_private = key("Other", KeyMaterial::Private(vec![7; 32]));
+        let unsupported_peer = key("Other", KeyMaterial::Public(vec![9; 32]));
+        assert_eq!(derive_x25519_bits(&unsupported_private, &unsupported_peer, None)
+            .unwrap_err().name(), "NotSupportedError");
+        let bad_private = key("X25519", KeyMaterial::Private(vec![7; 31]));
+        assert_eq!(derive_x25519_bits(&bad_private, &public, None).unwrap_err().name(),
+            "OperationError");
+        let bad_public = key("X25519", KeyMaterial::Public(vec![9; 31]));
+        assert_eq!(derive_x25519_bits(&private, &bad_public, None).unwrap_err().name(),
+            "OperationError");
+        let zero = key("X25519", KeyMaterial::Public(vec![0; 32]));
+        assert_eq!(derive_x25519_bits(&private, &zero, None).unwrap_err().name(),
+            "OperationError");
+    }
+}
