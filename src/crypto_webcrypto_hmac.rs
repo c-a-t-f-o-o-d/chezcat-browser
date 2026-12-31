@@ -56,6 +56,57 @@ pub(crate) fn generate_hmac_key(
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ImportError {
+    Syntax,
+    Data(String),
+    Operation(String),
+}
+
+impl ImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Data(_) => "DataError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Import captured raw HMAC bytes into native secret CryptoKey authority.
+/// The binding owns format, JWK, WebIDL and realm admission.
+pub(crate) fn import_hmac_raw_key(
+    hash: &str, key_data: &[u8], requested_length_bits: Option<u16>,
+    extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, ImportError> {
+    if usages.is_empty() || usages.iter().any(|usage|
+        !matches!(usage, KeyUsage::Sign | KeyUsage::Verify)) {
+        return Err(ImportError::Syntax);
+    }
+    if !matches!(hash, "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512") {
+        return Err(ImportError::Operation("HMAC hash is unsupported.".into()));
+    }
+    let data_bits = key_data.len().checked_mul(8).ok_or_else(||
+        ImportError::Operation("HMAC key is too large for native metadata.".into()))?;
+    if data_bits == 0 {
+        return Err(ImportError::Data("HMAC key cannot be empty.".into()));
+    }
+    let bits = requested_length_bits.map_or(data_bits, usize::from);
+    if bits > data_bits || bits <= data_bits - 8 {
+        return Err(ImportError::Data("HMAC key length does not fit raw data.".into()));
+    }
+    if bits % 8 != 0 {
+        return Err(ImportError::Operation(
+            "Non-byte-aligned HMAC key material needs native bit-length support.".into()));
+    }
+    let length = u16::try_from(bits).map_err(|_| ImportError::Operation(
+        "HMAC key is too large for native metadata.".into()))?;
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "HMAC".into(), hash: Some(hash.into()), named_curve: None,
+        length: Some(length),
+    }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
     InvalidAccess,
     Operation(String),
@@ -271,5 +322,61 @@ mod tests {
         });
         assert!(matches!(failure, Err(GenerateError::Operation(message))
                          if message == "injected OS random failure"));
+    }
+
+    #[test]
+    fn native_hmac_raw_import_preserves_metadata_and_published_mac_vectors() {
+        let cases = [
+            ("SHA-1", "b617318655057264e28bc0b6fb378c8ef146be00"),
+            ("SHA-256", "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"),
+            ("SHA-384", "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"),
+            ("SHA-512", "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"),
+        ];
+        for (hash, expected) in cases {
+            let raw = [0x0b; 20];
+            let usages = [KeyUsage::Verify, KeyUsage::Sign];
+            let key = import_hmac_raw_key(hash, &raw, None, true, &usages).unwrap();
+            assert_eq!(key.key_type(), KeyType::Secret);
+            assert!(key.extractable());
+            assert_eq!(key.algorithm_view().name, "HMAC");
+            assert_eq!(key.algorithm_view().hash.as_deref(), Some(hash));
+            assert_eq!(key.algorithm_view().length, Some(160));
+            assert_eq!(key.usages_view(), usages);
+            assert_eq!(key.with_material(|bytes| bytes.to_vec()), raw);
+            let signature = decode_hex(expected);
+            assert_eq!(sign_hmac(&key, b"Hi There").unwrap(), signature);
+            assert_eq!(verify_hmac(&key, &signature, b"Hi There"), Ok(true));
+        }
+    }
+
+    #[test]
+    fn native_hmac_raw_import_accepts_exact_length_and_rejects_outside_boundary() {
+        let raw = [0x31; 20];
+        let imported = import_hmac_raw_key("SHA-256", &raw, Some(160), false,
+                                           &[KeyUsage::Sign]).unwrap();
+        assert!(!imported.extractable());
+        assert_eq!(imported.algorithm_view().length, Some(160));
+        assert_eq!(imported.with_material(|bytes| bytes.to_vec()), raw);
+        for bits in [0, 152, 151, 161] {
+            let result = import_hmac_raw_key("SHA-256", &raw, Some(bits), false,
+                                             &[KeyUsage::Sign]);
+            assert_eq!(result.err().unwrap().name(), "DataError");
+        }
+        assert_eq!(import_hmac_raw_key("SHA-256", &raw, Some(159), false,
+                                        &[KeyUsage::Sign]).err().unwrap().name(),
+                   "OperationError");
+    }
+
+    #[test]
+    fn native_hmac_raw_import_refuses_bad_usages_empty_data_and_hash() {
+        for usages in [vec![], vec![KeyUsage::Encrypt],
+                       vec![KeyUsage::Sign, KeyUsage::Decrypt]] {
+            assert_eq!(import_hmac_raw_key("SHA-256", &[], None, false, &usages)
+                       .err().unwrap().name(), "SyntaxError");
+        }
+        assert_eq!(import_hmac_raw_key("SHA-256", &[], None, false,
+                                        &[KeyUsage::Sign]).err().unwrap().name(), "DataError");
+        assert_eq!(import_hmac_raw_key("SHA-3", &[1], None, false,
+                                        &[KeyUsage::Sign]).err().unwrap().name(), "OperationError");
     }
 }
