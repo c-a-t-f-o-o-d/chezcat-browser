@@ -4,6 +4,31 @@
 use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawExportError {
+    InvalidAccess,
+    Operation(String),
+}
+
+impl RawExportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Export the exact public point held by native Ed25519 CryptoKey authority.
+/// Common exportKey owns format support, extractability and result realm admission.
+pub(crate) fn export_ed25519_raw_public(key: &NativeKey) -> Result<[u8; 32], RawExportError> {
+    if key.key_type != KeyType::Public || key.algorithm.name != "Ed25519" {
+        return Err(RawExportError::InvalidAccess);
+    }
+    key.with_material(|point| point.try_into().map_err(|_| RawExportError::Operation(
+        "Ed25519 public point has the wrong width.".into())))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum RawImportError {
     Syntax,
     Data(String),
@@ -140,6 +165,37 @@ mod tests {
         std::array::from_fn(|index| {
             u8::from_str_radix(&source[index * 2..index * 2 + 2], 16).unwrap()
         })
+    }
+
+    #[test]
+    fn native_raw_public_export_round_trips_generated_and_imported_keys() {
+        let (generated, private) = generate_ed25519_key_pair(false,
+            &[KeyUsage::Sign, KeyUsage::Verify]).unwrap();
+        let raw = export_ed25519_raw_public(&generated).unwrap();
+        private.with_material(|seed| {
+            let seed: &[u8; 32] = seed.try_into().unwrap();
+            assert_eq!(raw, crate::crypto_x25519::ed25519::public_key(seed));
+        });
+        let imported = import_ed25519_raw_public(&raw, false, &[KeyUsage::Verify]).unwrap();
+        assert_eq!(export_ed25519_raw_public(&imported), Ok(raw));
+        let signature = sign_ed25519(&private, b"raw export").unwrap();
+        assert_eq!(verify_ed25519(&imported, b"raw export", &signature), Ok(true));
+    }
+
+    #[test]
+    fn native_raw_public_export_refuses_private_wrong_algorithm_and_width() {
+        let private = key("Ed25519", KeyMaterial::Private(vec![0; 32]));
+        assert_eq!(export_ed25519_raw_public(&private).unwrap_err().name(),
+            "InvalidAccessError");
+        let wrong = key("ECDSA", KeyMaterial::Public(vec![0; 32]));
+        assert_eq!(export_ed25519_raw_public(&wrong).unwrap_err().name(),
+            "InvalidAccessError");
+        let malformed = key("Ed25519", KeyMaterial::Public(vec![0; 31]));
+        assert_eq!(export_ed25519_raw_public(&malformed).unwrap_err().name(),
+            "OperationError");
+        let point = hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let public = key("Ed25519", KeyMaterial::Public(point.to_vec()));
+        assert_eq!(export_ed25519_raw_public(&public), Ok(point));
     }
 
     #[test]
