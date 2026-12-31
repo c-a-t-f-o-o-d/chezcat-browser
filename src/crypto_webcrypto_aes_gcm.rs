@@ -85,6 +85,41 @@ pub(crate) fn import_aes_gcm_raw_key(
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawExportError {
+    InvalidAccess,
+    Operation(String),
+}
+
+impl RawExportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Export the exact octets held by a native AES-GCM secret CryptoKey.
+/// Common exportKey owns format support, extractability and result realm admission.
+pub(crate) fn export_aes_gcm_raw_key(key: &NativeKey) -> Result<Vec<u8>, RawExportError> {
+    if key.key_type() != KeyType::Secret || key.algorithm.name != "AES-GCM" {
+        return Err(RawExportError::InvalidAccess);
+    }
+    let expected_bytes = match key.algorithm.length {
+        Some(128) => 16,
+        Some(192) => 24,
+        Some(256) => 32,
+        _ => return Err(RawExportError::Operation("AES-GCM native key length is invalid.".into())),
+    };
+    key.with_material(|bytes| {
+        if bytes.len() != expected_bytes {
+            return Err(RawExportError::Operation("AES-GCM native key material is inaccessible.".into()));
+        }
+        Ok(bytes.to_vec())
+    })
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum EncryptError {
     InvalidAccess,
     Operation(String),
@@ -375,5 +410,38 @@ mod tests {
         let imported = import_aes_gcm_raw_key(&[0x83; 16], true, &[]).unwrap();
         assert!(imported.extractable());
         assert!(imported.usages_view().is_empty());
+    }
+
+    #[test]
+    fn native_aes_gcm_raw_export_preserves_actual_material_at_each_width() {
+        for width in [16, 24, 32] {
+            let bytes: Vec<u8> = (0..width).map(|i| (i * 7) as u8).collect();
+            let key = import_aes_gcm_raw_key(&bytes, true, &[KeyUsage::Encrypt]).unwrap();
+            let mut public_view = key.algorithm_view();
+            public_view.name = "AES-CBC".into();
+            public_view.length = Some(128);
+            assert_eq!(export_aes_gcm_raw_key(&key), Ok(bytes.clone()));
+            let reimported = import_aes_gcm_raw_key(&export_aes_gcm_raw_key(&key).unwrap(),
+                false, &[KeyUsage::Decrypt]).unwrap();
+            assert_eq!(reimported.with_material(|material| material.to_vec()), bytes);
+        }
+    }
+
+    #[test]
+    fn native_aes_gcm_raw_export_refuses_foreign_or_invalid_authority() {
+        let foreign = key("AES-CBC", vec![0; 16]);
+        assert_eq!(export_aes_gcm_raw_key(&foreign).unwrap_err().name(), "InvalidAccessError");
+        let public = NativeKey::new(true, AlgorithmMetadata {
+            name: "AES-GCM".into(), hash: None, named_curve: None, length: Some(128),
+        }, vec![], KeyMaterial::Public(vec![0; 16]));
+        assert_eq!(export_aes_gcm_raw_key(&public).unwrap_err().name(), "InvalidAccessError");
+        let invalid_length = NativeKey::new(true, AlgorithmMetadata {
+            name: "AES-GCM".into(), hash: None, named_curve: None, length: Some(129),
+        }, vec![], KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(export_aes_gcm_raw_key(&invalid_length).unwrap_err().name(), "OperationError");
+        let inconsistent = NativeKey::new(true, AlgorithmMetadata {
+            name: "AES-GCM".into(), hash: None, named_curve: None, length: Some(256),
+        }, vec![], KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(export_aes_gcm_raw_key(&inconsistent).unwrap_err().name(), "OperationError");
     }
 }
