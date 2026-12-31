@@ -48,6 +48,41 @@ pub(crate) fn generate_aes_ctr_key(
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RawImportError {
+    Syntax,
+    Data(String),
+}
+
+impl RawImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Data(_) => "DataError",
+        }
+    }
+}
+
+/// Import captured raw AES-CTR key bytes into genuine secret CryptoKey authority.
+/// Browser format dispatch, JWK parsing and WebIDL conversion remain in the binding.
+pub(crate) fn import_aes_ctr_raw_key(
+    key_data: &[u8], extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, RawImportError> {
+    if usages.iter().any(|usage| !matches!(usage,
+        KeyUsage::Encrypt | KeyUsage::Decrypt | KeyUsage::WrapKey | KeyUsage::UnwrapKey)) {
+        return Err(RawImportError::Syntax);
+    }
+    let length = match key_data.len() {
+        16 => 128,
+        24 => 192,
+        32 => 256,
+        _ => return Err(RawImportError::Data("AES-CTR raw key must have 128, 192 or 256 bits.".into())),
+    };
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "AES-CTR".into(), hash: None, named_curve: None, length: Some(length),
+    }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum EncryptError {
     InvalidAccess,
     Operation(String),
@@ -199,5 +234,44 @@ mod tests {
         let key = generate_aes_ctr_key(192, true, &[KeyUsage::WrapKey, KeyUsage::UnwrapKey]).unwrap();
         assert!(key.extractable());
         assert_eq!(key.usages_view(), vec![KeyUsage::WrapKey, KeyUsage::UnwrapKey]);
+    }
+
+    #[test]
+    fn native_aes_ctr_raw_import_preserves_generated_key_operation() {
+        let generated = generate_aes_ctr_key(256, false, &[KeyUsage::Encrypt]).unwrap();
+        let captured = generated.with_material(|bytes| bytes.to_vec());
+        let imported = import_aes_ctr_raw_key(&captured, true,
+            &[KeyUsage::Encrypt, KeyUsage::Decrypt]).unwrap();
+        assert_eq!(imported.key_type(), KeyType::Secret);
+        assert!(imported.extractable());
+        assert_eq!(imported.algorithm_view().name, "AES-CTR");
+        assert_eq!(imported.algorithm_view().length, Some(256));
+        assert_eq!(imported.usages_view(), vec![KeyUsage::Encrypt, KeyUsage::Decrypt]);
+        assert_eq!(imported.with_material(|bytes| bytes.to_vec()), captured);
+        let counter = [0x42; 16];
+        let message = b"captured raw secret key";
+        let expected = encrypt_aes_ctr(&generated, &counter, 32, message).unwrap();
+        assert_eq!(encrypt_aes_ctr(&imported, &counter, 32, message), Ok(expected.clone()));
+        assert_eq!(decrypt_aes_ctr(&imported, &counter, 32, &expected), Ok(message.to_vec()));
+    }
+
+    #[test]
+    fn native_aes_ctr_raw_import_checks_usages_before_key_width() {
+        assert_eq!(import_aes_ctr_raw_key(&[], false, &[KeyUsage::Sign])
+            .err().unwrap().name(), "SyntaxError");
+        assert_eq!(import_aes_ctr_raw_key(&[], false, &[])
+            .err().unwrap().name(), "DataError");
+        assert!(import_aes_ctr_raw_key(&[0; 16], false, &[])
+            .unwrap().usages_view().is_empty());
+        for width in [0, 15, 17, 31, 33] {
+            assert_eq!(import_aes_ctr_raw_key(&vec![0; width], false, &[KeyUsage::Encrypt])
+                .err().unwrap().name(), "DataError");
+        }
+        for (width, length) in [(16, 128), (24, 192), (32, 256)] {
+            let imported = import_aes_ctr_raw_key(&vec![0x35; width], false,
+                &[KeyUsage::Decrypt]).unwrap();
+            assert_eq!(imported.algorithm_view().length, Some(length));
+            assert_eq!(imported.with_material(|bytes| bytes.to_vec()), vec![0x35; width]);
+        }
     }
 }
