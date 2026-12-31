@@ -49,6 +49,91 @@ pub(crate) fn generate_aes_kw_key(
 }
 
 #[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ImportError {
+    Syntax,
+    Data(String),
+}
+
+impl ImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Data(_) => "DataError",
+        }
+    }
+}
+
+fn import_usages(usages: &[KeyUsage]) -> Result<(), ImportError> {
+    if usages.iter().any(|usage| !matches!(usage, KeyUsage::WrapKey | KeyUsage::UnwrapKey)) {
+        return Err(ImportError::Syntax);
+    }
+    Ok(())
+}
+
+fn import_material(
+    key_data: Vec<u8>, extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, ImportError> {
+    let length = match key_data.len() {
+        16 => 128,
+        24 => 192,
+        32 => 256,
+        _ => return Err(ImportError::Data(
+            "AES-KW key must have 128, 192 or 256 bits.".into())),
+    };
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "AES-KW".into(), hash: None, named_curve: None, length: Some(length),
+    }, usages.to_vec(), KeyMaterial::Secret(key_data)))
+}
+
+/// Import captured raw AES-KW bytes into authoritative secret CryptoKey material.
+/// Generic importKey owns format dispatch, WebIDL conversion and realm admission.
+pub(crate) fn import_aes_kw_raw_key(
+    key_data: &[u8], extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, ImportError> {
+    import_usages(usages)?;
+    import_material(key_data.to_vec(), extractable, usages)
+}
+
+/// Validate decoded JWK metadata after the binding has accepted a JsonWebKey.
+/// `decode` performs JWA 6.4 validation and decodes `k` only after `kty` is checked.
+/// The binding owns JWK vocabulary validity, format dispatch and generic import gates.
+pub(crate) fn import_aes_kw_jwk_key_with(
+    kty: &str, decode: impl FnOnce() -> Result<Vec<u8>, String>, alg: Option<&str>,
+    use_field: Option<&str>, key_ops: Option<&[KeyUsage]>, ext: Option<bool>,
+    extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, ImportError> {
+    import_usages(usages)?;
+    if kty != "oct" {
+        return Err(ImportError::Data("AES-KW JWK kty must be oct.".into()));
+    }
+    let key_data = decode().map_err(ImportError::Data)?;
+    let expected_alg = match key_data.len() {
+        16 => "A128KW",
+        24 => "A192KW",
+        32 => "A256KW",
+        _ => return Err(ImportError::Data(
+            "AES-KW JWK key must have 128, 192 or 256 bits.".into())),
+    };
+    if alg.is_some_and(|value| value != expected_alg) {
+        return Err(ImportError::Data("AES-KW JWK alg disagrees with key length.".into()));
+    }
+    if !usages.is_empty() && use_field.is_some_and(|value| value != "enc") {
+        return Err(ImportError::Data("AES-KW JWK use must be enc.".into()));
+    }
+    if let Some(key_ops) = key_ops {
+        if key_ops.iter().enumerate().any(|(index, usage)| key_ops[..index].contains(usage))
+            || usages.iter().any(|usage| !key_ops.contains(usage))
+        {
+            return Err(ImportError::Data("AES-KW JWK key_ops is invalid for requested usages.".into()));
+        }
+    }
+    if ext == Some(false) && extractable {
+        return Err(ImportError::Data("AES-KW JWK forbids extraction.".into()));
+    }
+    import_material(key_data, extractable, usages)
+}
+
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) enum WrapError {
     InvalidAccess,
     Operation(String),
@@ -177,6 +262,70 @@ mod tests {
         let b = second.with_material(|bytes| bytes.to_vec());
         assert_eq!(a.len(), 24);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn native_aes_kw_raw_import_retains_secret_authority_and_refuses_bad_input() {
+        for width in [16, 24, 32] {
+            let bytes = vec![0x51; width];
+            let key = import_aes_kw_raw_key(&bytes, false,
+                                            &[KeyUsage::WrapKey, KeyUsage::UnwrapKey]).unwrap();
+            assert_eq!(key.key_type(), KeyType::Secret);
+            assert!(!key.extractable());
+            assert_eq!(key.algorithm_view().name, "AES-KW");
+            assert_eq!(key.algorithm_view().length, Some((width * 8) as u16));
+            assert_eq!(key.usages_view(), vec![KeyUsage::WrapKey, KeyUsage::UnwrapKey]);
+            assert_eq!(key.with_material(|material| material.to_vec()), bytes);
+            let wrapped = wrap_aes_kw_key(&key, &[0x31; 16]).unwrap();
+            assert_eq!(unwrap_aes_kw_key(&key, &wrapped), Ok(vec![0x31; 16]));
+        }
+        assert_eq!(import_aes_kw_raw_key(&[0; 1], false, &[KeyUsage::Encrypt])
+                   .err().unwrap().name(), "SyntaxError");
+        for width in [0, 8, 15, 17, 23, 25, 31, 33] {
+            assert_eq!(import_aes_kw_raw_key(&vec![0; width], false, &[KeyUsage::WrapKey])
+                       .err().unwrap().name(), "DataError");
+        }
+    }
+
+    #[test]
+    fn native_aes_kw_decoded_jwk_import_validates_order_and_optional_fields() {
+        let usages = [KeyUsage::WrapKey, KeyUsage::UnwrapKey];
+        let decode = || Ok(vec![0x27; 16]);
+        let key = import_aes_kw_jwk_key_with("oct", decode, Some("A128KW"), Some("enc"),
+                                             Some(&usages), Some(true), true, &usages).unwrap();
+        assert_eq!(key.algorithm_view().length, Some(128));
+        assert!(key.extractable());
+        assert_eq!(key.usages_view(), usages);
+        assert_eq!(import_aes_kw_jwk_key_with("RSA", || panic!("decoded before kty"), None,
+                   None, None, None, false, &usages).err().unwrap().name(), "DataError");
+        assert_eq!(import_aes_kw_jwk_key_with("oct", || panic!("decoded before usage"), None,
+                   None, None, None, false, &[KeyUsage::Sign]).err().unwrap().name(), "SyntaxError");
+        assert_eq!(import_aes_kw_jwk_key_with("oct", || Err("bad base64url k".into()), None,
+                   None, None, None, false, &usages).err().unwrap().name(), "DataError");
+        for (width, expected_alg) in [(16, "A128KW"), (24, "A192KW"), (32, "A256KW")] {
+            let key = import_aes_kw_jwk_key_with("oct", || Ok(vec![0x29; width]),
+                         Some(expected_alg), None, None, None, false, &usages).unwrap();
+            assert_eq!(key.algorithm_view().length, Some((width * 8) as u16));
+        }
+    }
+
+    #[test]
+    fn native_aes_kw_decoded_jwk_import_refuses_mismatched_metadata() {
+        let usages = [KeyUsage::WrapKey];
+        let check = |width, alg, use_field, key_ops: Option<&[KeyUsage]>, ext| {
+            import_aes_kw_jwk_key_with("oct", || Ok(vec![0x27; width]), alg,
+                                       use_field, key_ops, ext, true, &usages).err().unwrap().name()
+        };
+        assert_eq!(check(15, None, None, None, None), "DataError");
+        assert_eq!(check(16, Some("A256KW"), None, None, None), "DataError");
+        assert_eq!(check(16, None, Some("sig"), None, None), "DataError");
+        assert_eq!(check(16, None, None, Some(&[KeyUsage::UnwrapKey]), None), "DataError");
+        assert_eq!(check(16, None, None,
+                         Some(&[KeyUsage::WrapKey, KeyUsage::WrapKey]), None), "DataError");
+        assert_eq!(check(16, None, None, None, Some(false)), "DataError");
+        let key = import_aes_kw_jwk_key_with("oct", || Ok(vec![0x31; 16]), None,
+                     Some("sig"), None, Some(false), false, &[]).unwrap();
+        assert_eq!(key.usages_view(), Vec::<KeyUsage>::new());
     }
 
     #[test]
