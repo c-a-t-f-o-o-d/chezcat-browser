@@ -41,6 +41,31 @@ pub(crate) fn wrap_aes_kw_key(key: &NativeKey, plaintext: &[u8]) -> Result<Vec<u
     })
 }
 
+/// Unwrap captured ciphertext using the RFC 3394 default integrity value.
+/// Plaintext is returned only after the primitive verifies that value.
+pub(crate) fn unwrap_aes_kw_key(key: &NativeKey, ciphertext: &[u8]) -> Result<Vec<u8>, WrapError> {
+    if ciphertext.len() < 24 || !ciphertext.len().is_multiple_of(8)
+        || ciphertext.len() > crate::crypto_aes_gcm::MAX_INPUT_BYTES + 8
+    {
+        return Err(WrapError::Operation("AES-KW ciphertext length is invalid.".into()));
+    }
+    if key.key_type() != KeyType::Secret || key.algorithm.name != "AES-KW" {
+        return Err(WrapError::InvalidAccess);
+    }
+    let expected_bytes = match key.algorithm.length {
+        Some(128) => 16,
+        Some(192) => 24,
+        Some(256) => 32,
+        _ => return Err(WrapError::Operation("AES-KW native key length is invalid.".into())),
+    };
+    key.with_material(|bytes| {
+        if bytes.len() != expected_bytes {
+            return Err(WrapError::Operation("AES-KW native key material is inconsistent.".into()));
+        }
+        crate::crypto_aes_gcm::kw_unwrap(bytes, ciphertext).map_err(WrapError::Operation)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +129,51 @@ mod tests {
         assert_eq!(wrap_aes_kw_key(&invalid_length, &[0; 16]).unwrap_err().name(), "OperationError");
         let inconsistent = test_key("AES-KW", 256, KeyMaterial::Secret(vec![0; 16]));
         assert_eq!(wrap_aes_kw_key(&inconsistent, &[0; 16]).unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_aes_kw_unwrap_matches_rfc3394_width_vectors() {
+        let plaintext = decode_hex("00112233445566778899AABBCCDDEEFF");
+        let cases = [
+            ("000102030405060708090A0B0C0D0E0F",
+             "1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5"),
+            ("000102030405060708090A0B0C0D0E0F1011121314151617",
+             "96778B25AE6CA435F92B5B97C050AED2468AB8A17AD84E5D"),
+            ("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F",
+             "64E8C3F9CE0F5BA263E9777905818A2A93C8191E7D6E8AE7"),
+        ];
+        for (material, wrapped) in cases {
+            let material = decode_hex(material);
+            let key = test_key("AES-KW", (material.len() * 8) as u16, KeyMaterial::Secret(material));
+            assert_eq!(unwrap_aes_kw_key(&key, &decode_hex(wrapped)), Ok(plaintext.clone()));
+        }
+    }
+
+    #[test]
+    fn native_aes_kw_unwrap_refuses_length_and_integrity_failures() {
+        let key = test_key("AES-KW", 128,
+                           KeyMaterial::Secret(decode_hex("000102030405060708090A0B0C0D0E0F")));
+        for length in [0, 8, 16, 23, 25, crate::crypto_aes_gcm::MAX_INPUT_BYTES + 16] {
+            assert_eq!(unwrap_aes_kw_key(&key, &vec![0; length]).unwrap_err().name(), "OperationError");
+        }
+        let mut wrapped = decode_hex("1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5");
+        wrapped[0] ^= 1;
+        assert_eq!(unwrap_aes_kw_key(&key, &wrapped).unwrap_err().name(), "OperationError");
+        wrapped[0] ^= 1;
+        wrapped[23] ^= 1;
+        assert_eq!(unwrap_aes_kw_key(&key, &wrapped).unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_aes_kw_unwrap_refuses_foreign_or_inconsistent_key_authority() {
+        let ciphertext = decode_hex("1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5");
+        let foreign = test_key("AES-GCM", 128, KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(unwrap_aes_kw_key(&foreign, &ciphertext).unwrap_err().name(), "InvalidAccessError");
+        let public = test_key("AES-KW", 128, KeyMaterial::Public(vec![0; 16]));
+        assert_eq!(unwrap_aes_kw_key(&public, &ciphertext).unwrap_err().name(), "InvalidAccessError");
+        let invalid_length = test_key("AES-KW", 129, KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(unwrap_aes_kw_key(&invalid_length, &ciphertext).unwrap_err().name(), "OperationError");
+        let inconsistent = test_key("AES-KW", 256, KeyMaterial::Secret(vec![0; 16]));
+        assert_eq!(unwrap_aes_kw_key(&inconsistent, &ciphertext).unwrap_err().name(), "OperationError");
     }
 }
