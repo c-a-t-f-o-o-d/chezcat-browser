@@ -4,6 +4,9 @@
 //! algorithm/usages objects. This native owner keeps authoritative metadata
 //! and material separate from copies used to construct those public views.
 
+#[path = "crypto_key_serialize.rs"]
+pub(crate) mod serialization;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
