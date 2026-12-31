@@ -46,6 +46,9 @@ pub(crate) mod webcrypto_aes_kw;
 #[path = "crypto_webcrypto_hmac.rs"]
 pub(crate) mod webcrypto_hmac;
 
+#[path = "crypto_webcrypto_digest.rs"]
+pub(crate) mod webcrypto_digest;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
