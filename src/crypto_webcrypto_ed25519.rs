@@ -30,6 +30,31 @@ pub(crate) fn sign_ed25519(key: &NativeKey, message: &[u8]) -> Result<[u8; 64], 
     })
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum VerifyError {
+    InvalidAccess,
+}
+
+impl VerifyError {
+    pub(crate) fn name(&self) -> &'static str {
+        "InvalidAccessError"
+    }
+}
+
+/// Verify with the original RFC 8032 cofactorless, unbatched equation.
+/// Malformed public points and signatures are boolean verification failures.
+pub(crate) fn verify_ed25519(
+    key: &NativeKey, message: &[u8], signature: &[u8],
+) -> Result<bool, VerifyError> {
+    if key.key_type != KeyType::Public || key.algorithm.name != "Ed25519" {
+        return Err(VerifyError::InvalidAccess);
+    }
+    Ok(key.with_material(|point| match <&[u8; 32]>::try_from(point) {
+        Ok(public) => crate::crypto_x25519::ed25519::verify(public, message, signature),
+        Err(_) => false,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,5 +102,48 @@ mod tests {
         assert_eq!(sign_ed25519(&wrong, b"x").unwrap_err().name(), "InvalidAccessError");
         let short = key("Ed25519", KeyMaterial::Private(vec![0; 31]));
         assert_eq!(sign_ed25519(&short, b"x").unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_public_key_verifies_original_rfc8032_and_rejects_mutations() {
+        let point = hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let public = key("Ed25519", KeyMaterial::Public(point.to_vec()));
+        let signature = hex::<64>(concat!(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155",
+            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        ));
+        assert_eq!(verify_ed25519(&public, b"", &signature), Ok(true));
+        assert_eq!(verify_ed25519(&public, b"\0", &signature), Ok(false));
+        let mut changed = signature;
+        changed[33] ^= 1;
+        assert_eq!(verify_ed25519(&public, b"", &changed), Ok(false));
+        assert_eq!(verify_ed25519(&public, b"", &signature[..63]), Ok(false));
+    }
+
+    #[test]
+    fn native_verify_refuses_wrong_key_and_returns_false_for_bad_points() {
+        let point = hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        let public = key("Ed25519", KeyMaterial::Public(point.to_vec()));
+        let signature = sign_ed25519(&key("Ed25519", KeyMaterial::Private(
+            hex::<32>("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60").to_vec()
+        )), b"").unwrap();
+        let private = key("Ed25519", KeyMaterial::Private(vec![0; 32]));
+        assert_eq!(verify_ed25519(&private, b"", &signature).unwrap_err().name(),
+            "InvalidAccessError");
+        let wrong = key("ECDSA", KeyMaterial::Public(point.to_vec()));
+        assert_eq!(verify_ed25519(&wrong, b"", &signature).unwrap_err().name(),
+            "InvalidAccessError");
+        let short = key("Ed25519", KeyMaterial::Public(vec![0; 31]));
+        assert_eq!(verify_ed25519(&short, b"", &signature), Ok(false));
+        let mut identity = vec![0; 32];
+        identity[0] = 1;
+        let small = key("Ed25519", KeyMaterial::Public(identity.clone()));
+        assert_eq!(verify_ed25519(&small, b"", &signature), Ok(false));
+        let mut small_r = signature;
+        small_r[..32].copy_from_slice(&identity);
+        let genuine = key("Ed25519", KeyMaterial::Public(
+            hex::<32>("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").to_vec()
+        ));
+        assert_eq!(verify_ed25519(&genuine, b"", &small_r), Ok(false));
     }
 }
