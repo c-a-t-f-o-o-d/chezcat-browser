@@ -1,7 +1,42 @@
 //! Native X25519 operations from opaque CryptoKey material.
 //! Browser binding owns WebIDL conversion, usage admission, promises and realms.
 
-use super::{KeyType, NativeKey};
+use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum GenerateError {
+    Syntax,
+    Operation(String),
+}
+
+impl GenerateError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Generate native X25519 keys from the original OS-backed key-pair producer.
+/// Browser WebIDL, secure context and Promise ownership stay in the binding.
+pub(crate) fn generate_x25519_key_pair(
+    extractable: bool, usages: &[KeyUsage],
+) -> Result<(NativeKey, NativeKey), GenerateError> {
+    if usages.iter().any(|usage| !matches!(usage, KeyUsage::DeriveKey | KeyUsage::DeriveBits))
+        || usages.is_empty()
+    {
+        return Err(GenerateError::Syntax);
+    }
+    let pair = crate::crypto_x25519::generate_key_pair().map_err(GenerateError::Operation)?;
+    let algorithm = AlgorithmMetadata {
+        name: "X25519".into(), hash: None, named_curve: None, length: None,
+    };
+    Ok((NativeKey::new(true, algorithm.clone(), Vec::new(),
+            KeyMaterial::Public(pair.public_key().to_vec())),
+        NativeKey::new(extractable, algorithm, usages.to_vec(),
+            KeyMaterial::Private(pair.private_key().to_vec()))))
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum DeriveError {
@@ -80,6 +115,45 @@ mod tests {
         std::array::from_fn(|index| {
             u8::from_str_radix(&source[index * 2..index * 2 + 2], 16).unwrap()
         })
+    }
+
+    #[test]
+    fn native_x25519_generation_partitions_authority_and_agrees() {
+        let (alice_public, alice_private) = generate_x25519_key_pair(false,
+            &[KeyUsage::DeriveKey, KeyUsage::DeriveBits]).unwrap();
+        let (bob_public, bob_private) = generate_x25519_key_pair(true,
+            &[KeyUsage::DeriveBits]).unwrap();
+        assert_eq!(alice_public.key_type(), KeyType::Public);
+        assert_eq!(alice_private.key_type(), KeyType::Private);
+        assert!(alice_public.extractable());
+        assert!(!alice_private.extractable());
+        assert!(bob_private.extractable());
+        assert!(alice_public.usages_view().is_empty());
+        assert_eq!(alice_private.usages_view(),
+            vec![KeyUsage::DeriveKey, KeyUsage::DeriveBits]);
+        assert_eq!(alice_public.algorithm_view(), alice_private.algorithm_view());
+        assert_eq!(alice_public.algorithm_view().name, "X25519");
+        alice_private.with_material(|secret| alice_public.with_material(|point| {
+            let secret: &[u8; 32] = secret.try_into().unwrap();
+            assert_eq!(crate::crypto_x25519::public_key(secret).as_slice(), point);
+        }));
+        let first = derive_x25519_bits(&alice_private, &bob_public, None).unwrap();
+        let second = derive_x25519_bits(&bob_private, &alice_public, None).unwrap();
+        assert_eq!(first, second);
+        assert_ne!(first, vec![0; 32]);
+    }
+
+    #[test]
+    fn native_x25519_generation_rejects_usages_and_varies_pairs() {
+        for usages in [vec![], vec![KeyUsage::Sign],
+                       vec![KeyUsage::DeriveBits, KeyUsage::Encrypt]] {
+            assert_eq!(generate_x25519_key_pair(false, &usages)
+                .err().unwrap().name(), "SyntaxError");
+        }
+        let (first, _) = generate_x25519_key_pair(false, &[KeyUsage::DeriveBits]).unwrap();
+        let (second, _) = generate_x25519_key_pair(false, &[KeyUsage::DeriveBits]).unwrap();
+        assert_ne!(first.with_material(|point| point.to_vec()),
+            second.with_material(|point| point.to_vec()));
     }
 
     #[test]
