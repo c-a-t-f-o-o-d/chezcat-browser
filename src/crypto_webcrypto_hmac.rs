@@ -1,7 +1,59 @@
 //! Native HMAC WebCrypto operations over authoritative secret CryptoKey material.
 //! The binding owns key usage, WebIDL, Promise and realm admission.
 
-use super::{KeyType, NativeKey};
+use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum GenerateError {
+    Syntax,
+    Operation(String),
+}
+
+impl GenerateError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+fn generate_hmac_key_with(
+    hash: &str, length_bits: Option<u16>, extractable: bool, usages: &[KeyUsage],
+    fill: impl FnOnce(&mut [u8]) -> Result<(), String>,
+) -> Result<NativeKey, GenerateError> {
+    if usages.is_empty() || usages.iter().any(|usage|
+        !matches!(usage, KeyUsage::Sign | KeyUsage::Verify)) {
+        return Err(GenerateError::Syntax);
+    }
+    let block_bits = match hash {
+        "SHA-1" | "SHA-256" => 512,
+        "SHA-384" | "SHA-512" => 1024,
+        _ => return Err(GenerateError::Operation("HMAC hash is unsupported.".into())),
+    };
+    let bits = length_bits.unwrap_or(block_bits);
+    if bits == 0 || bits % 8 != 0 {
+        return Err(GenerateError::Operation(
+            "HMAC native key length must be nonzero and byte aligned.".into()));
+    }
+    let mut bytes = vec![0; usize::from(bits / 8)];
+    if let Err(error) = fill(&mut bytes) {
+        bytes.fill(0);
+        return Err(GenerateError::Operation(error));
+    }
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "HMAC".into(), hash: Some(hash.into()), named_curve: None,
+        length: Some(bits),
+    }, usages.to_vec(), KeyMaterial::Secret(bytes)))
+}
+
+/// Generate a native HMAC key from operating-system entropy.
+/// The binding owns WebIDL length conversion, normalization and result admission.
+pub(crate) fn generate_hmac_key(
+    hash: &str, length_bits: Option<u16>, extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, GenerateError> {
+    generate_hmac_key_with(hash, length_bits, extractable, usages, crate::random::fill)
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
@@ -150,5 +202,74 @@ mod tests {
         let missing_hash = key("HMAC", None, KeyMaterial::Secret(vec![1; 20]));
         assert_eq!(verify_hmac(&missing_hash, &[], b"text").unwrap_err().name(),
                    "OperationError");
+    }
+
+    #[test]
+    fn native_hmac_generate_defaults_to_hash_block_size_and_creates_usable_keys() {
+        for (hash, bits) in [("SHA-1", 512), ("SHA-256", 512),
+                             ("SHA-384", 1024), ("SHA-512", 1024)] {
+            let usages = [KeyUsage::Sign, KeyUsage::Verify];
+            let generated = generate_hmac_key_with(hash, None, false, &usages, |bytes| {
+                bytes.fill(0x5a);
+                Ok(())
+            }).unwrap();
+            assert_eq!(generated.key_type(), KeyType::Secret);
+            assert!(!generated.extractable());
+            assert_eq!(generated.usages_view(), usages);
+            assert_eq!(generated.algorithm_view().name, "HMAC");
+            assert_eq!(generated.algorithm_view().hash.as_deref(), Some(hash));
+            assert_eq!(generated.algorithm_view().length, Some(bits));
+            assert_eq!(generated.with_material(|bytes| bytes.to_vec()),
+                       vec![0x5a; usize::from(bits / 8)]);
+            let signature = sign_hmac(&generated, b"generated HMAC key").unwrap();
+            assert_eq!(verify_hmac(&generated, &signature, b"generated HMAC key"), Ok(true));
+            assert_eq!(verify_hmac(&generated, &signature, b"changed message"), Ok(false));
+        }
+    }
+
+    #[test]
+    fn native_hmac_generate_accepts_explicit_byte_lengths_and_fresh_entropy() {
+        for bits in [8, 160, 384, 520] {
+            let generated = generate_hmac_key_with("SHA-256", Some(bits), true,
+                                                   &[KeyUsage::Verify], |bytes| {
+                bytes.fill(0xa5);
+                Ok(())
+            }).unwrap();
+            assert!(generated.extractable());
+            assert_eq!(generated.algorithm_view().length, Some(bits));
+            assert_eq!(generated.usages_view(), [KeyUsage::Verify]);
+            assert_eq!(generated.with_material(|bytes| bytes.to_vec()),
+                       vec![0xa5; usize::from(bits / 8)]);
+        }
+        let first = generate_hmac_key("SHA-256", None, false, &[KeyUsage::Sign]).unwrap();
+        let second = generate_hmac_key("SHA-256", None, false, &[KeyUsage::Sign]).unwrap();
+        assert_ne!(first.with_material(|bytes| bytes.to_vec()),
+                   second.with_material(|bytes| bytes.to_vec()));
+    }
+
+    #[test]
+    fn native_hmac_generate_refuses_bad_usages_lengths_hashes_and_entropy_failure() {
+        for usages in [vec![], vec![KeyUsage::Encrypt],
+                       vec![KeyUsage::Sign, KeyUsage::Decrypt]] {
+            let result = generate_hmac_key_with("SHA-256", Some(0), false, &usages,
+                                                |_| panic!("entropy called"));
+            assert_eq!(result.err().unwrap().name(), "SyntaxError");
+        }
+        for bits in [0, 1, 7, 9, 513] {
+            let result = generate_hmac_key_with("SHA-256", Some(bits), false,
+                                                &[KeyUsage::Sign],
+                                                |_| panic!("entropy called"));
+            assert_eq!(result.err().unwrap().name(), "OperationError");
+        }
+        assert_eq!(generate_hmac_key_with("SHA-3", None, false, &[KeyUsage::Sign],
+                                          |_| panic!("entropy called"))
+                   .err().unwrap().name(), "OperationError");
+        let failure = generate_hmac_key_with("SHA-256", None, false,
+                                             &[KeyUsage::Sign], |bytes| {
+            bytes.fill(0xa5);
+            Err("injected OS random failure".into())
+        });
+        assert!(matches!(failure, Err(GenerateError::Operation(message))
+                         if message == "injected OS random failure"));
     }
 }
