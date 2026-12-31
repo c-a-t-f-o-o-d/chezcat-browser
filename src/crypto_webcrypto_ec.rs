@@ -1,9 +1,66 @@
 //! Native ECDSA signing from opaque private CryptoKey material.
 //! The browser owns WebIDL conversion, usage checks, promises and realms.
 
-use super::{KeyType, NativeKey};
+use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
 use crate::random::{p256_ecdsa, p384_ecdsa, p521_ecdsa};
 use crate::crypto_ec;
+
+#[path = "crypto_p256_ecdh.rs"]
+mod p256_keypair;
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum GenerateError {
+    Syntax,
+    NotSupported,
+    Operation(String),
+}
+
+impl GenerateError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::NotSupported => "NotSupportedError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+/// Build a native ECDSA key pair from a matching curve producer. WebIDL
+/// conversion, secure-context checks and Promise ownership stay in the browser.
+pub(crate) fn generate_ecdsa_key_pair(
+    named_curve: &str, extractable: bool, usages: &[KeyUsage],
+) -> Result<(NativeKey, NativeKey), GenerateError> {
+    if usages.iter().any(|usage| !matches!(usage, KeyUsage::Sign | KeyUsage::Verify))
+        || !usages.contains(&KeyUsage::Sign) {
+        // The common generateKey operation also rejects a pair whose private
+        // key has no actual usages.
+        return Err(GenerateError::Syntax);
+    }
+    let (private, public) = match named_curve {
+        "P-256" => {
+            let pair = p256_keypair::generate_key_pair().map_err(GenerateError::Operation)?;
+            (pair.private_key().to_vec(), pair.public_key().to_vec())
+        }
+        "P-384" => {
+            let pair = crypto_ec::p384_keypair::generate_key_pair()
+                .map_err(GenerateError::Operation)?;
+            (pair.private_key().to_vec(), pair.public_key().to_vec())
+        }
+        "P-521" => {
+            let pair = crypto_ec::p521_keypair::generate_key_pair()
+                .map_err(GenerateError::Operation)?;
+            (pair.private_key().to_vec(), pair.public_key().to_vec())
+        }
+        _ => return Err(GenerateError::NotSupported),
+    };
+    let algorithm = AlgorithmMetadata {
+        name: "ECDSA".into(), hash: None, named_curve: Some(named_curve.into()), length: None,
+    };
+    let public_usages = usages.iter().copied().filter(|usage| *usage == KeyUsage::Verify).collect();
+    let private_usages = usages.iter().copied().filter(|usage| *usage == KeyUsage::Sign).collect();
+    Ok((NativeKey::new(true, algorithm.clone(), public_usages, KeyMaterial::Public(public)),
+        NativeKey::new(extractable, algorithm, private_usages, KeyMaterial::Private(private))))
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
@@ -110,7 +167,6 @@ pub(crate) fn sign_ecdsa(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto_x25519::key_authority::{AlgorithmMetadata, KeyMaterial, KeyUsage};
 
     fn key(curve: &str, width: usize) -> NativeKey {
         let mut scalar = vec![0; width];
@@ -256,5 +312,43 @@ mod tests {
         }, vec![KeyUsage::Verify], KeyMaterial::Public(generator("P-256")));
         assert_eq!(verify_ecdsa(&unknown, "SHA-256", b"", &[]).unwrap_err().name(),
                    "OperationError");
+    }
+
+    #[test]
+    fn generate_actual_pairs_for_all_curves_and_sign_verify() {
+        for (curve, width, hash) in [
+            ("P-256", 32, "SHA-256"), ("P-384", 48, "SHA-384"),
+            ("P-521", 66, "SHA-512"),
+        ] {
+            let (public, private) = generate_ecdsa_key_pair(
+                curve, false, &[KeyUsage::Sign, KeyUsage::Verify]).unwrap();
+            assert_eq!(public.key_type(), KeyType::Public);
+            assert_eq!(private.key_type(), KeyType::Private);
+            assert!(public.extractable());
+            assert!(!private.extractable());
+            assert_eq!(public.usages_view(), vec![KeyUsage::Verify]);
+            assert_eq!(private.usages_view(), vec![KeyUsage::Sign]);
+            assert_eq!(public.algorithm_view(), private.algorithm_view());
+            assert_eq!(public.algorithm_view().named_curve.as_deref(), Some(curve));
+            assert_eq!(private.with_material(|bytes| bytes.len()), width);
+            assert_eq!(public.with_material(|bytes| bytes.len()), 1 + 2 * width);
+            let signature = sign_ecdsa(&private, hash, b"generated pair").unwrap();
+            assert_eq!(verify_ecdsa(&public, hash, b"generated pair", &signature), Ok(true));
+            assert_eq!(verify_ecdsa(&public, hash, b"other", &signature), Ok(false));
+        }
+    }
+
+    #[test]
+    fn generate_assigns_asymmetric_metadata_and_refuses_invalid_inputs() {
+        let (public, private) = generate_ecdsa_key_pair("P-256", true, &[KeyUsage::Verify, KeyUsage::Sign]).unwrap();
+        assert_eq!(public.usages_view(), vec![KeyUsage::Verify]);
+        assert_eq!(private.usages_view(), vec![KeyUsage::Sign]);
+        assert!(private.extractable());
+        for usages in [vec![], vec![KeyUsage::Verify], vec![KeyUsage::Sign, KeyUsage::Encrypt]] {
+            assert_eq!(generate_ecdsa_key_pair("P-256", false, &usages).err().unwrap().name(),
+                       "SyntaxError");
+        }
+        assert_eq!(generate_ecdsa_key_pair("P-999", false, &[KeyUsage::Sign])
+                   .err().unwrap().name(), "NotSupportedError");
     }
 }
