@@ -4,12 +4,14 @@ use crate::script_geometry::Geometry;
 struct Fixture { doc: Document, forms: Forms, page: Page }
 
 impl Fixture {
-    fn new(markup: &str, zoom: f32) -> Self {
+    fn new(markup: &str, zoom: f32) -> Self { Self::with_fonts(markup, zoom, &crate::fonts::Book::empty()) }
+
+    fn with_fonts(markup: &str, zoom: f32, fonts: &crate::fonts::Book) -> Self {
         let mut doc = crate::html::parse(&format!("<!DOCTYPE html><title>t</title><body style='margin:0'>{markup}"));
         doc.scripting_enabled = true;
         let forms = Forms::new(&doc);
         let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
-        page.set_geometry(Geometry::new(800, 600, zoom, &HashMap::new(), HashMap::new(), &crate::fonts::Book::empty()));
+        page.set_geometry(Geometry::new(800, 600, zoom, &HashMap::new(), HashMap::new(), fonts));
         let mut fixture = Self { doc, forms, page };
         assert_eq!(fixture.page.start(&mut fixture.doc, &mut fixture.forms, &[]).errors, 0);
         fixture
@@ -20,7 +22,7 @@ impl Fixture {
     fn run(&mut self, source: &str) -> String {
         let before = self.page.error_count();
         self.page.console_eval(&mut self.doc, &mut self.forms, &format!("document.title=String((function(){{{source}}})())"));
-        assert_eq!(self.page.error_count(), before, "{source}: {}", self.page.report());
+        assert_eq!(self.page.error_count(), before, "{}: {source}", self.page.report());
         self.doc.title.clone()
     }
 }
@@ -172,4 +174,24 @@ fn a_rectangle_list_is_an_indexed_object_that_pages_cannot_change() {
         fails('constructor',function(){new DOMRectList});fails('call',function(){DOMRectList()});fails('receiver',function(){DOMRectList.prototype.item.call({},0)});fails('argument',function(){l.item()});fails('range receiver',function(){Range.prototype.getClientRects.call(x)});
         try{structuredClone(l);wrong.push('cloned')}catch(e){is('clone',e.name,'DataCloneError')}
         l.name='kept';is('other names',l.name,'kept');is('arity',Element.prototype.getClientRects.length+Range.prototype.getBoundingClientRect.length,0)})()"#);
+}
+
+/// https://www.w3.org/TR/css-writing-modes-4/#text-combine-upright
+#[test]
+fn texts_that_share_the_room_of_a_letter_keep_their_own_characters() {
+    let mut book = crate::fonts::Book::empty();
+    let font = crate::font::tests::fixture_font_with(&[(0x31, 2), (0x32, 3), (0x33, 2), (0x34, 3), (0x65e5, 3), (0xa0, 1)], Vec::new());
+    book.add("Own".into(), 400, false, std::sync::Arc::new(crate::font::Font::parse(&font).unwrap())).unwrap();
+    for (value, parts) in [("digits 2", ["\u{65e5}1", "2\u{65e5}", "3"]), ("digits 4", ["1", "23", "4\u{65e5}"]), ("all", ["1", "2", "3"]), ("all", [" 1", " ", "2 "])] {
+        for zoom in [1., 1.5] {
+            let mut fixture = Fixture::with_fonts(&format!("<div id=a style='writing-mode:vertical-rl;font:40px/40px Own;text-combine-upright:{value}'></div>"), zoom, &book);
+            // The same characters in one text and in three.
+            let own = fixture.run(&format!(r#"{TOOLS}var parts={parts:?},wrong=[],a=at('a'),
+                measure=function(){{return parts.map(function(part,index){{var before=parts.slice(0,index).join('').length,node=a.childNodes[a.childNodes.length===1?0:index],from=a.childNodes.length===1?before:0;
+                    return part.split('').map(function(_,at){{return list(text(node,from+at,from+at+1).getClientRects())}}).join('/')}}).join('|')}};
+                a.textContent=parts.join('');var whole=measure();a.textContent='';parts.forEach(function(part){{a.append(part)}});var three=measure();
+                return whole===three&&/\d/.test(whole)?'same':whole+' is not '+three"#));
+            assert_eq!(own, "same", "{value} {parts:?} {zoom}");
+        }
+    }
 }

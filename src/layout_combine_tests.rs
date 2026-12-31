@@ -59,6 +59,36 @@ fn a_row_that_an_element_interrupts_does_not_combine() {
     assert_eq!(lengths("#t{text-combine-upright:digits 2}", "12\u{65e5}<b>12</b>").iter().sum::<i32>(), 300);
 }
 
+/// Comments and scripts divide a text, and the page shows no edge there.
+#[test]
+fn texts_beside_each_other_share_a_room_like_one_text() {
+    let shown = |style: &str, body: &str| texts(style, body).into_iter().map(|(text, length)| (text.replace(' ', ""), length)).collect::<Vec<_>>();
+    for (value, bodies) in [
+        ("digits 2", &["1|2", "\u{65e5}1|2\u{65e5}", "12|\u{65e5}", "\u{65e5}|1||2|\u{65e5}3|4", "1|2\u{65e5}3|4\u{65e5}5", "1| 2"][..]),
+        ("digits 4", &["1|2|3|4", "12|34", "123|4\u{65e5}12|41"][..]),
+        ("all", &["1|2", "\u{65e5}|1|2", " 1 | 2 ", "| 1||2|", "1| |2", " | "][..]),
+    ] {
+        for body in bodies { for space in ["normal", "pre-wrap", "nowrap"] {
+            let style = format!("i{{text-combine-upright:{value};white-space:{space}}}");
+            for between in ["<!--x-->", "<!--x--><!---->", "<u style='display:none'>3</u>"] {
+                let [divided, one] = [between, ""].map(|between| shown(&style, &format!("A<i>{}</i>A", body.replace('|', between))));
+                let sum = |texts: &[(String, i32)]| (texts.iter().map(|text| text.0.as_str()).collect::<String>(), texts.iter().map(|text| text.1).sum::<i32>());
+                assert_eq!(sum(&divided), sum(&one), "{value} {space} {body}");
+            }
+        } }
+    }
+    // They do not if there are too many, or if the row goes on in another
+    // element.
+    for (value, length, bodies) in [("digits 2", 2, ["1<!---->23", "12<!---->3"]), ("digits 2", 3, ["1<!---->2<!---->3", "1<!---->2<b>3</b>"]),
+        ("digits 4", 3, ["12<!---->34<!---->1", "<b>3</b>1<!---->2"]), ("all", 3, ["1<!---->2<b>3</b>", "<b>3</b>1<!---->2"])] {
+        for body in bodies {
+            let sum = |style: &str| texts(style, &format!("<i>{body}</i>")).iter().map(|text| text.1).sum::<i32>();
+            assert_eq!(texts("", &format!("<i>{body}</i>")).len(), length);
+            assert_eq!(sum(&format!("i{{text-combine-upright:{value}}}")), sum(""), "{value} {body}");
+        }
+    }
+}
+
 #[test]
 fn all_text_of_an_element_is_one_letter_without_the_space_around_it() {
     let style = "i{text-combine-upright:all;letter-spacing:9px;word-spacing:50px}";
@@ -138,6 +168,9 @@ fn many_combined_texts_take_linear_time() {
     let start = std::time::Instant::now();
     let body = "<b>12</b>\u{65e5}<i>1</i><i>2</i>".repeat(4_000);
     page("#t{text-combine-upright:digits 2}", &body);
+    for value in ["digits 2", "digits 4", "all"] { for body in ["1<!---->2\u{65e5}", "1<!---->"] {
+        page(&format!("#t{{text-combine-upright:{value}}}"), &body.repeat(6_000));
+    } }
     for space in ["normal", "pre-wrap"] { page(&format!("#t{{float:left;height:min-content;white-space:{space};text-combine-upright:digits 2;overflow-wrap:anywhere}}"), &"1".repeat(20_000)); }
     assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }
