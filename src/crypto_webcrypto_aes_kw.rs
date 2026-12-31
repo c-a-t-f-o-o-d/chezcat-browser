@@ -48,6 +48,16 @@ pub(crate) fn generate_aes_kw_key(
     generate_aes_kw_key_with(length_bits, extractable, usages, crate::random::fill)
 }
 
+/// Return the normalized AES-KW derived-key length when explicitly supplied.
+/// The binding owns WebIDL conversion, normalization and the deriveKey join.
+pub(crate) fn get_aes_kw_key_length(length_bits: Option<u16>) -> Result<u16, GenerateError> {
+    match length_bits {
+        Some(length @ (128 | 192 | 256)) => Ok(length),
+        _ => Err(GenerateError::Operation(
+            "AES-KW derived key length must be 128, 192 or 256 bits.".into())),
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ImportError {
     Syntax,
@@ -326,6 +336,21 @@ mod tests {
         let b = second.with_material(|bytes| bytes.to_vec());
         assert_eq!(a.len(), 24);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn native_aes_kw_get_key_length_returns_explicit_selected_width() {
+        for length in [128, 192, 256] {
+            assert_eq!(get_aes_kw_key_length(Some(length)), Ok(length));
+        }
+    }
+
+    #[test]
+    fn native_aes_kw_get_key_length_refuses_missing_and_other_widths() {
+        assert_eq!(get_aes_kw_key_length(None).unwrap_err().name(), "OperationError");
+        for length in [0, 1, 127, 129, 191, 193, 255, 257, u16::MAX] {
+            assert_eq!(get_aes_kw_key_length(Some(length)).unwrap_err().name(), "OperationError");
+        }
     }
 
     #[test]
