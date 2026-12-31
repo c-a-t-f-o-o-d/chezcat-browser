@@ -7,6 +7,9 @@
 #[path = "crypto_key_serialize.rs"]
 pub(crate) mod serialization;
 
+#[path = "crypto_algorithm_registry.rs"]
+pub(crate) mod algorithm_registry;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
