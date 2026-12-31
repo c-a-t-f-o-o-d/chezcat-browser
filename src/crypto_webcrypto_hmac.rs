@@ -106,6 +106,77 @@ pub(crate) fn import_hmac_raw_key(
     }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum ExportFormat { Raw, Jwk, Other }
+
+pub(crate) struct ExportedJwk {
+    pub(crate) kty: &'static str,
+    pub(crate) k: String,
+    pub(crate) alg: &'static str,
+    pub(crate) key_ops: Vec<KeyUsage>,
+    pub(crate) ext: bool,
+}
+
+pub(crate) enum ExportedKey { Raw(Vec<u8>), Jwk(ExportedJwk) }
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ExportError {
+    InvalidAccess,
+    Operation(String),
+    NotSupported,
+}
+
+impl ExportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::InvalidAccess => "InvalidAccessError",
+            Self::Operation(_) => "OperationError",
+            Self::NotSupported => "NotSupportedError",
+        }
+    }
+}
+
+/// Export native HMAC key bytes or JWK fields from authoritative key material.
+/// The binding owns extractability, WebIDL, Promise and result realm admission.
+pub(crate) fn export_hmac_key(
+    key: &NativeKey, format: ExportFormat,
+) -> Result<ExportedKey, ExportError> {
+    if key.key_type() != KeyType::Secret || key.algorithm.name != "HMAC" {
+        return Err(ExportError::InvalidAccess);
+    }
+    if format == ExportFormat::Other {
+        return Err(ExportError::NotSupported);
+    }
+    key.with_material(|bytes| {
+        let bits = bytes.len().checked_mul(8).ok_or_else(||
+            ExportError::Operation("HMAC key material length overflowed.".into()))?;
+        if key.algorithm.length.map(usize::from) != Some(bits) {
+            return Err(ExportError::Operation(
+                "HMAC native key length does not match its material.".into()));
+        }
+        match format {
+            ExportFormat::Raw => Ok(ExportedKey::Raw(bytes.to_vec())),
+            ExportFormat::Jwk => {
+                let alg = match key.algorithm.hash.as_deref() {
+                    Some("SHA-1") => "HS1",
+                    Some("SHA-256") => "HS256",
+                    Some("SHA-384") => "HS384",
+                    Some("SHA-512") => "HS512",
+                    _ => return Err(ExportError::Operation(
+                        "HMAC native key hash has no JWK algorithm mapping.".into())),
+                };
+                let (kty, k) = crate::x509::crypto_der::keyformat::jwk_oct::encode(bytes)
+                    .map_err(|_| ExportError::Operation(
+                        "HMAC native key material cannot be encoded as JWK.".into()))?;
+                Ok(ExportedKey::Jwk(ExportedJwk {
+                    kty, k, alg, key_ops: key.usages.clone(), ext: key.extractable(),
+                }))
+            },
+            ExportFormat::Other => unreachable!(),
+        }
+    })
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum SignError {
     InvalidAccess,
@@ -378,5 +449,58 @@ mod tests {
                                         &[KeyUsage::Sign]).err().unwrap().name(), "DataError");
         assert_eq!(import_hmac_raw_key("SHA-3", &[1], None, false,
                                         &[KeyUsage::Sign]).err().unwrap().name(), "OperationError");
+    }
+
+    #[test]
+    fn native_hmac_export_raw_round_trips_exact_secret_bytes() {
+        let raw = [0, 0, 0x80, 0xff, 0x31];
+        let key = import_hmac_raw_key("SHA-256", &raw, None, true,
+                                      &[KeyUsage::Sign, KeyUsage::Verify]).unwrap();
+        let ExportedKey::Raw(exported) = export_hmac_key(&key, ExportFormat::Raw).unwrap()
+            else { panic!("expected raw key") };
+        assert_eq!(exported, raw);
+        let reimported = import_hmac_raw_key("SHA-256", &exported, None, true,
+                                            &[KeyUsage::Sign, KeyUsage::Verify]).unwrap();
+        let mac = sign_hmac(&key, b"round trip").unwrap();
+        assert_eq!(sign_hmac(&reimported, b"round trip").unwrap(), mac);
+    }
+
+    #[test]
+    fn native_hmac_export_jwk_uses_authoritative_hash_usages_and_extractability() {
+        for (hash, alg) in [("SHA-1", "HS1"), ("SHA-256", "HS256"),
+                            ("SHA-384", "HS384"), ("SHA-512", "HS512")] {
+            let raw = [0, 0, 0x80];
+            let key = import_hmac_raw_key(hash, &raw, None, false,
+                                          &[KeyUsage::Verify, KeyUsage::Sign]).unwrap();
+            let mut view = key.algorithm_view();
+            view.hash = Some("SHA-3".into());
+            let ExportedKey::Jwk(jwk) = export_hmac_key(&key, ExportFormat::Jwk).unwrap()
+                else { panic!("expected JWK") };
+            assert_eq!(jwk.kty, "oct");
+            assert_eq!(jwk.k, "AACA");
+            assert_eq!(jwk.alg, alg);
+            assert_eq!(jwk.key_ops, [KeyUsage::Verify, KeyUsage::Sign]);
+            assert!(!jwk.ext);
+        }
+    }
+
+    #[test]
+    fn native_hmac_export_refuses_unsupported_format_and_inconsistent_authority() {
+        let imported = import_hmac_raw_key("SHA-256", &[1; 20], None, true,
+                                           &[KeyUsage::Sign]).unwrap();
+        assert_eq!(export_hmac_key(&imported, ExportFormat::Other).err().unwrap().name(),
+                   "NotSupportedError");
+        let foreign = key("AES-KW", Some("SHA-256"), KeyMaterial::Secret(vec![1; 20]));
+        assert_eq!(export_hmac_key(&foreign, ExportFormat::Raw).err().unwrap().name(),
+                   "InvalidAccessError");
+        let public = key("HMAC", Some("SHA-256"), KeyMaterial::Public(vec![1; 20]));
+        assert_eq!(export_hmac_key(&public, ExportFormat::Raw).err().unwrap().name(),
+                   "InvalidAccessError");
+        let wrong_length = key("HMAC", Some("SHA-256"), KeyMaterial::Secret(vec![1; 19]));
+        assert_eq!(export_hmac_key(&wrong_length, ExportFormat::Raw).err().unwrap().name(),
+                   "OperationError");
+        let unknown_hash = key("HMAC", Some("SHA-3"), KeyMaterial::Secret(vec![1; 20]));
+        assert_eq!(export_hmac_key(&unknown_hash, ExportFormat::Jwk).err().unwrap().name(),
+                   "OperationError");
     }
 }
