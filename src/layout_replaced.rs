@@ -79,7 +79,8 @@ impl Engine<'_> {
             height,
             scale,
             text_font: self.font_spec(style),
-            rtl: css::field_direction(self.doc, node, style),
+            // Upright letters go from top to bottom in any language.
+            rtl: if style.writing.upright() { Some(false) } else { css::field_direction(self.doc, node, style) },
             rows: line_breaks::RowRules::of(style),
             color: style.color,
             background: style.background,
@@ -93,6 +94,8 @@ impl Engine<'_> {
             },
             padding,
             image: None,
+            quarters: 0,
+            mirrored: self.mirrored,
         });
         self.used_margins.insert(node,margin);
         let order = self.box_order(node, [margin[3], margin[1]]);
@@ -191,6 +194,8 @@ impl Engine<'_> {
                 border_alpha: style.border_alpha,
                 presentation: self.image_presentation(node, style),
             }),
+            quarters: 0,
+            mirrored: false,
         });
         self.used_margins.insert(node,margin);
         let order = self.box_order(node, [margin[3], margin[1]]);

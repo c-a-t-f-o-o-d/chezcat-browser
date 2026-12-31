@@ -161,9 +161,10 @@ impl Turns {
     }
 
     /// Find the boxes whose lines run another way than those around them.
-    /// `sized` tells whether an element is a picture or a control, which
-    /// never lies.
-    pub(super) fn prepare(doc: &Document, styles: &mut [Arc<Style>], parents: &[Option<usize>], sized: impl Fn(usize, &Style) -> bool) -> Self {
+    /// `sized` tells whether an element is a picture or a control, whose
+    /// content is no part of this layout, and `text` whether it is a control
+    /// whose text follows the lines. All others never lie.
+    pub(super) fn prepare(doc: &Document, styles: &mut [Arc<Style>], parents: &[Option<usize>], sized: impl Fn(usize, &Style) -> bool, text: impl Fn(usize) -> bool) -> Self {
         if !Self::needed(styles) { return Self::default(); }
         if let [Some(root), Some(body)] = scrolling::page_elements(doc, styles) {
             // The body decides for the whole page.
@@ -184,8 +185,8 @@ impl Turns {
         }
         let element = |node: usize| matches!(doc.nodes[node].kind, NodeKind::Element { .. });
         for node in 0..styles.len() {
-            // The text of a control does not lie either.
-            if styles[node].writing.mode.vertical() && doc.nodes[node].namespace == crate::html::Namespace::Html && element(node) && sized(node, &styles[node]) {
+            // What a picture shows does not lie either.
+            if styles[node].writing.mode.vertical() && doc.nodes[node].namespace == crate::html::Namespace::Html && element(node) && sized(node, &styles[node]) && !text(node) {
                 Arc::make_mut(&mut styles[node]).writing = Default::default();
             }
         }
@@ -194,7 +195,7 @@ impl Turns {
             let (around, inside) = parent.map_or((WritingMode::HorizontalTb, false), |parent| parent.1);
             if node == 0 || inside { return (WritingMode::HorizontalTb, inside); }
             let part = matches!(styles[node].display, Display::TableRow | Display::TableRowGroup);
-            if part || !element(node) { (around, false) } else if sized(node, &styles[node]) { (WritingMode::HorizontalTb, true) } else { (styles[node].writing.mode, false) }
+            if part || !element(node) { (around, false) } else if sized(node, &styles[node]) { (if text(node) { styles[node].writing.mode } else { WritingMode::HorizontalTb }, true) } else { (styles[node].writing.mode, false) }
         });
         let modes = found.into_iter().map(|(mode, _)| mode).collect();
         let mut turns = Self { modes, ..Self::default() };
@@ -289,7 +290,7 @@ impl Engine<'_> {
         let room = around[0].map_or(most, |room| room.min(most)).saturating_sub(ends).max(0);
         let inner = into.size(edges);
         if root.whole {
-            used.writing = Default::default();
+            if !root.mode.vertical() { used.writing = Default::default(); }
         } else if self.parents[index] == Some(0) {
             // The page has lines of the same direction, and this box fills it.
             if used.width == Length::Auto { used.width = px(most.saturating_sub(ends).max(0)); }
@@ -387,6 +388,8 @@ impl Engine<'_> {
         let mut nodes = Vec::new();
         for control in &mut self.leaves.controls[start.controls..end.controls] {
             [control.x, control.y, control.width, control.height] = turn.place([control.x, control.y, control.width, control.height], size);
+            control.quarters = (control.quarters + quarter) % 4;
+            control.padding = turn.sides(&control.padding);
             nodes.push(control.node);
         }
         for image in &mut self.leaves.images[start.images..end.images] {

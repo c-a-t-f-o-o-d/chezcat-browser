@@ -67,6 +67,8 @@ mod flex;
 mod focus;
 #[path = "layout_turn.rs"]
 mod turn;
+#[path = "layout_control_turn.rs"]
+mod control_turn;
 #[path = "layout_combine.rs"]
 mod combine;
 #[path = "layout_box_drawing.rs"]
@@ -662,6 +664,10 @@ pub struct ControlBox {
     /// Other native control consumers retain their existing geometry paths.
     pub padding: [i32; 4],
     pub image: Option<ImageControl>,
+    /// How often its text is turned to the right, by a quarter each time.
+    pub(crate) quarters: u8,
+    /// The first line of its text is the lowest one before it is turned.
+    pub(crate) mirrored: bool,
 }
 
 #[derive(Default)]
@@ -2206,7 +2212,7 @@ fn format_in(
         !style.skip_contents && (html && matches!(tag.as_str(), "img" | "video") || canvas_sizes.contains_key(&node) || forms::kind(doc, node).is_some()
             || doc.nodes[node].namespace == crate::html::Namespace::Svg && tag == "svg")
             || crate::mathml::is_root(doc, node) || formula_starts.contains(&node)
-    }).with_stretches(stretches.take().unwrap_or_default());
+    }, |node| forms::kind(doc, node).is_some_and(control_turn::follows_lines)).with_stretches(stretches.take().unwrap_or_default());
     let levels = Levels::new(doc, &styles);
     let page_rtl = scrolling::page_is_rtl(doc, &styles);
     let mut engine = Engine {

@@ -41,6 +41,13 @@ pub(crate) fn draw_native_button(
         canvas.fill_rect(x, y + height - 2.min(height), width, 2.min(height), border);
     }
 
+    // The frame and its picture stay level.
+    let level = rect.level();
+    canvas.turned(rect.turned_at(y), |canvas| caption(canvas, &level, y, control, color));
+}
+
+fn caption(canvas: &mut Canvas, rect: &ControlBox, y: i32, control: &Control, color: u32) {
+    let (x, width, height, scale) = (rect.x, rect.width, rect.height, rect.scale);
     let padding = rect.padding;
     let (x, y, width, height) = (
         x.saturating_add(padding[3]),

@@ -242,3 +242,51 @@ fn presses_in_vertical_text_choose_words_and_paragraphs() {
         });
     }
 }
+
+/// The page thread moves the caret of a text area by rows, in level lines and
+/// in others.
+#[test]
+fn keys_move_the_caret_by_rows_of_a_text_area() {
+    let [left, up, right, down]: [u32; 4] = [0x25, 0x26, 0x27, 0x28];
+    for (mode, [next, row, back]) in [("horizontal-tb", [right, down, up]), ("vertical-rl", [down, left, right]), ("vertical-lr", [down, right, left]), ("sideways-lr", [up, right, left])] {
+        window(&format!("<textarea id=t style='writing-mode:{mode};inline-size:120px;block-size:90px'>one\ntwo\nthree</textarea>"),
+            "var t=document.getElementById('t');document.addEventListener('selectionchange',function(){});t.focus();t.setSelectionRange(0,0);\
+             t.addEventListener('keyup',function(){document.title=t.selectionStart+'-'+t.selectionEnd});", |app| {
+            until(app, "the focus", |app| app.native_input_frame().is_some_and(|frame| frame.input_control.is_some()));
+            for (key, ctrl, wanted) in [(next, false, "1-1"), (row, false, "5-5"), (row, false, "9-9"), (0x23, false, "13-13"), (0x24, false, "8-8"), (back, false, "4-4"), (0x23, true, "13-13"), (0x24, true, "0-0")] {
+                for down in [true, false] {
+                    app.key_event(crate::scripting::KeyboardInput { key_code: key, down, ctrl, ..Default::default() });
+                }
+                until(app, wanted, |app| app.title().contains(wanted));
+            }
+        });
+    }
+}
+
+/// Typing and keys scroll a field of the page thread to its caret.
+#[test]
+fn keys_and_letters_keep_the_caret_of_a_field_in_view() {
+    for mode in ["horizontal-tb", "vertical-rl", "vertical-lr", "sideways-lr"] {
+        for (markup, enter) in [("<input id=t", false), ("<textarea id=t", true)] {
+            window(&format!("{markup} style='writing-mode:{mode};inline-size:90px;block-size:50px'>"), "document.getElementById('t').focus();", |app| {
+                until(app, "the focus", |app| app.native_input_frame().is_some_and(|frame| frame.input_control.is_some()));
+                let node = app.test_page_read(|doc, _, _| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("t")).unwrap());
+                let tap = |app: &mut App, code: u32| for down in [true, false] {
+                    app.key_event(crate::scripting::KeyboardInput { key_code: code, down, ..Default::default() });
+                };
+                for _ in 0..30 {
+                    app.text_input('m');
+                    if enter { tap(app, 0x0d); }
+                }
+                let read = |app: &mut App| app.test_page_read(move |_, forms, _| { let value = &forms.controls[&node].value; (value.chars.len(), value.cursor, value.offset) });
+                until(app, "the text", |app| !app.native_input_pending());
+                let (length, cursor, offset) = read(app);
+                assert_eq!((length, cursor), if enter { (60, 60) } else { (30, 30) }, "{mode}");
+                assert!(offset > 20, "{mode} {markup}: {offset}");
+                app.key_event(crate::scripting::KeyboardInput { key_code: 0x24, down: true, ctrl: true, ..Default::default() });
+                until(app, "the first letter", |app| !app.native_input_pending());
+                assert_eq!(read(app), (length, 0, 0), "{mode} {markup}");
+            });
+        }
+    }
+}
