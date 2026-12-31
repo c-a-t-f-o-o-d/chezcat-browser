@@ -257,6 +257,9 @@ impl Before {
 /// https://www.w3.org/TR/css-text-3/#line-break-details
 pub(crate) fn holds_boxes(character: char) -> bool { character != '\u{a0}' && matches!(Unit::of(character).class, GL | WJ | ZWJ) }
 
+/// Whether this character is as wide as an ideograph in East Asian text.
+pub(crate) fn wide(character: char) -> bool { character >= '\u{1100}' && Unit::of(character).wide }
+
 /// Whether text in the script of this character goes on in the next line of its
 /// source without a space: wide characters, other than Hangul and pictures.
 pub(crate) fn unspaced(character: char) -> bool {

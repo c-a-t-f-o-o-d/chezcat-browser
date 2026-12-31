@@ -56,6 +56,11 @@ mod margins;
 #[cfg(test)]
 #[path = "layout_margin_tests.rs"]
 mod margin_tests;
+#[path = "layout_justify.rs"]
+mod justify;
+#[cfg(test)]
+#[path = "layout_justify_tests.rs"]
+mod justify_tests;
 #[path = "layout_box_tree.rs"]
 mod box_tree;
 use box_tree::{BoxKind, BoxRecord, BoxTree};
@@ -1581,11 +1586,18 @@ struct Flow {
     empty_inline_predecessor: Option<usize>,
     preserved_break_after: bool,
     align: Align,
+    align_last: css::LastAlign,
+    /// The line ends because the next content does not fit.
+    soft: bool,
+    /// Collapsed spaces of a line that can be stretched: the place of the next
+    /// box in it, and the text of the space.
+    gaps: Vec<(usize, usize)>,
     /// The container of these lines and boxes is written from right to left.
     rtl: bool,
     /// For lines that find their own direction: whether they are aligned to
     /// their end.
     own_direction: Option<bool>,
+    plaintext: bool,
     white_space: WhiteSpace,
 }
 
@@ -1651,13 +1663,19 @@ impl Flow {
             empty_inline_predecessor: None,
             preserved_break_after: false,
             align,
+            align_last: css::LastAlign::Auto,
+            soft: false,
+            gaps: Vec::new(),
             rtl: false,
             own_direction: None,
+            plaintext: false,
             white_space,
         }
     }
     fn with_direction_of(mut self, style: &Style) -> Self {
-        if style.direction_scope == css::DirectionScope::Plaintext { self.own_direction = style.align_end; }
+        self.align_last = style.align_last;
+        self.plaintext = style.direction_scope == css::DirectionScope::Plaintext;
+        if self.plaintext { self.own_direction = style.align_end; }
         self.with_rtl(style.spacing_rtl)
     }
     fn with_rtl(mut self, rtl: bool) -> Self {
@@ -1696,6 +1714,8 @@ struct Engine<'a> {
     flow: Flow,
     atoms: Vec<Atom>,
     levels: Levels,
+    /// An element asks for its own way to justify text.
+    justifies: bool,
     breaks: line_breaks::LineBreaks,
     spaces: white_space::Spaces,
     /// Where the lines of the text that is being placed can end, and how many
@@ -2230,6 +2250,7 @@ fn format_in(
         around: Vec::new(),
         clips: Vec::new(),
         levels,
+        justifies: styles.iter().any(|style| style.text_justify != css::TextJustify::Auto),
         breaks: line_breaks::LineBreaks::new(doc, &styles),
         spaces: white_space::Spaces::new(doc, &styles),
         text_breaks: None,

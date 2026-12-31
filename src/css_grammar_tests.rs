@@ -82,6 +82,10 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("overflow-wrap", &["anywhere", "break-word"], &["anywhere break-word"]),
     ("caption-side", &["bottom"], &["bottom top"]),
     ("content-visibility", &["hidden"], &["auto hidden"]),
+    ("text-align", &["center", "end", "justify", "justify-all"], &["auto", "justify-all center", "inter-word"]),
+    ("text-align-all", &["center", "end", "justify"], &["auto", "justify-all", "left right"]),
+    ("text-align-last", &["center", "start", "end", "justify"], &["justify-all", "auto left"]),
+    ("text-justify", &["none", "inter-word", "inter-character", "distribute"], &["justify", "none inter-word"]),
 ];
 
 /// The value without the first one is refused as a whole, so the first stays.
@@ -125,7 +129,7 @@ fn values_that_are_not_drawn_yet_leave_the_earlier_one() {
         ("background-size", "cover", &["50% 50%, cover"]), ("background-position", "center", &["left, 1px 2px"]), ("border", "1px solid red", &["2px dotted blue"]),
         ("border-style", "solid", &["none dashed", "double"]), ("display", "inline", &["run-in", "ruby"]), ("width", "3px", &["fit-content(2px)", "contain"]),
         ("grid-template-columns", "1fr 2fr", &["subgrid", "[a] 1px"]), ("list-style", "square", &["\"x\"", "armenian", "linear-gradient(red, blue)"]), ("list-style-type", "square", &["\"x\""]),
-        ("text-align", "center", &["justify"]), ("font", "12px a", &["caption"]),
+        ("text-align", "center", &["'.' center"]), ("text-justify", "none", &["ruby", "inter-character no-compress"]), ("font", "12px a", &["caption"]),
     ] {
         for value in values { refused(property, first, value); }
     }

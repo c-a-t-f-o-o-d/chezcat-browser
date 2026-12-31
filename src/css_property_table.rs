@@ -62,7 +62,9 @@ table! {
     "line-height" YES (line_height, line_height_known);
     "letter-spacing" YES (letter_spacing, letter_spacing_known);
     "word-spacing" YES (word_spacing, word_spacing_known);
-    "text-align" YES (align, legacy_align, align_end);
+    "text-align-all" YES (align, legacy_align, align_end);
+    "text-align-last" YES (align_last);
+    "text-justify" YES (text_justify);
     "text-indent" YES (text_indent, text_indent_known);
     "text-transform" YES {to, from => to.0.math.auto = from.0.math.auto};
     "text-shadow" YES;
@@ -258,6 +260,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("place-self", &["align-self", "justify-self"]),
     ("scroll-margin", &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"]),
     ("scroll-padding", &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"]),
+    ("text-align", text_align::PARTS),
     ("text-decoration", &["text-decoration-line"]),
     ("vertical-align", vertical_align::PARTS),
     ("white-space", &["white-space-collapse", "text-wrap-mode", "white-space-trim"]),

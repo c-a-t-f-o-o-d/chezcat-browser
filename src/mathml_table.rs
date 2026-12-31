@@ -145,7 +145,7 @@ impl Formula<'_> {
                 items.push((frame, left, top + tops[cell.row]));
             }
             let spare = (right - left - cell.frame.width - inner(&cell, 1) - inner(&cell, 3)).max(0.0);
-            let shift = match cell.align { Align::Left => 0.0, Align::Center => spare / 2.0, Align::Right => spare };
+            let shift = match cell.align { Align::Left | Align::Justify => 0.0, Align::Center => spare / 2.0, Align::Right => spare };
             // Physical sides swap when the columns run from right to left.
             let x = if rtl { spare - shift + inner(&cell, 1) } else { shift + inner(&cell, 3) };
             items.push((cell.frame, left + x, y));

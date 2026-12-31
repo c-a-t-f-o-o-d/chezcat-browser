@@ -363,6 +363,7 @@ impl Engine<'_> {
                     word.clear();
                 }
                 if !self.flow.space_pending { self.flow.gap_level = levels.map_or(self.text_level, |levels| Some(levels[at - 1].0)).map(|level| level[0]); self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
+                if !self.flow.space_pending { self.note_gap(); }
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
@@ -968,6 +969,7 @@ impl Engine<'_> {
     }
 
     pub(super) fn finish_line(&mut self, force: bool, minimum: i32) {
+        let soft = std::mem::take(&mut self.flow.soft);
         if !self.flow.atoms.is_empty() { self.drop_marks(); }
         if force || !self.flow.atoms.is_empty() { self.settle(); }
         if force { self.retain_inline_strut(); }
@@ -994,7 +996,7 @@ impl Engine<'_> {
             if self.boxes.has_open_places() {
                 let mirror = self.mirrored.then(|| self.here().saturating_mul(2).saturating_add(self.flow.line_height));
                 let spare = self.flow.line_end().saturating_sub(self.flow.x).max(0);
-                let shift = match self.flow.align { Align::Left => 0, Align::Center => spare / 2, Align::Right => spare };
+                let shift = match self.flow.stiff_align(self.flow.rtl) { Align::Left | Align::Justify => 0, Align::Center => spare / 2, Align::Right => spare };
                 self.boxes.close_places(self.inline_context, self.here().saturating_add(self.flow.ascent), shift, self.flow.x, None, mirror, &self.flow.sides);
             }
             if force {
@@ -1005,13 +1007,15 @@ impl Engine<'_> {
             // Before a forced break, only the overflowing part of preserved
             // white space hangs. At other line endings all of it does.
             let hanging = always.saturating_add(if force { trailing.min((self.flow.x - always - self.flow.line_end()).max(0)) } else { trailing });
-            let spare = self.flow.line_end().saturating_sub(self.flow.x.saturating_sub(hanging)).max(0);
-            let align = match self.flow.own_direction {
-                Some(end) => if end == (self.atoms[self.flow.atoms[0]].order.base == 1) { Align::Left } else { Align::Right },
-                None => self.flow.align,
-            };
+            let mut spare = self.flow.line_end().saturating_sub(self.flow.x.saturating_sub(hanging)).max(0);
+            let rtl = if self.flow.plaintext { self.atoms[self.flow.atoms[0]].order.base == 1 } else { self.flow.rtl };
+            let mut align = self.flow.line_align(soft, rtl);
+            if align == Align::Justify {
+                align = self.flow.stiff_align(rtl);
+                if spare > 0 && self.fill_line(spare) { spare = 0; }
+            }
             let shift = match align {
-                Align::Left => 0,
+                Align::Left | Align::Justify => 0,
                 Align::Center => spare / 2,
                 Align::Right => spare,
             };
@@ -1082,6 +1086,7 @@ impl Engine<'_> {
         self.flow.empty_inline_predecessor = None;
         self.flow.letter_after_space = None;
         self.flow.gap_level = None;
+        self.flow.gaps.clear();
         self.flow.lead = 0;
         self.flow.rims.clear();
         self.flow.space_pending = false;

@@ -994,16 +994,30 @@ impl Shape {
         self
     }
 
-    /// Put space between the characters of a reader. A picture of several
-    /// characters stays whole.
-    pub(crate) fn with_letter_spacing(self, spacing: i32) -> Self {
-        if spacing == 0 { return self; }
+    /// The characters whose picture begins with one before them.
+    pub(crate) fn joined(&self) -> Vec<bool> {
         let mut whole = vec![false; self.units.len()];
         for glyph in self.glyphs.iter().filter(|glyph| glyph.count > 1) {
             let end = (glyph.first + glyph.count).min(whole.len());
             whole[(glyph.first + 1).min(end)..end].fill(true);
         }
-        let mut whole = whole.into_iter();
+        whole
+    }
+
+    /// Whether a character takes room of its own.
+    pub(crate) fn advances(&self, at: usize) -> bool { self.units.get(at).is_some_and(|unit| unit.advance > 0.0) }
+
+    /// Put room before and after each character.
+    pub(crate) fn stretched(self, rooms: &[[i32; 2]]) -> Self {
+        let mut rooms = rooms.iter();
+        self.spread(|_| rooms.next().copied().unwrap_or_default())
+    }
+
+    /// Put space between the characters of a reader. A picture of several
+    /// characters stays whole.
+    pub(crate) fn with_letter_spacing(self, spacing: i32) -> Self {
+        if spacing == 0 { return self; }
+        let mut whole = self.joined().into_iter();
         let mut letters = Letters::default();
         self.spread(|unit| {
             let inside = whole.next() == Some(true);

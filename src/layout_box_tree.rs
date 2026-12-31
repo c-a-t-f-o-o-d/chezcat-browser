@@ -181,6 +181,16 @@ impl BoxTree {
         }
     }
 
+    /// The same for a complete line. Each step says how far what stands from
+    /// a place on has gone.
+    pub(super) fn stretch_places(&mut self, context: Option<usize>, steps: &[(i32, i32)]) {
+        for place in self.open_places.iter().filter(|place| place.context == context) {
+            let record = &mut self.boxes[place.id.0].record;
+            let step = steps.partition_point(|step| step.0 <= record.x);
+            if step > 0 { record.x = record.x.saturating_add(steps[step - 1].1); }
+        }
+    }
+
     pub(super) fn has_open_places(&self) -> bool { !self.open_places.is_empty() }
 
     pub(super) fn principal(&self, node: usize) -> Option<BoxId> {

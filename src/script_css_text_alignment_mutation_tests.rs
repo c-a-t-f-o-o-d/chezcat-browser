@@ -27,3 +27,28 @@ fn css_text_alignment_mutation_real_source_budget_refusal_other_guards_and_recov
 for copies in [false,true]{p.begin_job();let value="left";if copies{p.state.copy_work=0}else{p.state.host_work=value.len()*4};let commits=p.state.dom_commits;let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};assert!(b.set_style(n,"text-align",value,"").is_err());assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));assert_eq!(b.state.dom_commits,commits);}
 p.begin_job();let mut b=Bridge{doc:&mut d,forms:&mut f,state:&mut p.state};for value in ["bad;value","url(unavailable)","\u{b}"]{assert!(b.set_style(n,"text-align",value,"").is_ok(),"{value}");}assert_eq!(b.doc.attr(n,"style"),Some(before.as_str()));drop(b);
 run(&mut d,&mut f,&mut p,"var s=document.getElementById('target').style;s.textAlign='left';s.textAlign='nonsense';if(s.textAlign!=='left')throw 'fresh invalid recovery';s.setProperty('text-align','right','important');if(s.textAlign!=='right'||s.getPropertyPriority('text-align')!=='important')throw 'valid write recovery';");}
+#[test]
+fn css_text_alignment_parts_are_read_and_written(){let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
+var t=document.getElementById('target'),s=t.style,c=getComputedStyle(t);
+function parts(){return [c.textAlign,c.textAlignAll,c.textAlignLast,c.textJustify].join();}
+function check(text,wanted){s.cssText=text;if(parts()!==wanted)throw text+' gives '+parts();}
+check('','start,start,auto,auto');
+check('text-align:justify','justify,justify,auto,auto');
+check('text-align-last:center;text-align:justify','justify,justify,auto,auto');
+check('text-align:justify-all','justify-all,justify,justify,auto');
+check('text-align:justify;text-align-last:justify','justify-all,justify,justify,auto');
+check('text-align:right;text-align-last:end;text-justify:distribute',',right,end,inter-character');
+check('text-align:match-parent','left,left,auto,auto');
+var parent=t.parentNode;
+parent.style.cssText='direction:rtl;text-align:end;text-align-last:start';
+check('direction:ltr;text-align:match-parent',',left,right,auto');
+check('text-align-all:match-parent;text-align-last:match-parent;direction:ltr',',left,right,auto');
+check('direction:ltr',',end,start,auto');
+parent.style.cssText='';
+s.cssText='';s.textJustify='inter-word';s.textAlignLast='right';s.textAlignAll='center';
+if([s.textJustify,s.textAlignLast,s.textAlignAll].join()!=='inter-word,right,center')throw 'written '+s.cssText;
+s.textJustify='ruby';s.textAlignLast='justify-all';s.textAlignAll='justify-all';
+if([s.textJustify,s.textAlignLast,s.textAlignAll].join()!=='inter-word,right,center')throw 'refused '+s.cssText;
+var root=document.documentElement;root.style.textAlign='match-parent';if(getComputedStyle(root).textAlignAll!=='start')throw 'root';
+for(var row of [['text-align','justify-all',true],['text-align-all','justify-all',false],['text-align-last','match-parent',true],['text-justify','distribute',true],['text-justify','ruby',false]])if(CSS.supports(row[0],row[1])!==row[2])throw row.join();
+"#);}

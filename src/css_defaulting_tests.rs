@@ -12,7 +12,7 @@ pub(in crate::css) const VALUES: &[(&str, &str, &str)] = &[
     ("font-variant-alternates", "historical-forms", "historical-forms"), ("font-variant-numeric", "ordinal", "slashed-zero"),
     ("font-variant-east-asian", "ruby", "jis78"), ("font-variant-position", "sub", "super"), ("font-kerning", "none", "none"),
     ("line-height", "2", "30px"), ("letter-spacing", "1px", "2px"), ("word-spacing", "1px", "2px"),
-    ("text-align", "center", "right"), ("text-indent", "10px", "20px"), ("text-transform", "math-auto", "math-auto"),
+    ("text-align-all", "center", "justify"), ("text-align-last", "center", "justify"), ("text-justify", "none", "inter-word"), ("text-indent", "10px", "20px"), ("text-transform", "math-auto", "math-auto"),
     ("text-decoration-line", "underline", "underline"), ("white-space-collapse", "preserve", "break-spaces"),
     ("white-space-trim", "discard-inner", "discard-before discard-after"), ("text-wrap-mode", "nowrap", "nowrap"),
     ("baseline-source", "first", "last"), ("alignment-baseline", "middle", "text-top"), ("baseline-shift", "3px", "bottom"), ("dominant-baseline", "middle", "hanging"), ("tab-size", "3", "10px"), ("overflow-wrap", "anywhere", "break-word"),
@@ -366,6 +366,7 @@ const SHORT: &[(&str, &[&str])] = &[
     ("border-inline-start", &["solid", "7px solid #abcdef"]), ("border-inline-end", &["solid", "7px"]), ("border-block-start", &["solid", "#abcdef"]), ("border-block-end", &["7px solid"]),
     ("border-inline-width", &["7px", "7px 8px"]), ("border-block-width", &["7px 8px"]), ("border-inline-style", &["solid", "none solid"]), ("border-block-style", &["solid none"]),
     ("border-inline-color", &["#abcdef", "#abcdef #fedcba"]), ("border-block-color", &["#abcdef"]),
+    ("text-align", &["right", "justify", "justify-all"]),
 ];
 
 /// CSS Cascade 5, section 3: a shorthand sets all its parts, those that it
