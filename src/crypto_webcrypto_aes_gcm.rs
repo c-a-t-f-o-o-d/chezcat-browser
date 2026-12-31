@@ -1,7 +1,52 @@
 //! Native AES-GCM WebCrypto operation over authoritative CryptoKey material.
 //! The binding owns BufferSource capture, WebIDL conversion, generic usage and realms.
 
-use super::{KeyType, NativeKey};
+use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum GenerateError {
+    Syntax,
+    Operation(String),
+}
+
+impl GenerateError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Syntax => "SyntaxError",
+            Self::Operation(_) => "OperationError",
+        }
+    }
+}
+
+fn generate_aes_gcm_key_with(
+    length_bits: u16, extractable: bool, usages: &[KeyUsage],
+    fill: impl FnOnce(&mut [u8]) -> Result<(), String>,
+) -> Result<NativeKey, GenerateError> {
+    if usages.is_empty() || usages.iter().any(|usage| !matches!(usage,
+        KeyUsage::Encrypt | KeyUsage::Decrypt | KeyUsage::WrapKey | KeyUsage::UnwrapKey)) {
+        return Err(GenerateError::Syntax);
+    }
+    if !matches!(length_bits, 128 | 192 | 256) {
+        return Err(GenerateError::Operation(
+            "AES-GCM key length must be 128, 192 or 256 bits.".into()));
+    }
+    let mut bytes = vec![0; usize::from(length_bits / 8)];
+    if let Err(error) = fill(&mut bytes) {
+        bytes.fill(0);
+        return Err(GenerateError::Operation(error));
+    }
+    Ok(NativeKey::new(extractable, AlgorithmMetadata {
+        name: "AES-GCM".into(), hash: None, named_curve: None, length: Some(length_bits),
+    }, usages.to_vec(), KeyMaterial::Secret(bytes)))
+}
+
+/// Generate native AES-GCM secret key material from the operating-system RNG.
+/// Browser generateKey owns WebIDL conversion and result realm admission.
+pub(crate) fn generate_aes_gcm_key(
+    length_bits: u16, extractable: bool, usages: &[KeyUsage],
+) -> Result<NativeKey, GenerateError> {
+    generate_aes_gcm_key_with(length_bits, extractable, usages, crate::random::fill)
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum EncryptError {
@@ -122,7 +167,6 @@ pub(crate) fn decrypt_aes_gcm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{AlgorithmMetadata, KeyMaterial, KeyUsage};
 
     fn key(name: &str, bytes: Vec<u8>) -> NativeKey {
         NativeKey::new(true, AlgorithmMetadata {
@@ -226,5 +270,43 @@ mod tests {
                          Err(EncryptError::Operation(message)) if message.contains("IV")));
         assert!(matches!(check_decrypt_parameters(16, 12, Some(u128::MAX), None),
                          Err(EncryptError::Operation(message)) if message.contains("additional")));
+    }
+
+    #[test]
+    fn native_aes_gcm_generation_makes_secret_keys_for_each_width() {
+        let iv = [0x27; 12];
+        for length in [128, 192, 256] {
+            let generated = generate_aes_gcm_key(length, false,
+                &[KeyUsage::Encrypt, KeyUsage::Decrypt]).unwrap();
+            assert_eq!(generated.key_type(), KeyType::Secret);
+            assert!(!generated.extractable());
+            assert_eq!(generated.algorithm_view().name, "AES-GCM");
+            assert_eq!(generated.algorithm_view().length, Some(length));
+            assert_eq!(generated.usages_view(), vec![KeyUsage::Encrypt, KeyUsage::Decrypt]);
+            let material = generated.with_material(|bytes| bytes.to_vec());
+            assert_eq!(material.len(), usize::from(length / 8));
+            assert_ne!(material, vec![0; material.len()]);
+            let plaintext = b"generated AES-GCM key";
+            let ciphertext = encrypt_aes_gcm(&generated, &iv, Some(b"header"), None, plaintext).unwrap();
+            assert_eq!(decrypt_aes_gcm(&generated, &iv, Some(b"header"), None, &ciphertext),
+                Ok(plaintext.to_vec()));
+        }
+    }
+
+    #[test]
+    fn native_aes_gcm_generation_checks_usages_length_and_random_failure() {
+        assert_eq!(generate_aes_gcm_key(7, true, &[KeyUsage::Sign]).err().unwrap().name(), "SyntaxError");
+        assert_eq!(generate_aes_gcm_key(128, true, &[]).err().unwrap().name(), "SyntaxError");
+        assert_eq!(generate_aes_gcm_key(7, true, &[KeyUsage::Encrypt]).err().unwrap().name(), "OperationError");
+        assert_eq!(generate_aes_gcm_key(129, true, &[KeyUsage::Decrypt]).err().unwrap().name(), "OperationError");
+        let failed = generate_aes_gcm_key_with(256, true, &[KeyUsage::WrapKey], |bytes| {
+            bytes.fill(0xa5);
+            Err("injected OS random failure".into())
+        });
+        assert!(matches!(failed, Err(GenerateError::Operation(message)) if message == "injected OS random failure"));
+        let generated = generate_aes_gcm_key(192, true,
+            &[KeyUsage::WrapKey, KeyUsage::UnwrapKey]).unwrap();
+        assert!(generated.extractable());
+        assert_eq!(generated.usages_view(), vec![KeyUsage::WrapKey, KeyUsage::UnwrapKey]);
     }
 }
