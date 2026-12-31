@@ -1,4 +1,4 @@
-//! Native public SPKI slice of RSASSA-PKCS1-v1_5 import and export.
+//! Native public SPKI slice of RSASSA-PKCS1-v1_5 and RSA-PSS import and export.
 //! The browser binding owns WebIDL format conversion, JWK, promises and realms.
 
 use super::{AlgorithmMetadata, KeyMaterial, KeyType, KeyUsage, NativeKey};
@@ -38,6 +38,19 @@ pub(crate) fn import_public_spki(
     extractable: bool,
     usages: Vec<KeyUsage>,
 ) -> Result<NativeKey, FormatError> {
+    import_public_spki_for("RSASSA-PKCS1-v1_5", spki, hash, extractable, usages)
+}
+
+pub(crate) fn import_pss_public_spki(
+    spki: &[u8], hash: Hash, extractable: bool, usages: Vec<KeyUsage>,
+) -> Result<NativeKey, FormatError> {
+    import_public_spki_for("RSA-PSS", spki, hash, extractable, usages)
+}
+
+fn import_public_spki_for(
+    algorithm: &str, spki: &[u8], hash: Hash, extractable: bool,
+    usages: Vec<KeyUsage>,
+) -> Result<NativeKey, FormatError> {
     if usages.iter().any(|usage| *usage != KeyUsage::Verify) {
         return Err(FormatError::SyntaxError);
     }
@@ -48,14 +61,22 @@ pub(crate) fn import_public_spki(
     let canonical = encode_rsa_spki(public.modulus, public.exponent)
         .map_err(FormatError::DataError)?;
     Ok(NativeKey::new(extractable, AlgorithmMetadata {
-        name: "RSASSA-PKCS1-v1_5".into(),
+        name: algorithm.into(),
         hash: Some(hash_name(hash).into()), named_curve: None,
         length: Some(u16::try_from(bits).expect("validated RSA size fits u16")),
     }, usages, KeyMaterial::Public(canonical)))
 }
 
 pub(crate) fn export_public_spki(key: &NativeKey) -> Result<Vec<u8>, FormatError> {
-    if key.key_type != KeyType::Public || key.algorithm.name != "RSASSA-PKCS1-v1_5" {
+    export_public_spki_for("RSASSA-PKCS1-v1_5", key)
+}
+
+pub(crate) fn export_pss_public_spki(key: &NativeKey) -> Result<Vec<u8>, FormatError> {
+    export_public_spki_for("RSA-PSS", key)
+}
+
+fn export_public_spki_for(algorithm: &str, key: &NativeKey) -> Result<Vec<u8>, FormatError> {
+    if key.key_type != KeyType::Public || key.algorithm.name != algorithm || !key.extractable {
         return Err(FormatError::InvalidAccessError);
     }
     key.with_material(|material| {
@@ -121,5 +142,47 @@ mod tests {
         let invalid = NativeKey::new(true, algorithm, vec![KeyUsage::Verify],
             KeyMaterial::Public(vec![1, 2, 3]));
         assert_eq!(export_public_spki(&invalid).unwrap_err().name(), "OperationError");
+    }
+
+    #[test]
+    fn pss_public_spki_import_export_is_algorithm_bound() {
+        let encoded = sample();
+        let key = import_pss_public_spki(&encoded, Hash::Sha384, true,
+            vec![KeyUsage::Verify]).unwrap();
+        assert_eq!(key.key_type(), KeyType::Public);
+        assert_eq!(key.algorithm_view().name, "RSA-PSS");
+        assert_eq!(key.algorithm_view().hash.as_deref(), Some("SHA-384"));
+        assert_eq!(key.algorithm_view().length, Some(2048));
+        assert_eq!(key.usages_view(), vec![KeyUsage::Verify]);
+        assert_eq!(export_pss_public_spki(&key).unwrap(), encoded);
+        assert_eq!(export_public_spki(&key).unwrap_err().name(), "InvalidAccessError");
+        let rsassa = import_public_spki(&encoded, Hash::Sha256, true, vec![]).unwrap();
+        assert_eq!(export_pss_public_spki(&rsassa).unwrap_err().name(), "InvalidAccessError");
+    }
+
+    #[test]
+    fn pss_import_refuses_wrong_usage_and_malformed_spki() {
+        assert_eq!(import_pss_public_spki(&[0], Hash::Sha256, true,
+            vec![KeyUsage::Sign]).err().unwrap().name(), "SyntaxError");
+        let mut trailing = sample();
+        trailing.push(0);
+        assert_eq!(import_pss_public_spki(&trailing, Hash::Sha256, true,
+            vec![KeyUsage::Verify]).err().unwrap().name(), "DataError");
+        let encoded = sample();
+        assert_eq!(import_pss_public_spki(&encoded[..encoded.len() - 1], Hash::Sha256,
+            true, vec![]).err().unwrap().name(), "DataError");
+    }
+
+    #[test]
+    fn pss_export_refuses_nonextractable_and_invalid_material() {
+        let encoded = sample();
+        let sealed = import_pss_public_spki(&encoded, Hash::Sha512, false,
+            vec![KeyUsage::Verify]).unwrap();
+        assert_eq!(export_pss_public_spki(&sealed).unwrap_err().name(), "InvalidAccessError");
+        let invalid = NativeKey::new(true, AlgorithmMetadata {
+            name: "RSA-PSS".into(), hash: Some("SHA-256".into()),
+            named_curve: None, length: Some(2048),
+        }, vec![KeyUsage::Verify], KeyMaterial::Public(vec![1, 2, 3]));
+        assert_eq!(export_pss_public_spki(&invalid).unwrap_err().name(), "OperationError");
     }
 }
