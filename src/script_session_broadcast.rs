@@ -83,7 +83,15 @@ impl PageEnd {
     /// The end in a page process, and what hears the window there.
     pub(crate) fn there(window: Speaker) -> (Self, impl FnMut(&mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> + Send) {
         let (sender, notices) = mpsc::channel();
-        let reporter = Reporter(Arc::new(move |report| { window.say(&report); }));
+        let reporter = Reporter(Arc::new(move |report| {
+            #[cfg(test)]
+            let report = match report {
+                Report::Opened { route, group, channel, name, .. } if name.to_string() == "names another site" =>
+                    Report::Opened { route, group, channel, name, origin: Origin::tuple(false, "other.test", 80) },
+                report => report,
+            };
+            window.say(&report);
+        }));
         (Self { reporter, notices }, move |input| { let _ = sender.send(crate::wire::Wire::read(input)?); Ok(()) })
     }
 }
@@ -412,10 +420,16 @@ impl Registry {
     }
 
     /// A page in its page process. The result hears its reports, and tells
-    /// that the page has gone when nobody has it any more.
-    pub(crate) fn connect_there(&mut self, tab: TabId, wake: Wake, page: Speaker) -> impl FnMut(&mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> + Send + use<> {
+    /// that the page has gone when nobody has it any more. A channel has the
+    /// origin of a document that was opened there, or one that is nobody's.
+    pub(crate) fn connect_there(&mut self, tab: TabId, wake: Wake, page: Speaker, opened: Box<dyn Fn(&Origin) -> bool + Send>) -> impl FnMut(&mut crate::wire::Input<'_>) -> Result<(), crate::wire::Broken> + Send + use<> {
         let end = PageEnd { reporter: self.enter(tab, wake, move |notice| page.say(&notice)), notices: mpsc::channel().1 };
-        move |input| { end.reporter.send(crate::wire::Wire::read(input)?); Ok(()) }
+        move |input| {
+            let report = crate::wire::Wire::read(input)?;
+            if matches!(&report, Report::Opened { origin, .. } if !opened(origin)) { return Err(crate::wire::Broken::Value); }
+            end.reporter.send(report);
+            Ok(())
+        }
     }
 
     /// Reads what the pages have reported, and hands their messages on.

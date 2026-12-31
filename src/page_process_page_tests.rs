@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// request. `/slow` never answers, and counts who has given up.
 /// How many requests for `/slow` have come, and how many have been given up.
 #[derive(Default)]
-struct Slow { came: AtomicUsize, left: AtomicUsize }
+struct Slow { came: AtomicUsize, left: AtomicUsize, paths: std::sync::Mutex<Vec<String>> }
 
 struct Site { address: std::net::SocketAddr, stop: Arc<AtomicBool>, slow: Arc<Slow>, thread: Option<std::thread::JoinHandle<()>> }
 
@@ -31,6 +31,8 @@ impl Site {
         });
         Self { address, stop, slow, thread: Some(thread) }
     }
+    /// How often a file was asked for.
+    fn asked(&self, path: &str) -> usize { self.slow.paths.lock().unwrap().iter().filter(|asked| *asked == path).count() }
     fn at(&self, path: &str) -> crate::navigation::Location {
         crate::navigation::address(&format!("http://{}{path}", self.address), &crate::navigation::Location::home()).unwrap()
     }
@@ -52,6 +54,7 @@ fn answer(mut stream: TcpStream, files: &[(&str, &str, &[u8])], slow: &Slow) {
     }
     let request = String::from_utf8_lossy(&request).into_owned();
     let path = request.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
+    slow.paths.lock().unwrap().push(path.to_owned());
     if path == "/slow" {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
         slow.came.fetch_add(1, Ordering::Relaxed);
@@ -652,4 +655,195 @@ fn frames_from_a_page_process_send_changes_and_show_the_same() {
     assert!(size("again").iter().all(|size| *size < 25_000), "{sizes:?}");
     assert!(size("down").iter().all(|size| *size < 60 * 800 * 4 + 25_000), "{sizes:?}");
     assert!(size("up").iter().all(|size| *size < 20 * 800 * 4 + 25_000), "{sizes:?}");
+}
+
+type Requests = crate::scripting::BrowserRequests;
+
+/// What a page asks when it gives itself another origin.
+fn as_if_from(mut requests: Requests, origin: &crate::navigation::Location) -> Requests {
+    for order in &mut requests.scripts { order.origin = origin.clone(); }
+    for (_, orders) in &mut requests.stylesheets { for order in orders { order.origin = origin.clone(); } }
+    for (_, _, orders) in &mut requests.images { for order in orders { order.origin = origin.clone(); } }
+    if let Some(order) = &mut requests.native { order.name(crate::url::Origin::of(origin)); }
+    if let Some(crate::scripting::Navigation { request: crate::http::Request::FormPost { origin: own, .. }, .. }) = &mut requests.navigation { *own = origin.url.clone(); }
+    requests
+}
+
+pub(in crate::app) fn as_another_site(requests: Requests) -> Requests {
+    as_if_from(requests, &crate::navigation::address("http://other.test/", &crate::navigation::Location::home()).unwrap())
+}
+
+pub(in crate::app) fn refers_to_another_site(mut requests: Requests) -> Requests {
+    let other = crate::navigation::address("http://other.test/", &crate::navigation::Location::home()).unwrap();
+    if let Some(order) = &mut requests.native { order.refer(other.url.as_ref().unwrap()); }
+    requests
+}
+
+pub(in crate::app) fn refers_to_itself(mut requests: Requests) -> Requests {
+    if let Some(order) = &mut requests.native { let own = order.target.clone(); order.refer(&own); }
+    requests
+}
+
+/// A picture of such a page is a file, and it goes to one.
+pub(in crate::app) fn as_a_local_page(requests: Requests) -> Requests {
+    let file = crate::navigation::Location { path: Some("C:/pages/page.html".into()), root: Some("C:/pages".into()), url: None, fragment: None };
+    let mut requests = as_if_from(requests, &file);
+    for (_, _, orders) in &mut requests.images { for order in orders { order.base = file.clone(); } }
+    if let Some(next) = &mut requests.navigation { next.target = file; }
+    requests
+}
+
+/// Each of them asks for `/asked` once its title says who it claims to be.
+const ASKING: &[(&str, &[u8])] = &[
+    ("/fetch", b"fetch('/asked',{referrerPolicy:'no-referrer'}).then(function(){document.title='answered'})"),
+    ("/script", b"var e=document.createElement('script');e.src='/asked';e.onload=function(){document.title='answered'};document.head.appendChild(e)"),
+    ("/sheet", b"var e=document.createElement('link');e.rel='stylesheet';e.href='/asked.css';e.onload=function(){document.title='answered'};document.head.appendChild(e)"),
+    ("/picture", b"var e=document.createElement('img');e.src='/asked.svg';e.onload=function(){document.title='answered'};document.body.appendChild(e)"),
+    ("/form", b"document.getElementById('f').submit()"),
+];
+
+/// A page that asks as `title`, and says so first.
+fn asking(title: &str, script: &[u8]) -> &'static [u8] {
+    let mut page = format!("<!doctype html><html><head><title>first</title></head><body><form id=f method=post action=/answered></form><script>onclick=function(){{document.title='{title}';").into_bytes();
+    page.extend_from_slice(script);
+    page.extend_from_slice(b"}</script></body></html>");
+    page.leak()
+}
+
+fn asking_site(title: &str) -> Site {
+    let mut files: Vec<(&'static str, &'static str, &'static [u8])> = ASKING.iter().map(|(path, script)| (*path, "text/html", asking(title, script))).collect();
+    files.push(("/asked", "text/javascript", b"var asked=1"));
+    files.push(("/asked.css", "text/css", b"p{color:red}"));
+    files.push(("/asked.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>"));
+    files.push(("/answered", "text/html", b"<title>answered</title>"));
+    Site::new(files.leak())
+}
+
+fn ask(app: &mut App, site: &Site, path: &str) {
+    app.navigate_location(site.at(path), true);
+    title(app, "first");
+    until(app, "the loaded page", |app| !app.is_loading());
+    let top = app.content_top();
+    app.pointer_down(300, top + 200, false);
+    app.pointer_up(300, top + 200);
+}
+
+#[test]
+fn a_page_process_that_asks_as_someone_else_ends_and_gets_nothing() {
+    for claim in ["asks as another site", "asks as a local page"] {
+        let site = asking_site(claim);
+        there(|app| for (path, _) in ASKING {
+            ask(app, &site, path);
+            until(app, &format!("the end of {path}, which {claim}"), |app| !app.native_page_active());
+            assert!(app.failed && app.status.contains("ended unexpectedly"), "{path}: {}", app.status);
+            assert_eq!(app.location, site.at(path));
+            assert_ne!(app.document.title, "answered");
+        });
+        for path in ["/asked", "/asked.css", "/asked.svg", "/answered"] { assert_eq!(site.asked(path), 0, "{claim}: {path}"); }
+    }
+}
+
+#[test]
+fn a_page_process_that_names_the_referrer_of_another_site_ends() {
+    let site = asking_site("refers to another site");
+    there(|app| {
+        ask(app, &site, "/fetch");
+        until(app, "the end of the page", |app| !app.native_page_active());
+        assert_eq!(site.asked("/asked"), 0);
+    });
+    let site = asking_site("refers to itself");
+    there(|app| { ask(app, &site, "/fetch"); title(app, "answered"); });
+}
+
+#[test]
+fn a_page_that_asks_as_itself_gets_what_it_asks_for() {
+    let site = asking_site("asks as itself");
+    in_both(|app| for (path, _) in ASKING { ask(app, &site, path); title(app, "answered"); });
+}
+
+#[test]
+fn a_page_process_cannot_say_that_its_document_came_from_elsewhere() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title>"), ("/lies", "text/html", b"<title>lies</title><p data-test-load=elsewhere>")]);
+    there(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "first");
+        app.navigate_location(site.at("/lies"), true);
+        until(app, "the end of the page", |app| !app.native_page_active() && !app.is_loading());
+        assert_ne!(app.document.title, "lies");
+        assert!(app.location.url.as_ref().is_none_or(|url| url.host != "other.test"));
+        app.navigate_location(site.at("/"), true);
+        until(app, "a new process", |app| app.document.title == "first" && app.native_page_active());
+    });
+}
+
+#[test]
+fn a_page_process_opens_channels_only_for_its_own_origin() {
+    let site = Site::new(&[
+        ("/", "text/html", b"<title>first</title><script>var c=new BroadcastChannel('own');document.title='open'</script>"),
+        ("/lies", "text/html", b"<title>first</title><script>var c=new BroadcastChannel('names another site')</script>"),
+    ]);
+    there(|app| {
+        app.navigate_location(site.at("/"), true);
+        title(app, "open");
+        for _ in 0..50 { app.poll_load(); app.poll_page_timer(); std::thread::sleep(Duration::from_millis(1)); }
+        assert!(app.native_page_active());
+        app.navigate_location(site.at("/lies"), true);
+        until(app, "the end of the page", |app| !app.native_page_active());
+    });
+}
+
+#[test]
+fn a_page_process_cannot_put_an_address_of_another_site_into_the_history() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title><script>onclick=function(){history.pushState(1,'',location.search?'#names-another-site':'?own');document.title='moved '+history.length}</script>")]);
+    there(|app| {
+        ask(app, &site, "/");
+        until(app, "the own address", |app| app.document.title.starts_with("moved") && app.location == site.at("/?own"));
+        assert!(app.native_page_active());
+        let top = app.content_top();
+        app.pointer_down(300, top + 200, false);
+        app.pointer_up(300, top + 200);
+        until(app, "the end of the page", |app| !app.native_page_active() && app.history.local().is_some());
+        let stack = app.history.local().unwrap().borrow();
+        assert!(stack.current().unwrap().location.url.as_ref().is_some_and(|url| url.host != "other.test"));
+    });
+}
+
+#[test]
+fn a_local_page_loads_a_picture_of_its_folder() {
+    let folder = std::env::temp_dir().join(format!("chezcat-local-page-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("page.html"), "<title>first</title><body><script>onclick=function(){var e=document.createElement('img');e.src='dot.svg';e.onload=function(){document.title='picture '+e.naturalWidth};document.body.appendChild(e)}</script>").unwrap();
+    std::fs::write(folder.join("dot.svg"), "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>").unwrap();
+    in_both(|app| {
+        let page = crate::navigation::address(folder.join("page.html").to_str().unwrap(), &crate::navigation::Location::home()).unwrap();
+        app.navigate_location(page, true);
+        title(app, "first");
+        until(app, "the loaded page", |app| !app.is_loading());
+        let top = app.content_top();
+        app.pointer_down(300, top + 200, false);
+        app.pointer_up(300, top + 200);
+        title(app, "picture 4");
+        app.navigate_location(crate::navigation::Location::home(), true);
+        until(app, "the home page", |app| app.location == crate::navigation::Location::home() && !app.is_loading());
+        assert!(app.native_page_active() && !app.failed);
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_window_knows_itself_how_a_document_was_loaded() {
+    let site = Site::new(&[("/", "text/html", b"<title>first</title>"), ("/honest", "text/html", b"<title>honest</title>"), ("/lies", "text/html", b"<title>lies</title><p data-test-load=facts>")]);
+    there(|app| {
+        let facts = |app: &App| (app.cookie_same_site, app.document_address_space, app.current_request.is_post());
+        // Both loads begin at a page of the same site.
+        app.navigate_location(site.at("/"), true);
+        title(app, "first");
+        app.navigate_location(site.at("/honest"), true);
+        title(app, "honest");
+        let honest = facts(app);
+        assert!(honest.1.is_some() && !honest.2);
+        app.navigate_location(site.at("/lies"), true);
+        title(app, "lies");
+        assert_eq!(facts(app), honest);
+    });
 }

@@ -123,6 +123,9 @@ impl Link {
     /// The window does not wait for this page process any longer.
     pub(crate) fn give_up(&self) { if let To::Page(process) = &self.to { if let Some(process) = process.upgrade() { process.end(ENDED); } } }
 
+    /// The page said something that no page process of this program says.
+    pub(crate) fn refuse(&self) { if let To::Page(process) = &self.to { if let Some(process) = process.upgrade() { process.end(BROKEN); } } }
+
     /// Why a page process has ended.
     pub(crate) fn reason(&self) -> &'static str {
         match &self.to { To::Page(process) => process.upgrade().and_then(|process| process.ended()).unwrap_or(ENDED), To::Window(_) => ENDED }

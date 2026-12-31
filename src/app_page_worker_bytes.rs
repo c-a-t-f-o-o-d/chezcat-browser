@@ -12,6 +12,8 @@ use crate::app::page_presentation::frame_changes::Follows;
 use crate::app::{svg_animation::Layer, Focus, SelectPopup, Selection, TextPoint, View};
 use crate::css::{Hover, MediaEnvironment};
 use crate::javascript::ClassicErrorVisibility;
+use crate::navigation::Location;
+use crate::url::Origin;
 use crate::paint::ClipRect;
 use crate::script_request_core::{Consumer, Failure, TargetScope, TransferNews};
 use crate::scripting::{DynamicImage, Navigation as PageNavigation};
@@ -138,6 +140,32 @@ const LINES: u64 = 7;
 
 fn nothing(_: &mut Input<'_>) -> Result<(), Broken> { Err(Broken::Value) }
 
+/// The documents that the window has opened in one page process. What the page
+/// says about its own address is compared with them. The window asks before a
+/// document is there, so the page never knows of one first.
+#[derive(Clone, Default)]
+struct Opened(Arc<Mutex<Vec<Location>>>);
+
+impl Opened {
+    fn list(&self) -> MutexGuard<'_, Vec<Location>> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    fn add(&self, location: &Location) {
+        let mut list = self.list();
+        if !list.iter().any(|known| known.same_source(location)) { list.push(location.clone()); }
+    }
+
+    fn follow(&self, command: &Command<PageStartup<'static>>) {
+        match command {
+            Command::AdmitNavigation { location, .. } => self.add(location),
+            Command::InstallNavigation(next) => self.add(&next.location),
+            _ => {}
+        }
+    }
+
+    fn has(&self, location: &Location) -> bool { self.list().iter().any(|known| known.same_source(location)) }
+    fn has_origin(&self, origin: &Origin) -> bool { self.list().iter().any(|known| origin.may_be_of(known)) }
+}
+
 /// The history of a tab as its page has told it. The page has the one that
 /// counts, for as long as it lives.
 struct Copy { stack: Option<Stack>, ended: bool }
@@ -183,14 +211,18 @@ impl PageWorkers {
         let (release, returned) = mpsc::sync_channel(1);
         let copy = Arc::new(Mutex::new(Copy { stack: None, ended: false }));
         let keeper = Keeper { copy: copy.clone(), release, wake: wake.clone() };
-        link.hear(first + HISTORY_BACK, move |input| held(&keeper.copy).stack.as_mut().ok_or(Broken::Value)?.hear_news(input));
+        let opened = Opened::default();
+        let known = opened.clone();
+        link.hear(first + HISTORY_BACK, move |input| held(&keeper.copy).stack.as_mut().ok_or(Broken::Value)?.hear_news(input, |location| known.has(location)));
         let notices = link.speak(first + NOTICES);
-        link.hear(first + REPORTS, self.broadcasts.borrow_mut().connect_there(tab, wake, notices));
+        link.hear(first + REPORTS, self.broadcasts.borrow_mut().connect_there(tab, wake, notices, { let opened = opened.clone(); Box::new(move |origin| opened.has_origin(origin)) }));
         link.hear(first + LIFE, move |input| { let _ = &permit; nothing(input) });
         link.post(PAGES, |out| { first.write(out); tab.write(out); });
 
         let speaker = link.speak(first + COMMANDS);
+        let first_document = opened.clone();
         let commands = To::There(Box::new(move |command: Incoming<PageStartup<'static>>| {
+            if let Incoming::Command(command) = &command { opened.follow(&command.command); }
             let written = match &command {
                 Incoming::Look => speaker.say(&None::<Envelope<PageStartup<'static>>>),
                 Incoming::Command(command) => speaker.write(|out| { true.write(out); command.write(out); }),
@@ -207,6 +239,7 @@ impl PageWorkers {
         }));
         let speaker = link.speak(first + HISTORY);
         let sender = To::There(Box::new(move |stack: Stack| {
+            if let Some(entry) = stack.current() { first_document.add(&entry.location); }
             let mut copy = held(&copy);
             if copy.ended || !speaker.say(&stack) { return Err(SendError(stack)); }
             copy.stack = Some(stack);

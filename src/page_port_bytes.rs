@@ -93,9 +93,24 @@ impl Network<'_, '_> {
         // No answer means that the load is stopped.
         let stop = || if !told.replace(true) { answers.say(&None::<Answer>); };
         self.attend(&inbox, deliver, &stop, &|answer| { answers.say(&Some(answer)); });
+        if self.elsewhere { link.refuse(); return Err(link.reason().into()); }
         let end = end.lock().unwrap().take();
         end.unwrap_or_else(|| Err(link.reason().into()))
     }
+}
+
+#[cfg(test)]
+fn with_lies(mut ask: Ask, body: &[u8]) -> Ask {
+    if let Ask::Deliver(Part::Document(loaded)) = &mut ask {
+        if body.ends_with(b"<p data-test-load=elsewhere>") { loaded.location.url.as_mut().unwrap().host = "other.test".into(); }
+        if body.ends_with(b"<p data-test-load=facts>") {
+            loaded.cookie_same_site = !loaded.cookie_same_site;
+            loaded.document_redirected = !loaded.document_redirected;
+            loaded.document_address_space = None;
+            loaded.request = http::Request::FormPost { body: b"a=1".to_vec().into(), origin: None, encoding: http::FormPostEncoding::UrlEncoded };
+        }
+    }
+    ask
 }
 
 /// The loads in this page process. Tests look at them.
@@ -104,10 +119,17 @@ pub(in crate::loader) static RUNNING: AtomicU64 = AtomicU64::new(0);
 /// Loads a document in this page process.
 pub(in crate::loader) fn begin_there(link: &Link, input: &mut Input<'_>) -> Result<(), Broken> {
     let (line, start) = (u64::read(input)?, Start::read(input)?);
+    #[cfg(test)]
+    let body = start.0.body.clone();
     let asks = Arc::new(link.speak(line));
     let (outbox, answers) = mpsc::channel();
     let own = asks.clone();
-    let port = Port { #[cfg(test)] here: false, ..Port::new(link.side(), move |ask| own.say(&Ok::<Ask, End>(ask)), answers) };
+    let port = Port { #[cfg(test)] here: false, ..Port::new(link.side(), move |ask| own.say(&Ok::<Ask, End>(
+        #[cfg(test)]
+        with_lies(ask, &body),
+        #[cfg(not(test))]
+        ask,
+    )), answers) };
     let stopped = port.stopped();
     link.hear(line, move |input| {
         match Option::<Answer>::read(input)? { Some(answer) => { let _ = outbox.send(answer); } None => stopped.store(true, Ordering::Relaxed) }

@@ -39,6 +39,23 @@ crate::wire::wire!(struct TransferOrder {
     integrity, timeout, response_limit, force_preflight, observe_upload, storage_limit,
 });
 
+impl TransferOrder {
+    #[cfg(test)]
+    pub(crate) fn name(&mut self, origin: crate::url::Origin) { self.origin = origin; }
+
+    #[cfg(test)]
+    pub(crate) fn refer(&mut self, source: &HttpUrl) {
+        let spec = http::script_referrer::Spec::from_request(http::script_referrer::Policy::SameOrigin, "about:client".into());
+        self.referrer = Some((spec, source.clone()));
+    }
+
+    /// Whether a document from `location` can have made this request.
+    pub(crate) fn may_be_of(&self, location: &crate::navigation::Location) -> bool {
+        self.origin.may_be_of(location) && self.referrer.as_ref()
+            .is_none_or(|(_, source)| location.url.as_ref().is_some_and(|own| own.same_origin(source)))
+    }
+}
+
 /// Status and headers of a response.
 pub(crate) struct ReplyHead {
     url: HttpUrl,

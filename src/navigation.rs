@@ -33,6 +33,24 @@ pub struct Location {
 crate::wire::wire!(struct Location { path, url, fragment, root });
 
 impl Location {
+    /// Whether two documents from these addresses can be the same one at two
+    /// moments. A document can change its address only inside of its origin,
+    /// and that of a file only by its fragment.
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        match (&self.url, &other.url) {
+            (Some(own), Some(other)) => own.same_origin(other),
+            (None, None) => self.path == other.path && self.root == other.root,
+            _ => false,
+        }
+    }
+
+    /// Whether a document from here may ask for that address at all. No
+    /// document reaches a file, except a local one in its own folder. The home
+    /// page is open to local ones.
+    pub(crate) fn may_name(&self, other: &Self) -> bool {
+        other.url.is_some() || self.url.is_none() && (other.path.is_none() || self.root == other.root)
+    }
+
     pub(crate) fn payload_bytes(&self) -> usize {
         self.path.as_ref().map_or(0, |path| path.capacity())
             .saturating_add(self.root.as_ref().map_or(0, |path| path.capacity()))
@@ -1144,5 +1162,35 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[test]
+    fn a_document_keeps_its_source_and_names_files_only_in_its_own_folder() {
+        let web = |text: &str| address(text, &Location::home()).unwrap();
+        let file = |path: &str, root: &str| Location { path: Some(path.into()), root: Some(root.into()), url: None, fragment: None };
+        let page = web("https://example.test/a");
+        assert!(page.same_source(&web("https://example.test/b?c#d")));
+        for other in ["http://example.test/a", "https://example.test:444/a", "https://www.example.test/a"] { assert!(!page.same_source(&web(other)), "{other}"); }
+        let own = file("C:/pages/a.html", "C:/pages");
+        assert!(own.same_source(&Location { fragment: Some("part".into()), ..own.clone() }));
+        assert!(!own.same_source(&file("C:/pages/b.html", "C:/pages")) && !own.same_source(&file("C:/pages/a.html", "C:/")));
+        assert!(!own.same_source(&page) && !page.same_source(&own) && !page.same_source(&Location::home()));
+
+        assert!(page.may_name(&web("http://other.test/")));
+        assert!(!page.may_name(&own) && !page.may_name(&Location::home()));
+        assert!(own.may_name(&page) && own.may_name(&Location::home()) && own.may_name(&file("C:/pages/b.html", "C:/pages")));
+        assert!(!own.may_name(&file("C:/other/b.html", "C:/other")) && !Location::home().may_name(&own));
+    }
+
+    #[test]
+    fn an_origin_belongs_to_documents_of_its_server_with_and_without_a_sandbox() {
+        use crate::url::Origin;
+        let web = |text: &str| address(text, &Location::home()).unwrap();
+        let page = web("https://example.test/a");
+        for origin in [Origin::of(&page), Origin::sandboxed(&page)] {
+            assert!(origin.may_be_of(&web("https://example.test/b")));
+            assert!(!origin.may_be_of(&web("http://example.test/a")) && !origin.may_be_of(&web("https://other.test/")) && !origin.may_be_of(&Location::home()));
+        }
+        assert!(Origin::opaque().may_be_of(&Location::home()) && !Origin::opaque().may_be_of(&page));
     }
 }

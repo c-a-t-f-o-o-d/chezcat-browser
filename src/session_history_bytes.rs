@@ -3,8 +3,9 @@
 use super::{Entry, Stack, BYTE_ALLOWANCE};
 #[cfg(test)]
 use super::{Data, StateGraph, StateNode, StateNodeKind, StateText, StateValue};
+use crate::navigation::Location;
 #[cfg(test)]
-use crate::{http::Request, navigation::Location};
+use crate::http::Request;
 use crate::wire::{wire, Broken, Input, Wire};
 #[cfg(test)]
 use crate::wire::{check, Pick};
@@ -37,16 +38,29 @@ impl Stack {
         (self.revision, self.active_entry_revision).write(out);
         (self.index, self.entries.len()).write(out);
         changed.len().write(out);
-        for index in changed { index.write(out); self.entries[index].write(out); }
+        for index in changed {
+            index.write(out);
+            #[cfg(test)]
+            if self.entries[index].location.fragment.as_deref() == Some("names-another-site") {
+                let mut entry = self.entries[index].clone();
+                entry.location.url.as_mut().unwrap().host = "other.test".into();
+                entry.write(out);
+                continue;
+            }
+            self.entries[index].write(out);
+        }
     }
 
     /// For the copy of the window. It changes only if everything has a meaning.
-    pub(crate) fn hear_news(&mut self, input: &mut Input<'_>) -> Result<(), Broken> {
+    /// The page may name the documents that were opened in it. It leaves the
+    /// address of every other entry as it is.
+    pub(crate) fn hear_news(&mut self, input: &mut Input<'_>, opened: impl Fn(&Location) -> bool) -> Result<(), Broken> {
         let (revision, active_entry_revision) = <(u64, u64)>::read(input)?;
         let (index, len) = <(usize, usize)>::read(input)?;
         let mut changed = BTreeMap::new();
         for (index, entry) in Vec::<(usize, Entry)>::read(input)? {
-            if index >= len || changed.insert(index, entry).is_some() { return Err(Broken::Value); }
+            let known = opened(&entry.location) || self.entries.get(index).is_some_and(|own| own.location == entry.location);
+            if index >= len || !known || changed.insert(index, entry).is_some() { return Err(Broken::Value); }
         }
         let kept = self.entries.len().min(len);
         // Every entry that the window does not have is there.
@@ -198,7 +212,7 @@ fn follow(page: &mut Stack, window: &mut Stack) -> usize {
     page.write_news(&mut bytes);
     assert!(!page.has_news());
     let mut input = Input::new(&bytes);
-    window.hear_news(&mut input).unwrap();
+    window.hear_news(&mut input, |_| true).unwrap();
     input.end().unwrap();
     assert_eq!(whole(window), whole(page));
     // Each side counts the room that its own texts take.
@@ -266,7 +280,7 @@ fn news_without_a_meaning_change_nothing() {
         head.write(&mut bytes);
         place.write(&mut bytes);
         changed.write(&mut bytes);
-        assert_eq!(window.hear_news(&mut Input::new(&bytes)), Err(Broken::Value), "{head:?} {place:?}");
+        assert_eq!(window.hear_news(&mut Input::new(&bytes), |_| true), Err(Broken::Value), "{head:?} {place:?}");
         assert_eq!(whole(&window), before);
     };
     let one = |index| vec![(index, entry(9, Data::Null))];
@@ -286,6 +300,32 @@ fn news_without_a_meaning_change_nothing() {
     let mut bytes = crate::wire::Output::new();
     ((revision + 1, revision), (0usize, 3usize)).write(&mut bytes);
     vec![(0usize, entry(9, Data::String("x".repeat(10_001))))].write(&mut bytes);
-    assert_eq!(window.hear_news(&mut Input::new(&bytes)), Err(Broken::Value));
+    assert_eq!(window.hear_news(&mut Input::new(&bytes), |_| true), Err(Broken::Value));
     assert_eq!(whole(&window), before);
+}
+
+#[test]
+fn a_page_changes_known_entries_and_adds_only_opened_documents() {
+    let mut window = Stack::new(BYTE_ALLOWANCE);
+    for index in 0..3 { window.update(entry(index, Data::Null), false).unwrap(); }
+    let revision = window.revision;
+    let news = |len: usize, index: usize, entry: Entry| {
+        let mut bytes = crate::wire::Output::new();
+        ((revision + 1, revision), (0usize, len)).write(&mut bytes);
+        vec![(index, entry)].write(&mut bytes);
+        bytes
+    };
+    let known = window.entries[1].clone();
+    let strange = Entry { location: Location { fragment: Some("strange".into()), ..known.location.clone() }, ..known.clone() };
+    let opened = |location: &Location| *location == strange.location;
+    for (len, index, entry) in [(3, 1, strange.clone()), (4, 3, strange.clone())] {
+        assert_eq!(window.hear_news(&mut Input::new(&news(len, index, entry)), |_| false), Err(Broken::Value), "{index}");
+    }
+    // The window does not know the address at that place.
+    assert_eq!(window.hear_news(&mut Input::new(&news(4, 3, known.clone())), |_| false), Err(Broken::Value));
+    let mut copy = Stack::read(&mut Input::new(&whole(&window))).unwrap();
+    copy.hear_news(&mut Input::new(&news(4, 3, strange.clone())), opened).unwrap();
+    assert_eq!(copy.len(), 4);
+    window.hear_news(&mut Input::new(&news(3, 1, Entry { scroll: 55, ..known })), |_| false).unwrap();
+    assert_eq!(window.entries[1].scroll, 55);
 }

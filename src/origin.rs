@@ -109,6 +109,16 @@ impl Origin {
         location.url.as_ref().map_or_else(Self::opaque, HttpUrl::origin)
     }
 
+    /// Whether a document from `location` can have this origin, with or
+    /// without a sandbox.
+    pub(crate) fn may_be_of(&self, location: &Location) -> bool {
+        match (self.server(), &location.url) {
+            (Some(server), Some(url)) => server.parts().same(url.parts()),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn parts(&self) -> Option<Parts<'_>> {
         match &self.0 {
             Kind::Tuple(server) => Some(server.parts()),
