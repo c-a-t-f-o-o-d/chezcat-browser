@@ -161,6 +161,9 @@ impl Engine<'_> {
         self.leaves.runs.push(run, place)
     }
 
+    /// Texts that were made after those of the page went to the result.
+    pub(super) fn later_texts(&mut self) -> Vec<TextRun> { std::mem::take(&mut self.leaves.runs).leaves }
+
     pub(super) fn control_leaf(&mut self, control: ControlBox) -> usize {
         let place = self.place();
         self.leaves.controls.push(control, place)

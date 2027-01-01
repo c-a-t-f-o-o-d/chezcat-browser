@@ -39,6 +39,7 @@ impl super::document_paint::DocumentPainter<'_> {
     pub(super) fn opacity_paint_bounds(
         &self,
         viewport: ClipRect,
+        ends: &crate::layout::line_ends::SeenEnds,
     ) -> Option<(Vec<Option<ClipRect>>, usize)> {
         let groups = &self.page.opacity_groups;
         let mut work = groups
@@ -57,6 +58,7 @@ impl super::document_paint::DocumentPainter<'_> {
         let top = self.top;
         let bottom = self.bottom;
         let dy = top - self.scroll;
+        let mut marks = ends.marks.iter().peekable();
         for (index, item) in self.page.items.iter().enumerate() {
             while stack
                 .last()
@@ -86,6 +88,12 @@ impl super::document_paint::DocumentPainter<'_> {
                 .map_or(viewport, |clip| viewport.intersect(clip.translate_y(dy)));
             if clip.left == clip.right || clip.top == clip.bottom {
                 continue;
+            }
+            while let Some(mark) = marks.next_if(|mark| mark.after <= index) {
+                if mark.after < index { continue; }
+                let (ink, [x, y]) = (mark.run.opacity_paint_bounds(), [mark.at[0], mark.at[1].saturating_add(dy)]);
+                let area = ClipRect { left: x.saturating_add(ink.left), right: x.saturating_add(ink.right), top: y.saturating_add(ink.top), bottom: y.saturating_add(ink.bottom) };
+                include(&mut bounds[group], Some(area.intersect(clip)));
             }
             let rect = match *item {
                 PaintItem::HitBox { .. } => continue,

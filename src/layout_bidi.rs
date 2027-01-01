@@ -366,28 +366,38 @@ impl<'a> Engine<'a> {
     pub(super) fn marker_runs(&mut self, text: String, sides: [i32; 2], y: i32, style: &Style) -> std::ops::Range<usize> {
         let first = self.leaves.runs.len();
         let gap = (8.0 * self.zoom) as i32;
-        let outer = (self.text_level.take(), std::mem::take(&mut self.text_places));
         if style.spacing_rtl {
-            let characters: Vec<char> = text.chars().collect();
-            let levels = bidi::levels(&characters, Some(true));
-            let parts = level_parts(&text, &levels.iter().map(|&level| ([level, 1], Some(Place::None))).collect::<Vec<_>>());
-            let mut runs = Vec::with_capacity(parts.len());
-            for (part, level, _) in parts {
-                self.text_level = Some(level);
-                runs.extend(self.add_run(part, 0, y, style, None).map(|run| (run, level[0])));
-            }
-            let mut x = sides[1].saturating_add(gap);
-            for at in bidi::order(&runs.iter().map(|run| run.1).collect::<Vec<_>>()) {
-                let run = &mut self.leaves.runs[runs[at].0];
-                run.x = x;
-                x = x.saturating_add(run.width());
-            }
+            self.paragraph_runs(&text, Some(true), style, None);
+            for run in &mut self.leaves.runs[first..] { (run.x, run.y) = (run.x.saturating_add(sides[1]).saturating_add(gap), y); }
         } else {
+            let outer = (self.text_level.take(), std::mem::take(&mut self.text_places));
             let width = self.text_width(&text, style);
             self.add_run(text, sides[0] - width - gap, y, style, None);
+            (self.text_level, self.text_places) = outer;
+        }
+        first..self.leaves.runs.len()
+    }
+
+    /// A text as a paragraph of its own from the corner of the page, and its
+    /// width. Without a base its first letters give the direction.
+    pub(super) fn paragraph_runs(&mut self, text: &str, base: Option<bool>, style: &Style, link: Option<usize>) -> i32 {
+        let outer = (self.text_level.take(), std::mem::take(&mut self.text_places));
+        let characters: Vec<char> = text.chars().collect();
+        let levels = bidi::levels(&characters, base);
+        let parts = level_parts(text, &levels.iter().map(|&level| ([level, u8::from(base == Some(true))], Some(Place::None))).collect::<Vec<_>>());
+        let mut runs = Vec::with_capacity(parts.len());
+        for (part, level, _) in parts {
+            self.text_level = Some(level);
+            runs.extend(self.add_run(part, 0, 0, style, link).map(|run| (run, level[0])));
+        }
+        let mut x = 0i32;
+        for at in bidi::order(&runs.iter().map(|run| run.1).collect::<Vec<_>>()) {
+            let run = &mut self.leaves.runs[runs[at].0];
+            run.x = x;
+            x = x.saturating_add(run.width());
         }
         (self.text_level, self.text_places) = outer;
-        first..self.leaves.runs.len()
+        x
     }
 
     /// Where the boxes of a complete line stand, before its alignment, and

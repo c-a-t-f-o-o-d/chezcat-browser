@@ -94,7 +94,7 @@ impl Turn {
 }
 
 /// How often the letters of a mode are turned to the right.
-fn quarters(mode: WritingMode) -> u8 {
+pub(super) fn quarters(mode: WritingMode) -> u8 {
     match mode { WritingMode::HorizontalTb => 0, WritingMode::SidewaysLr => 3, _ => 1 }
 }
 

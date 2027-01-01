@@ -4,7 +4,7 @@ use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
-        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name) || text_decoration::property(name) || text_emphasis::property(name) || name == text_shadow::NAME
+        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name) || text_decoration::property(name) || text_emphasis::property(name) || name == text_shadow::NAME || name == text_overflow::NAME
 }
 
 /// The parts of a value of `white-space`. Those that are missing have their
@@ -132,6 +132,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     match name {
         // The letters of a string stay as they are.
         name if text_emphasis::property(name) => text_emphasis::valid(name, source),
+        text_overflow::NAME => text_overflow::read(source).is_some(),
         name if text_align::property(name) => text_align::valid(name, &value),
         HANGING_PUNCTUATION => HangingPunctuation::read(&value).is_some(),
         text_shadow::NAME => text_shadow::read(&value).is_some(),
@@ -158,6 +159,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
         name if text_decoration::property(name) => text_decoration::reset(style, parent, name, false),
         name if text_emphasis::property(name) => text_emphasis::take(&mut style.emphasis, parent.and_then(|parent| parent.emphasis.as_deref()), name),
         text_shadow::NAME => style.shadows = parent.and_then(|parent| parent.shadows.clone()),
+        text_overflow::NAME => style.line_ends = None,
         HANGING_PUNCTUATION => style.hanging = parent.map_or(HangingPunctuation::NONE, |parent| parent.hanging),
         "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
         "white-space" => {
@@ -273,7 +275,8 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
         budget.work(work)?;
         budget.copy(copies)?;
     }
-    let accepted = if text_emphasis::property(name) { text_emphasis::literal(style, parent, name, source) } else { literal(style, parent, name, &value) };
+    let accepted = if text_emphasis::property(name) { text_emphasis::literal(style, parent, name, source) }
+        else if name == text_overflow::NAME { text_overflow::literal(style, parent, source) } else { literal(style, parent, name, &value) };
     if !accepted && variable {
         reset(style, parent, name);
         Ok(true)

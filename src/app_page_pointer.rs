@@ -332,3 +332,7 @@ mod user_validity_tests;
 #[cfg(test)]
 #[path = "app_autofocus_tests.rs"]
 mod autofocus_tests;
+
+#[cfg(test)]
+#[path = "app_text_overflow_tests.rs"]
+mod text_overflow_tests;
