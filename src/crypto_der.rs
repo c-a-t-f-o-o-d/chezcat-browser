@@ -2562,13 +2562,22 @@ const TELETEX_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 20,
 };
 
-/// One abstract character in the initial TeletexString transfer state.
-/// SPACE and DELETE are separate from the registered G0 graphics.
+/// One registered graphic or admitted format function in the initial
+/// TeletexString transfer state. SPACE and DELETE are separate from G0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TeletexFormatControl {
+    Backspace,
+    LineFeed,
+    FormFeed,
+    CarriageReturn,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TeletexInitialCharacter {
     Space,
     Delete,
     Ir102(u8),
+    Ir106Format(TeletexFormatControl),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2586,6 +2595,12 @@ pub enum TeletexInitialError {
 
 fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, TeletexInitialError> {
     match byte {
+        // ISO-IR 106, pages 2-3: these four C0 format effectors do not
+        // designate or invoke another registered character set.
+        0x08 => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::Backspace)),
+        0x0a => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::LineFeed)),
+        0x0c => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::FormFeed)),
+        0x0d => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::CarriageReturn)),
         b' ' => Ok(TeletexInitialCharacter::Space),
         0x7f => Ok(TeletexInitialCharacter::Delete),
         // ISO-IR 102, pages 3, 4 and 6: these three positions carry a
@@ -2600,8 +2615,9 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
     }
 }
 
-/// Encode only source-established initial G0 graphics. The T61String alias
-/// names the same ASN.1 type; this candidate does not admit schema values.
+/// Encode source-established initial G0 graphics and nonshifting C0 format
+/// controls. The T61String alias names the same ASN.1 type; this candidate
+/// does not admit schema values.
 pub fn encode_teletex_initial_candidate(
     value: &TeletexInitialCandidate,
 ) -> Result<Vec<u8>, TeletexInitialError> {
@@ -2616,6 +2632,12 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Space => b' ',
             TeletexInitialCharacter::Delete => 0x7f,
             TeletexInitialCharacter::Ir102(byte) => *byte,
+            TeletexInitialCharacter::Ir106Format(control) => match control {
+                TeletexFormatControl::Backspace => 0x08,
+                TeletexFormatControl::LineFeed => 0x0a,
+                TeletexFormatControl::FormFeed => 0x0c,
+                TeletexFormatControl::CarriageReturn => 0x0d,
+            },
         };
         if teletex_initial_character(byte)? != *character {
             return Err(TeletexInitialError::Invalid("Invalid registered TeletexString identity.".into()));
@@ -4503,6 +4525,46 @@ mod tests {
         assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
         assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
             characters: vec![TeletexInitialCharacter::Space; MAX_VALUE_BYTES + 1] }).is_err());
+    }
+
+    #[test]
+    fn teletex_initial_candidate_keeps_ir106_format_function_identity() {
+        let controls = [
+            (TeletexFormatControl::Backspace, 0x08),
+            (TeletexFormatControl::LineFeed, 0x0a),
+            (TeletexFormatControl::FormFeed, 0x0c),
+            (TeletexFormatControl::CarriageReturn, 0x0d),
+        ];
+        for (control, byte) in controls {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir102(b'A'),
+                TeletexInitialCharacter::Ir106Format(control),
+                TeletexInitialCharacter::Ir102(b'B'),
+            ] };
+            let frame = [0x14, 3, b'A', byte, b'B'];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir106Format(TeletexFormatControl::LineFeed); 128
+        ] };
+        let frame = encode_teletex_initial_candidate(&value).unwrap();
+        assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unresolved_ir106_and_ir107_controls() {
+        // IR 106 assigns some of these as shifts or ESC, subject to T.61
+        // conditions; IR 107 assigns PLD, PLU and CSI with further semantics.
+        for byte in [0x00, 0x09, 0x0b, 0x0e, 0x0f, 0x1b,
+                     0x8b, 0x8c, 0x9b] {
+            assert!(decode_teletex_initial_candidate(&[0x14, 1, byte]).is_err(),
+                "admitted unresolved control {byte:#x}");
+        }
+        assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Ir102(0x08)]
+        }).is_err());
     }
 
     #[test]
