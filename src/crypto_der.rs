@@ -2572,12 +2572,20 @@ pub enum TeletexFormatControl {
     CarriageReturn,
 }
 
+/// ISO-IR 107 C1 partial-line functions in the initial Teletex state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TeletexPartialLineControl {
+    Down,
+    Up,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TeletexInitialCharacter {
     Space,
     Delete,
     Ir102(u8),
     Ir106Format(TeletexFormatControl),
+    Ir107PartialLine(TeletexPartialLineControl),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2601,6 +2609,9 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
         0x0a => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::LineFeed)),
         0x0c => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::FormFeed)),
         0x0d => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::CarriageReturn)),
+        // ISO-IR 107, pages 2-3: PLD and PLU have a same-line pairing rule.
+        0x8b => Ok(TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Down)),
+        0x8c => Ok(TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Up)),
         b' ' => Ok(TeletexInitialCharacter::Space),
         0x7f => Ok(TeletexInitialCharacter::Delete),
         // ISO-IR 102, pages 3, 4 and 6: these three positions carry a
@@ -2615,6 +2626,36 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
     }
 }
 
+/// An IR107 partial-line start must meet the opposite function later on the
+/// same line, without repeating the starting function in between.
+fn validate_teletex_partial_lines(
+    characters: &[TeletexInitialCharacter],
+) -> Result<(), TeletexInitialError> {
+    let mut pending = None;
+    for character in characters {
+        match character {
+            TeletexInitialCharacter::Ir107PartialLine(control) => match pending {
+                None => pending = Some(*control),
+                Some(start) if start != *control => pending = None,
+                Some(_) => return Err(TeletexInitialError::Invalid(
+                    "Repeated TeletexString partial-line start.".into())),
+            },
+            TeletexInitialCharacter::Ir106Format(
+                TeletexFormatControl::LineFeed |
+                TeletexFormatControl::FormFeed |
+                TeletexFormatControl::CarriageReturn,
+            ) if pending.is_some() => return Err(TeletexInitialError::Invalid(
+                "TeletexString partial-line pair crosses a line or page.".into())),
+            _ => {}
+        }
+    }
+    if pending.is_some() {
+        return Err(TeletexInitialError::Invalid(
+            "Unmatched TeletexString partial-line start.".into()));
+    }
+    Ok(())
+}
+
 /// Encode source-established initial G0 graphics and nonshifting C0 format
 /// controls. The T61String alias names the same ASN.1 type; this candidate
 /// does not admit schema values.
@@ -2624,6 +2665,7 @@ pub fn encode_teletex_initial_candidate(
     if value.characters.len() > MAX_VALUE_BYTES {
         return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
     }
+    validate_teletex_partial_lines(&value.characters)?;
     let mut contents = Vec::new();
     contents.try_reserve_exact(value.characters.len())
         .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
@@ -2637,6 +2679,10 @@ pub fn encode_teletex_initial_candidate(
                 TeletexFormatControl::LineFeed => 0x0a,
                 TeletexFormatControl::FormFeed => 0x0c,
                 TeletexFormatControl::CarriageReturn => 0x0d,
+            },
+            TeletexInitialCharacter::Ir107PartialLine(control) => match control {
+                TeletexPartialLineControl::Down => 0x8b,
+                TeletexPartialLineControl::Up => 0x8c,
             },
         };
         if teletex_initial_character(byte)? != *character {
@@ -2659,6 +2705,7 @@ pub fn teletex_initial_candidate_value(
     for &byte in tlv.value {
         characters.push(teletex_initial_character(byte)?);
     }
+    validate_teletex_partial_lines(&characters)?;
     Ok(TeletexInitialCandidate { characters })
 }
 
@@ -4565,6 +4612,52 @@ mod tests {
         assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
             characters: vec![TeletexInitialCharacter::Ir102(0x08)]
         }).is_err());
+    }
+
+    #[test]
+    fn teletex_initial_candidate_keeps_ir107_partial_line_pairs() {
+        for (start, end, first, last) in [
+            (TeletexPartialLineControl::Down, TeletexPartialLineControl::Up, 0x8b, 0x8c),
+            (TeletexPartialLineControl::Up, TeletexPartialLineControl::Down, 0x8c, 0x8b),
+        ] {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir102(b'A'),
+                TeletexInitialCharacter::Ir107PartialLine(start),
+                TeletexInitialCharacter::Ir102(b'B'),
+                TeletexInitialCharacter::Ir107PartialLine(end),
+                TeletexInitialCharacter::Ir102(b'C'),
+            ] };
+            let frame = [0x14, 5, b'A', first, b'B', last, b'C'];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Down),
+            TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Up),
+        ] };
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), [0x14, 2, 0x8b, 0x8c]);
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 2, 0x8b, 0x8c]).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unpaired_or_interrupted_ir107() {
+        for body in [
+            &[0x8b][..], &[0x8c][..], &[0x8b, 0x8b, 0x8c][..],
+            &[0x8c, 0x8c, 0x8b][..], &[0x8b, b'A', 0x0a, 0x8c][..],
+            &[0x8c, b'A', 0x0c, 0x8b][..], &[0x8b, b'A', 0x0d, 0x8c][..],
+            &[0x8b, 0x8c, 0x8b][..], &[0x8b, 0x9b, 0x8c][..],
+        ] {
+            let mut frame = vec![0x14, body.len() as u8];
+            frame.extend_from_slice(body);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(),
+                "admitted invalid partial-line sequence {body:?}");
+        }
+        let invalid = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Down),
+            TeletexInitialCharacter::Ir106Format(TeletexFormatControl::LineFeed),
+            TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Up),
+        ] };
+        assert!(encode_teletex_initial_candidate(&invalid).is_err());
     }
 
     #[test]
