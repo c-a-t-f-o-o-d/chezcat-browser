@@ -64,7 +64,7 @@ pub(super) fn scope(doc: &Document, node: usize, tag: &str) -> DirectionScope {
         "bdo" => DirectionScope::IsolateOverride,
         "textarea" | "pre" if dir == Some("auto") => DirectionScope::Plaintext,
         "input" if dir == Some("auto") && input_type(doc, node, &["search", "tel", "url", "email"]) => DirectionScope::Plaintext,
-        "bdi" | "output" => DirectionScope::Isolate,
+        "bdi" | "output" | "ruby" | "rb" | "rt" | "rbc" | "rtc" => DirectionScope::Isolate,
         _ if dir.is_some() => DirectionScope::Isolate,
         _ => DirectionScope::Normal,
     }

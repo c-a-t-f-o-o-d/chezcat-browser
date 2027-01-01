@@ -601,6 +601,7 @@ impl Engine<'_> {
                         {
                             continue;
                         }
+                        if self.ruby.aside(child) { continue; }
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
                             if first_line.is_none() && preferred_tabs_compatible { first_preferred_tab = preferred_tab; first_tab_free = tabs == 0; }
@@ -622,12 +623,13 @@ impl Engine<'_> {
                         }
                         let dimensions = self.intrinsic(child, depth + 1);
                         let child_style = &self.styles[child];
-                        let margin =
+                        let mut margin =
                             if matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }) {
                                 self.edges(child_style.margin.clone(), 0, child_style, true)
                             } else {
                                 [0; 4]
                             };
+                        margin[1] = margin[1].saturating_add(self.ruby.fill(child));
                         // Text shares the style record of its parent, but none
                         // of its edges and limits.
                         let element = matches!(self.doc.nodes[child].kind, NodeKind::Element { .. });
@@ -695,6 +697,8 @@ impl Engine<'_> {
                             last_letter = None;
                             minimum = minimum.max(child_min);
                         } else {
+                            let unit = self.ruby.unit(child);
+                            if unit { child_min = outer.saturating_add(self.ruby.over(child)).max(0); }
                             if let Some(mut fragment) = self.intrinsic_inline.get(&child).copied() {
                                 // A trailing negative margin can keep a known
                                 // phase when it leaves a positive last-line
@@ -754,6 +758,12 @@ impl Engine<'_> {
                                     if let Some(own_preferred) = own_preferred {
                                         child_min = child_min.min(own_preferred);
                                     }
+                                }
+                                if unit && !fragment.breaks {
+                                    // No line divides it, and one can end before it.
+                                    let apart = self.ends_before(child);
+                                    (fragment.ascii_word, fragment.ascii_head, fragment.ascii_tail) = (!apart, if apart { 0 } else { outer }, outer);
+                                    child_min = outer.saturating_add(self.ruby.over(child)).max(0);
                                 }
                                 let prior_tabs = tabs;
                                 let prior_phase = if preferred_tabs_compatible { preferred_tab } else { None };

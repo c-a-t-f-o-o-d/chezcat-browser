@@ -162,6 +162,19 @@ fn first_letters_are_drawn_marked_and_selected_where_they_stand() {
     }
 }
 
+/// An annotation is a text of its own for the pointer, marks, find, scripts and
+/// copies.
+#[test]
+fn annotated_texts_are_drawn_marked_and_selected_where_they_stand() {
+    for zoom in [0.75, 1., 1.5] {
+        for (style, fonts) in [("", true), ("text-align:justify-all;text-justify:inter-character", true), ("direction:rtl", true), ("", false), ("ruby-position:under;ruby-align:start", true), ("writing-mode:vertical-rl;height:330px", true)] {
+            for text in ["AV<ruby>ofi<rt>fi AV fi o</rt>VA<rt>\u{4e2d}</rt></ruby> fio", "<ruby><rb>\u{4e2d}\u{4e2d}<rb>A<rt>fiVAoA<rt>o\u{301}A<rtc>AVA oooo AVA</ruby>A", "\u{5e9}\u{5dc} <ruby>\u{5d5}\u{5dd}<rt>AVA o</ruby> A"] {
+                page_agrees(&format!("<p style='padding:30px;width:330px;{style}'>{text}"), zoom, fonts);
+            }
+        }
+    }
+}
+
 #[test]
 fn transformed_letters_have_the_picture_of_those_that_they_show() {
     let drawn = |markup: &str, fonts: bool| app(markup, fonts).draw().pixels;

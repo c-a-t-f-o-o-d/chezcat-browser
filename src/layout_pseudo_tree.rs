@@ -26,6 +26,7 @@ pub(super) struct PseudoTree<'a> {
     /// The lines in drawings, whose blocks are laid out on their own.
     later: Arc<css::first_line::FirstLines>,
     parents: Vec<Option<usize>>,
+    ruby: Arc<ruby::Found>,
 }
 
 /// What a layout needs.
@@ -59,13 +60,14 @@ impl<'a> PseudoTree<'a> {
         let letters = computed.first_letters();
         let found = computed.first_lines();
         let (mut lines, mut later) = (Vec::new(), css::first_line::FirstLines::default());
+        // The blocks in a drawing are laid out on their own.
+        let drawn = |node: usize| doc.nodes.ancestors(node).take_while(|&node| start.map_or(true, |start| start.node() != node)).any(|node| doc.nodes[node].namespace == Namespace::Svg);
         for line in found.iter().flat_map(|found| &found.lines) {
             if start.is_some_and(|start| !start.holds(doc, line.holder)) { continue; }
-            // The blocks in a drawing are laid out on their own.
-            let drawn = doc.nodes.ancestors(line.holder).take_while(|&node| start.map_or(true, |start| start.node() != node)).any(|node| doc.nodes[node].namespace == Namespace::Svg);
-            if drawn { later.lines.push(line.clone()); } else { lines.push(FirstLine { holder: line.holder, boxes: line.boxes.clone(), stop: None }); }
+            if drawn(line.holder) { later.lines.push(line.clone()); } else { lines.push(FirstLine { holder: line.holder, boxes: line.boxes.clone(), stop: None }); }
         }
-        if letters.is_empty() && lines.is_empty() { return Ok(None); }
+        let annotated = styles.iter().any(|style| ruby::annotated(style));
+        if letters.is_empty() && lines.is_empty() && !annotated { return Ok(None); }
         if let Some(meter) = meter {
             let times = if lines.is_empty() { 1 } else { 3 };
             meter.work(doc.nodes.len().saturating_mul(times))?;
@@ -112,7 +114,12 @@ impl<'a> PseudoTree<'a> {
             nodes[letter.text] = text_node(text[..from].to_string());
             nodes[holder].children.splice(place + 1..place + 1, inserted);
         }
-        if added.is_empty() && lines.is_empty() { return Ok(None); }
+        let mut ruby = ruby::Found::default();
+        if annotated {
+            let mut tree = ruby::Tree { doc, nodes: &mut nodes, styles: &mut styles, opacities: &mut opacities, added: &mut added, on_line: &mut on_line };
+            ruby = ruby::Found::arrange(&mut tree, |node| start.is_none_or(|start| start.holds(doc, node)) && !drawn(node));
+        }
+        if added.is_empty() && lines.is_empty() && !ruby.any { return Ok(None); }
         let mut parents = Vec::new();
         if !lines.is_empty() {
             parents.resize(nodes.len(), None);
@@ -120,12 +127,12 @@ impl<'a> PseudoTree<'a> {
         }
         if !later.lines.is_empty() { later.styles = on_line.clone(); }
         let homes = Homes { nodes: count, added, halves: Vec::new(), computed: computed.clone() };
-        let mut tree = Self { source: doc, nodes, styles, opacities, homes, lines, on_line, later: Arc::new(later), parents };
+        let mut tree = Self { source: doc, nodes, styles, opacities, homes, lines, on_line, later: Arc::new(later), parents, ruby: Arc::new(ruby) };
         for line in 0..tree.lines.len() { tree.lines[line].stop = tree.stop(tree.lines[line].holder); }
         Ok(Some(tree))
     }
 
-    pub(super) fn lines(&self) -> Lines { Lines::with(self.lines.len()) }
+    pub(super) fn lines(&self) -> Lines { Lines::with(self.lines.len(), self.ruby.clone()) }
 
     /// Where the first line of a block ends, whatever fits in it.
     fn stop(&self, holder: usize) -> Option<Stop> {

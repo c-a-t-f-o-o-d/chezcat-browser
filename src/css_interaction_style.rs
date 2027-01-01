@@ -64,7 +64,7 @@ fn literal(name: &str, value: &str, parent: bool, initial_hidden: bool) -> Optio
     }
     match (name, value) {
         ("visibility", "visible") => Some(true),
-        ("visibility", "hidden") => Some(false),
+        ("visibility", "hidden" | "collapse") => Some(false),
         _ => None,
     }
 }
@@ -123,9 +123,10 @@ pub(super) fn apply(
         }
         return true;
     }
+    let keyword = value.as_str();
     if let Some(value) = literal(&decl.name, &value, inherited, initial_hidden).or_else(|| substituted.then_some(unset)) {
         match index {
-            0 => style.visible = value,
+            0 => (style.visible, style.collapse) = (value, !value && (keyword == "collapse" || keyword != "hidden" && parent.collapse)),
             _ => style.skip_contents = value,
         }
     }

@@ -379,7 +379,11 @@ impl Engine<'_> {
                     word.clear();
                 }
                 if !self.flow.space_pending { self.flow.gap_level = levels.map_or(self.text_level, |levels| Some(levels[at - 1].0)).map(|level| level[0]); self.flow.pending_space_width = self.collapsed_space_width(style); self.flow.pending_space_letter = self.letter_spacing(style); }
-                if !self.flow.space_pending { self.note_gap(); }
+                if !self.flow.space_pending {
+                    self.note_gap();
+                    let [before, after] = self.flow.isolated;
+                    self.flow.isolated = [before.min(after), u8::MAX];
+                }
                 self.flow.space_pending = true;
                 self.separate(" ");
                 if self.finished() {
@@ -1001,6 +1005,7 @@ impl Engine<'_> {
         if !self.flow.atoms.is_empty() { self.drop_marks(); }
         if force || !self.flow.atoms.is_empty() { self.settle(); }
         if force { self.retain_inline_strut(); }
+        if self.ruby.on_line() { self.stack_notes(); }
         self.settle_sides();
         self.measure_line();
         if force && self.doc.scripting_enabled && !self.finished() && self.line_break(self.current_node) {

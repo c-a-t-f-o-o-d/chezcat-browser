@@ -66,6 +66,10 @@ table! {
     "text-align-last" YES (align_last);
     "text-justify" YES (text_justify);
     "hanging-punctuation" YES (hanging);
+    "ruby-position" YES {to, from => to.0.ruby.position = from.0.ruby.position};
+    "ruby-align" YES {to, from => to.0.ruby.spread = from.0.ruby.spread};
+    "ruby-merge" YES {to, from => to.0.ruby.merge = from.0.ruby.merge};
+    "ruby-overhang" YES {to, from => to.0.ruby.inside = from.0.ruby.inside};
     "text-indent" YES (text_indent, text_indent_known);
     "text-transform" YES {to, from => (to.0.math.auto, to.0.math.transform) = (from.0.math.auto, from.0.math.transform)};
     "text-shadow" YES;
@@ -84,7 +88,7 @@ table! {
     "list-style-type" YES (list_style);
     "caption-side" YES (caption_bottom);
     "border-spacing" YES (border_spacing);
-    "visibility" YES (visible);
+    "visibility" YES (visible, collapse);
     "pointer-events" YES (pointer_events);
     "image-rendering" YES (image_rendering);
     "display" NO (display, display_alias);

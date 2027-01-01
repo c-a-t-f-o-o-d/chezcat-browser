@@ -267,6 +267,8 @@ impl<'a> Engine<'a> {
                             roots.push(node);
                             continue;
                         }
+                        // An annotation does not stand between its base and the next text.
+                        if self.ruby.note(node) { roots.push(node); continue; }
                         let begin = stream.units.len();
                         let own = style.display.atomic_inline();
                         if own || tag == "br" || style.skip_contents || self.replaced(node, tag) {

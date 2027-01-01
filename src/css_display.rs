@@ -51,7 +51,7 @@ impl Display {
 /// The names that need no display type of their own in the layout.
 const NAMES: [&str; 8] = ["list-item", "flow-root list-item", "flow-root", "table-caption", "table-header-group", "table-footer-group", "inline math", "block math"];
 
-/// A value with one word for each part, in any order. `run-in`, ruby, columns
+/// A value with one word for each part, in any order. `run-in`, columns
 /// and inline list items are not laid out and are refused.
 pub(super) fn parse(value: &str) -> Option<(Display, Option<&'static str>)> {
     let single = match value {
@@ -65,7 +65,7 @@ pub(super) fn parse(value: &str) -> Option<(Display, Option<&'static str>)> {
         "table-row" => Display::TableRow,
         "table-cell" => Display::TableCell,
         "table-caption" => Display::Block,
-        _ => return words(value),
+        _ => return ruby::named(value).map(|name| (Display::Inline, Some(name))).or_else(|| words(value)),
     };
     Some((single, NAMES.into_iter().find(|&name| name == value)))
 }
@@ -75,14 +75,14 @@ fn words(value: &str) -> Option<(Display, Option<&'static str>)> {
     for word in value.split_ascii_whitespace() {
         match word {
             "block" | "inline" if outside.is_none() => outside = Some(word == "inline"),
-            "flow" | "flow-root" | "flex" | "grid" | "table" | "math" if inside.is_none() => inside = Some(word),
+            "flow" | "flow-root" | "flex" | "grid" | "table" | "math" | "ruby" if inside.is_none() => inside = Some(word),
             "list-item" if !item => item = true,
             _ => return None,
         }
     }
     if outside.is_none() && inside.is_none() && !item { return None; }
     // https://www.w3.org/TR/mathml-core/#new-display-math-value
-    let inline = outside.unwrap_or(inside == Some("math"));
+    let inline = outside.unwrap_or(matches!(inside, Some("math" | "ruby")));
     if item {
         return match inside {
             _ if inline => None,
@@ -103,6 +103,8 @@ fn words(value: &str) -> Option<(Display, Option<&'static str>)> {
         ("table", false) => (Display::Table, None),
         ("table", true) => (Display::InlineTable, None),
         ("math", false) => (Display::Block, Some("block math")),
+        ("ruby", false) => (Display::Block, Some(ruby::BLOCK)),
+        ("ruby", true) => (Display::Inline, Some("ruby")),
         (_, true) => (Display::Inline, Some("inline math")),
         _ => return None,
     })
@@ -140,6 +142,20 @@ fn unusual(doc: &Document, node: usize) -> bool {
     }
 }
 
+/// Give a block a box for a line.
+/// https://www.w3.org/TR/css-ruby-1/#anon-gen-inlinize
+fn inlinify(style: &mut Style) {
+    (style.display, style.display_alias) = match style.display {
+        Display::Block if style.display_alias == Some("block math") => (Display::Inline, Some("inline math")),
+        Display::Block if style.ruby_block() => (Display::Inline, Some("ruby")),
+        Display::Block => (Display::InlineBlock, None),
+        Display::Flex => (Display::InlineFlex, None),
+        Display::Grid => (Display::InlineGrid, None),
+        Display::Table => (Display::InlineTable, None),
+        other => (other, style.display_alias),
+    };
+}
+
 /// Give the element the display type for its place. `parent` is the style of
 /// the element around it.
 pub(super) fn settle(style: &mut Style, doc: &Document, node: usize, parent: &Style, root: bool) {
@@ -156,8 +172,21 @@ pub(super) fn settle(style: &mut Style, doc: &Document, node: usize, parent: &St
     if root || around.holds_items() || style.float != FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) {
         let display = style.display.blockified();
         if style.display_alias == Some("inline math") { style.display_alias = Some("block math"); }
+        else if style.ruby_role() == Some(ruby::Role::Container) { style.display_alias = Some(ruby::BLOCK); }
         else if display != style.display || matches!(style.display_alias, Some("table-caption" | "inline-table")) { style.display_alias = None; }
         style.display = display;
+    }
+    else if (parent.ruby_role().is_some() || parent.ruby_block()) && style.display.block_level() { inlinify(style); }
+    if let Some(role) = style.ruby_role() {
+        // https://www.w3.org/TR/css-ruby-1/#bidi
+        style.direction_scope = match style.direction_scope {
+            DirectionScope::Normal | DirectionScope::Embed => DirectionScope::Isolate,
+            DirectionScope::Override => DirectionScope::IsolateOverride,
+            scope => scope,
+        };
+        // https://www.w3.org/TR/css-ruby-1/#valdef-ruby-position-inter-character
+        if role == ruby::Role::Text && parent.ruby.position == ruby::Position::Between && !parent.writing.mode.vertical()
+            && matches!(parent.ruby_role(), Some(ruby::Role::Container | ruby::Role::TextContainer)) { style.writing.mode = WritingMode::VerticalRl; }
     }
     // https://www.w3.org/TR/css-writing-modes-4/#block-flow
     if style.display == Display::Inline && style.display_alias.is_none() && style.writing.mode != parent.writing.mode
