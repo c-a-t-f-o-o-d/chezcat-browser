@@ -361,6 +361,10 @@ impl Peer {
                         let _ = stream.write_all(b"HTTP/1.1 303 See Other\r\nLocation: /page\r\nContent-Length: 0\r\n\r\n");
                         return;
                     }
+                    if path == "/moved" || path == "/moved-twice" {
+                        let _ = stream.write_all(format!("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n", if path == "/moved" { "/records?at=end" } else { "/moved" }).as_bytes());
+                        return;
+                    }
                     if path == "/parser-missing.js" {
                         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Type: text/javascript\r\nContent-Length: 0\r\n\r\n");
                         return;
@@ -450,6 +454,8 @@ impl Peer {
                         ("text/javascript", b"results.push('deferred');".to_vec())
                     } else if path == "/fresh" {
                         ("text/html", b"<title>Fresh document</title><p id='fresh'>Replacement</p>".to_vec())
+                    } else if path == "/records?at=end" {
+                        ("text/html; charset=windows-1252", b"<!doctype html><p id=p>\xe9</p><script>document.title=[document.cloneNode(true),document].map(function(d){return [d.URL,d.documentURI,d.baseURI,d.characterSet,d.getElementById('p').textContent].join(' ');}).join('|');</script>".to_vec())
                     } else if path == "/hide" {
                         ("text/html", MARKUP.replace("loads+=1;", "loads+=1;document.getElementById('entry').style.display='none';").into_bytes())
                     } else if path == "/geometry" {
@@ -1169,6 +1175,21 @@ fn stop_retains_the_interactive_page_and_replacement_discards_late_images() {
     app.poll_load();
     assert_eq!(app.document.title, "Fresh document");
     assert!(app.images.is_empty() && app.next_script_timer().is_none());
+}
+
+#[test]
+fn a_redirected_document_has_the_address_of_its_answer_and_so_has_a_copy() {
+    let peer = Peer::new();
+    for start in ["/moved-twice", "/moved-twice#part"] {
+        let mut app = App::new();
+        app.start_network(navigation::resolve(&peer.url(start), &Location::home()).unwrap(), NavigationKind::New, crate::http::FetchMode::Normal);
+        until(&mut app, |app| !app.is_loading());
+        // The fragment of the request stays when no answer names another one.
+        let fragment = start.strip_prefix("/moved-twice").unwrap();
+        let address = peer.url(&format!("/records?at=end{fragment}"));
+        let record = format!("{address} {address} {address} windows-1252 \u{e9}");
+        assert_eq!(app.document.title, format!("{record}|{record}"), "{}", app.status);
+    }
 }
 
 #[test]

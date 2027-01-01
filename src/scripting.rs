@@ -10359,7 +10359,7 @@ impl Host for Bridge<'_> {
     fn document_location_access(&self,caller:Option<u32>,target:u32)->Result<(),String>{
         let owner=self.document_location_owner(target).ok_or("Document location requires a genuine Document.")?;
         if caller.or(Some(WINDOW))!=Some(owner){self.frame_window_access(caller.or(Some(WINDOW)),owner)?;}
-        if owner!=WINDOW {self.contains_child_document(owner)?;}
+        if owner!=WINDOW&&self.frame_window_connected(owner) {self.contains_child_document(owner)?;}
         Ok(())
     }
     fn document_location_value(&mut self,caller:Option<u32>,target:u32)->Result<Value,String>{
@@ -10367,6 +10367,8 @@ impl Host for Bridge<'_> {
         if target==DOCUMENT {return self.location_handle();}
         if self.inert_document(target){return Ok(Value::Null);}
         let owner=self.document_location_owner(target).unwrap();
+        // A document that has left its browsing context has no location.
+        if self.frame_contains_node(target).is_some()&&!self.frame_window_connected(owner){return Ok(Value::Null);}
         self.frame_context(owner).map(|context|Value::Host(context.location)).ok_or("Child Document location is unavailable.".into())
     }
     fn child_removal_parent(&mut self,object:u32)->Result<Option<u32>,String>{

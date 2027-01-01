@@ -122,7 +122,6 @@ struct DocumentNodes {
     implementation: u32,
     doctype: Option<u32>,
     url: String,
-    base_url_override:Option<String>,
     html: Option<u32>,
     head: Option<u32>,
     body: Option<u32>,
@@ -131,7 +130,7 @@ struct DocumentNodes {
 impl DocumentNodes {
     fn owned_bytes(&self) -> usize {
         let content_type = if let std::borrow::Cow::Owned(text) = &self.content_type { text.capacity() } else { 0 };
-        self.url.capacity() + content_type + self.base_url_override.as_ref().map_or(0, String::capacity)
+        self.url.capacity() + content_type
     }
 }
 
@@ -278,8 +277,6 @@ impl Bridge<'_> {
         // Use the actual current inert tree and native attributes, never an
         // author-overridden query/getAttribute or an activating resource path.
         let Some(base)=self.first_inert_base_element(owner)? else {
-            let value=match &self.state.inert_documents.node(owner).unwrap().kind{Kind::Document(document)=>document.base_url_override.as_deref(),_=>None};
-            if let Some(value)=value{let length=value.len();self.state.copies(length)?;let Kind::Document(record)=&self.state.inert_documents.node(owner).unwrap().kind else{unreachable!()};return Ok(Value::String(script_clone_node::copy_text(record.base_url_override.as_deref().unwrap())?));}
             return self.string(&fallback);
         };
         let Value::String(href) =
@@ -1113,16 +1110,8 @@ impl Bridge<'_> {
 
     pub(super) fn parse_template_markup(&mut self, object: u32, source: crate::dom_string::DomStringRef<'_>) -> Result<Document, String> {
         if self.xml_markup(object) { return self.parse_xml_fragment(Some(object), source); }
-        let crate::dom_string::DomStringRef::Scalar(markup) = source else { return Err("Exact UTF-16 template markup replacement is not implemented.".into()) };
-        if markup.len() > self.state.limits.host.string_bytes {
-            return Err("HTML fragment source exceeds the host string limit.".into());
-        }
-        self.state.work(markup.len())?;
-        self.state.copies(markup.len().saturating_mul(2))?;
         let scripting = self.template_parser_scripting(object)?;
-        let parsed = crate::html::parse_fragment(markup, "template", scripting)?;
-        self.validate_inner_html_text(&parsed)?;
-        Ok(parsed)
+        self.parse_markup_in(object, source, scripting)
     }
 
     #[cfg(test)]
@@ -1649,7 +1638,7 @@ impl Bridge<'_> {
     }
 
     pub(in crate::scripting) fn create_generic_document(&mut self)->Result<Value,String>{
-        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("application/xml"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,url,base_url_override:None,implementation:first+1,doctype:None,html:None,head:None,body:None}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
+        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("application/xml"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,url,implementation:first+1,doctype:None,html:None,head:None,body:None}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
     }
     pub(super) fn create_inert_document(&mut self, args: &[Value]) -> Result<Value, String> {
         let title = match args.first() {
@@ -1681,7 +1670,7 @@ impl Bridge<'_> {
         entries.extend([
             node(Kind::Document(DocumentNodes {
                 xml_interface:false,kind:crate::html::DocumentKind::Html,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("text/html"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,
-                implementation, doctype: Some(doctype), url: text_copy("about:blank")?, base_url_override:None, html:Some(html), head:Some(head), body:Some(body),
+                implementation, doctype: Some(doctype), url: text_copy("about:blank")?, html:Some(html), head:Some(head), body:Some(body),
             }), None, links(&[doctype, html])?),
             Entry::Implementation,
             node(Kind::Doctype(crate::html::DocumentTypeData::html()?), Some(document), Vec::new()),

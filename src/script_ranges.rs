@@ -1,5 +1,6 @@
 //! Native live DOM range boundaries; no interpreter values are retained here.
 use super::*;
+use crate::dom_string::DomStringRef;
 use crate::javascript::range_interface::*;
 use std::cmp::Ordering;
 
@@ -818,35 +819,20 @@ impl Bridge<'_> {
             }
         };
         if context.is_some_and(|node|self.doc.nodes[node].namespace!=crate::html::Namespace::Html){return Err("Foreign contextual fragment parsing is not implemented.".into());}
-        let node=context;
-        let context=context.map_or("body",|node|{let name=tag(self.doc,node);if name=="html"{"body"}else{name}});
+        // The root element stands for the body.
+        let node=context.filter(|&node|tag(self.doc,node)!="html");
         let scripting=self.doc.scripting_enabled;
-        let parsed=match args.first(){
-            Some(Value::String(source))=>{
-                self.state.work(source.len())?;
-                self.state.copies(source.len().checked_mul(2).ok_or("HTML fragment source size overflow.")?)?;
-                if source.len()>self.state.limits.host.string_bytes{return Err("HTML fragment source exceeds the host string limit.".into());}
-                let context=match node{
-                    Some(node)if context!="body"=>self.html_fragment_context(node)?,
-                    _=>crate::html::FragmentContext{mode:self.doc.mode,..crate::html::FragmentContext::html("body")},
-                };
-                crate::html::parse_contextual_fragment(source,context,scripting)?
-            },
-            Some(Value::StringUnits(units))=>{
-                if !crate::html::contextual_text_context(context,self.doc.scripting_enabled){return Err("Contextual fragment raw UTF-16 markup outside supported text contexts is not implemented.".into());}
-                let logical=units.len().checked_mul(2).ok_or("HTML literal source size overflow.")?;
-                if logical>self.state.limits.host.string_bytes{return Err("HTML literal source exceeds the host string limit.".into());}
-                // Raw text owns at most seven bytes per input unit. RCDATA
-                // additionally admits source plus decoded temporary/native backing.
-                let factor=if matches!(context,"title"|"textarea"){12}else{7};
-                let scratch=units.len().checked_mul(factor).ok_or("HTML text temporary size overflow.")?;
-                self.state.work(scratch)?;self.state.copies(scratch)?;
-                let available=self.state.retained_limit.saturating_sub(self.state.retained);
-                if scratch>available{return Err("HTML literal temporary storage allowance exhausted.".into());}
-                crate::html::parse_contextual_fragment_units(units,context,self.doc.scripting_enabled,available)?
-            },
+        let source=match args.first(){
+            Some(Value::String(source))=>DomStringRef::Scalar(source),
+            Some(Value::StringUnits(units))=>DomStringRef::Raw(units),
             _=>return Err("Contextual fragment requires converted HTML source.".into()),
         };
+        let available=self.charge_markup(source)?;
+        let context=match node{
+            Some(node)=>self.html_fragment_context(node)?,
+            None=>crate::html::FragmentContext{mode:self.doc.mode,..crate::html::FragmentContext::html("body")},
+        };
+        let parsed=crate::html::parse_contextual_markup(source,context,scripting,available)?;
         self.publish_contextual_html_fragment(parsed)
     }
 }
