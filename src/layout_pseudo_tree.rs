@@ -1,5 +1,5 @@
 //! Parts of elements that have a box of their own without being elements: the
-//! first letters and the first lines of blocks. A page that has some is laid
+//! content that style sheets add, and the first letters and lines of blocks. A page that has some is laid
 //! out with a tree of its own, where each is an element behind all nodes of the
 //! document. Everything that leaves the layout names the nodes of the document
 //! again.
@@ -48,6 +48,9 @@ enum Stop { Before(Cut), Behind(usize) }
 #[derive(Clone)]
 pub(super) struct Homes {
     nodes: usize,
+    /// For each added node that is a generated box or its text, whether it
+    /// stands behind the content. They are the first ones.
+    generated: Arc<Vec<bool>>,
     added: Vec<(usize, usize)>,
     /// The parts of elements behind the end of a first line, and those before.
     halves: Vec<(usize, usize)>,
@@ -71,7 +74,8 @@ impl<'a> PseudoTree<'a> {
             if drawn(line.holder) { later.lines.push(line.clone()); } else { lines.push(FirstLine { holder: line.holder, boxes: line.boxes.clone(), stop: None }); }
         }
         let annotated = styles.iter().any(|style| ruby::annotated(style));
-        if letters.is_empty() && lines.is_empty() && !annotated { return Ok(None); }
+        let generated = computed.generated();
+        if letters.is_empty() && lines.is_empty() && generated.is_empty() && !annotated { return Ok(None); }
         if let Some(meter) = meter {
             let times = if lines.is_empty() { 1 } else { 3 };
             meter.work(doc.nodes.len().saturating_mul(times))?;
@@ -79,7 +83,7 @@ impl<'a> PseudoTree<'a> {
         }
         let count = doc.nodes.len();
         let mut nodes: Vec<Node> = Vec::new();
-        nodes.try_reserve_exact(count.saturating_add(letters.len().saturating_mul(7))).map_err(|_| "The layout has no room for first letters.")?;
+        nodes.try_reserve_exact(count.saturating_add(letters.len().saturating_mul(7)).saturating_add(generated.len().saturating_mul(2))).map_err(|_| "The layout has no room for first letters.")?;
         for (node, style) in doc.nodes.iter().zip(styles) {
             // The sources of scripts and style sheets show nowhere.
             let hidden = style.display == Display::None && matches!(node.kind, NodeKind::Text(_) | NodeKind::Cdata(_));
@@ -88,16 +92,28 @@ impl<'a> PseudoTree<'a> {
         let mut styles = styles.to_vec();
         let mut on_line = if lines.is_empty() && later.lines.is_empty() { HashMap::new() } else { found.map(|found| found.styles.clone()).unwrap_or_default() };
         let (mut added, mut opacities) = (Vec::new(), Vec::new());
+        // These keep their own numbers in the finished layout.
+        let mut sides = Vec::new();
+        css::generated_content::insert(&mut nodes, generated, |made, text| {
+            sides.push(made.after);
+            added.push((styles.len(), made.element));
+            styles.push(if text { made.text_style() } else { made.style.clone() });
+            opacities.push((!text).then_some(made.style.opacity));
+        });
         for letter in letters {
-            let (Some(holder), Some(NodeKind::Text(text) | NodeKind::Cdata(text))) = (doc.nodes.parent(letter.text), doc.nodes.get(letter.text).map(|node| &node.kind)) else { continue };
+            // A generated text stands right behind its box.
+            let parent = if letter.text < count { doc.nodes.parent(letter.text) } else { Some(letter.text - 1) };
+            let (Some(holder), Some(NodeKind::Text(text) | NodeKind::Cdata(text))) = (parent, nodes.get(letter.text).map(|node| &node.kind)) else { continue };
+            let text = text.to_string();
             let Some(place) = nodes[holder].children.iter().position(|&child| child == letter.text) else { continue };
+            let home = holder.checked_sub(count).map_or(holder, |at| added[at].1);
             let end = |at: usize| text.char_indices().nth(at).map_or(text.len(), |(at, _)| at);
             let (from, to) = (end(letter.range.start), end(letter.range.end));
             let mut add = |node: Node, style: Arc<Style>, opacity: Option<f64>| {
                 nodes.push(node);
                 styles.push(style);
                 opacities.push(opacity);
-                added.push((letter.text, holder));
+                added.push((letter.text, home));
                 nodes.len() - 1
             };
             // The text stands in the innermost box.
@@ -126,7 +142,7 @@ impl<'a> PseudoTree<'a> {
             if to < text.len() {
                 if let Some(style) = on_line.get(&letter.text).cloned() { on_line.insert(nodes.len(), style); }
                 let style = styles[letter.text].clone();
-                let mut add = |node: Node| { nodes.push(node); styles.push(style.clone()); opacities.push(None); added.push((letter.text, holder)); nodes.len() - 1 };
+                let mut add = |node: Node| { nodes.push(node); styles.push(style.clone()); opacities.push(None); added.push((letter.text, home)); nodes.len() - 1 };
                 inserted.push(add(text_node(text[to..].to_string())));
             }
             nodes[letter.text] = text_node(text[..from].to_string());
@@ -145,7 +161,7 @@ impl<'a> PseudoTree<'a> {
         }
         if !later.lines.is_empty() { later.styles = on_line.clone(); }
         let around = ruby.containers.iter().filter(|held| held.0 < count).map(|held| (held.0, held.1.clone(), styles[held.0].writing.mode.vertical())).collect();
-        let homes = Homes { around, nodes: count, added, halves: Vec::new(), computed: computed.clone() };
+        let homes = Homes { around, nodes: count, generated: Arc::new(sides), added, halves: Vec::new(), computed: computed.clone() };
         let mut tree = Self { source: doc, nodes, styles, opacities, homes, lines, on_line, later: Arc::new(later), parents, ruby: Arc::new(ruby) };
         for line in 0..tree.lines.len() { tree.lines[line].stop = tree.stop(tree.lines[line].holder); }
         Ok(Some(tree))
@@ -223,11 +239,7 @@ impl<'a> PseudoTree<'a> {
         lines.mark(marks);
         lines.ruby = ruby.map_or_else(|| self.ruby.clone(), Arc::new);
         let doc = self.source;
-        let mut tree = crate::html::parse("");
-        (tree.kind, tree.mode, tree.media_environment, tree.scripting_enabled) = (doc.kind, doc.mode, doc.media_environment, doc.scripting_enabled);
-        tree.title = doc.title.clone();
-        tree.native_hover.set(doc.native_hover.get());
-        tree.nodes = nodes.into();
+        let tree = css::generated_content::with_nodes(doc, nodes);
         let computed = homes.computed.with_boxes(opacities, self.later.clone());
         Ok((tree, styles, computed, homes))
     }
@@ -289,10 +301,10 @@ impl Round<'_> {
                 *id = None;
                 attrs.retain(|attr| !matches!(attr.name.qualified.as_str(), "id" | "name"));
             }
-            let own = self.homes.element(parent);
+            let own = self.homes.own(parent);
             let style = self.styles[parent].clone();
             let opacity = Some(style.opacity);
-            let other = self.add(other, style, opacity, (own, own));
+            let other = self.add(other, style, opacity, (own, self.homes.element(own)));
             self.homes.halves.push((other, own));
             self.halves.push((parent, other));
             self.marks.insert(parent, Mark::First);
@@ -355,6 +367,19 @@ impl Homes {
 
     fn element(&self, node: usize) -> usize { node.checked_sub(self.nodes).and_then(|at| self.added.get(at)).map_or(node, |home| home.1) }
 
+    /// The box that a part of it belongs to, if that is a generated one.
+    fn own(&self, node: usize) -> usize {
+        let own = self.text(node);
+        if own.checked_sub(self.nodes).is_some_and(|at| at < self.generated.len()) { own } else { self.element(node) }
+    }
+
+    /// The number of a background picture.
+    fn picture(&self, node: usize) -> usize {
+        let own = self.own(node);
+        let side = own.checked_sub(self.nodes).and_then(|at| self.generated.get(at));
+        side.map_or(own, |&after| css::generated_content::Generated::picture(self.element(own), after))
+    }
+
     /// Name the nodes of the document in a finished layout.
     #[inline(never)]
     pub(super) fn give_back(&self, page: &mut ViewportLayout) {
@@ -365,18 +390,28 @@ impl Homes {
         for item in &mut page.items {
             match item {
                 // The text is inside of all that scrolls and clips the box.
-                PaintItem::Rect { node, .. } | PaintItem::RoundedRect { node, .. } | PaintItem::Background { node, .. } | PaintItem::Image { node, .. }
+                PaintItem::Background { node, .. } => *node = self.picture(*node),
+                PaintItem::Rect { node, .. } | PaintItem::RoundedRect { node, .. } | PaintItem::Image { node, .. }
                 | PaintItem::HitBox { node, .. } => text(node),
                 PaintItem::Text(_) | PaintItem::Control(_) => {}
             }
         }
         for node in &mut page.target_nodes { element(node); }
-        for hit in page.hits.iter_mut().chain(&mut page.raw_hits) { element(&mut hit.node); }
+        for hit in &mut page.hits { element(&mut hit.node); }
+        for hit in &mut page.raw_hits { text(&mut hit.node); }
+        page.made = self.added.iter().zip(&*self.generated).map(|(home, &after)| (home.1, after)).collect();
         for (host, own, _) in &mut page.lent { text(host); text(own); }
         page.lent.retain(|lent| lent.0 != lent.1);
-        for background in &mut page.unpainted_backgrounds { element(&mut background.0); }
-        page.scroll_parents.truncate(self.nodes);
-        page.clip_parents.truncate(self.nodes);
+        for background in &mut page.unpainted_backgrounds { background.0 = self.picture(background.0); }
+        // The boxes of letters and lines neither scroll nor clip.
+        for parents in [&mut page.scroll_parents, &mut page.clip_parents] {
+            for node in 0..parents.len().min(self.nodes + self.generated.len()) {
+                let mut parent = parents[node];
+                while let Some(added) = parent.filter(|&parent| parent >= self.nodes) { parent = parents[added]; }
+                parents[node] = parent;
+            }
+            parents.truncate(self.nodes + self.generated.len());
+        }
         if let Some(reached) = page.reached_limit.get() {
             let mut node = reached.node;
             element(&mut node);
@@ -406,6 +441,9 @@ impl Engine<'_> {
     }
 }
 
+#[cfg(test)]
+#[path = "layout_generated_content_tests.rs"]
+mod generated_content_tests;
 #[cfg(test)]
 #[path = "layout_pseudo_tree_tests.rs"]
 mod tests;

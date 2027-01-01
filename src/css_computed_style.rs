@@ -94,6 +94,8 @@ impl ComputedPresentation {
             name if text_emphasis::property(name)=>return Some(text_emphasis::text(name,self.emphasis.as_deref(),self.color)),
             text_shadow::NAME=>return text_shadow::text(self.shadows.as_deref(),self.color),
             text_overflow::NAME=>return text_overflow::text(self.line_ends.as_deref()),
+            "content"=>return Some(generated_content::content_text(self.content.as_deref())),
+            "quotes"=>return Some(generated_content::quotes_text(&self.quotes)),
             HANGING_PUNCTUATION=>return Some(self.hanging.text()),
             name if text_align::property(name)=>text_align::text(name,(self.align,self.align_end),self.align_last,self.text_justify),
             name if font_settings::property(name)=>return self.font_settings.as_deref().unwrap_or(&FontSettings::default()).text(name),
@@ -106,7 +108,7 @@ impl ComputedPresentation {
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub(super) font_choice:FontChoice,pub(super) font_settings:Option<Arc<FontSettings>>,pub(super) italic:bool,pub rtl:bool,pub(super) writing:Writing,pub(super) scope:DirectionScope,pub(super) align:Align,pub(super) align_end:Option<bool>,pub(super) align_last:LastAlign,pub(super) text_justify:TextJustify,pub(super) hanging:HangingPunctuation,pub(super) ruby:ruby::Ruby,pub(super) decoration:(Option<Arc<text_decoration::TextDecoration>>,text_decoration::Underlining),pub(super) emphasis:Option<Arc<text_emphasis::TextEmphasis>>,pub(super) shadows:text_shadow::Shadows,pub(super) line_ends:text_overflow::TextOverflow,pub(super) initial:initial_letter::InitialLetter,pub(super) math:MathStyle,pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub float:FloatSide,pub clear:FloatSide,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub(super) white_space_trim:SpaceTrim,pub(super) baseline:(vertical_align::BaselineSource,vertical_align::AlignmentBaseline,vertical_align::BaselineShift,vertical_align::AlignmentBaseline),pub overflow_wrap:OverflowWrap,pub word_break:WordBreak,pub line_break:LineBreak,pub hyphens:Hyphens,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
+pub(crate) struct ComputedPresentation {pub(super) content:generated_content::Own,pub(super) quotes:generated_content::Quotes,pub(super) font_choice:FontChoice,pub(super) font_settings:Option<Arc<FontSettings>>,pub(super) italic:bool,pub rtl:bool,pub(super) writing:Writing,pub(super) scope:DirectionScope,pub(super) align:Align,pub(super) align_end:Option<bool>,pub(super) align_last:LastAlign,pub(super) text_justify:TextJustify,pub(super) hanging:HangingPunctuation,pub(super) ruby:ruby::Ruby,pub(super) decoration:(Option<Arc<text_decoration::TextDecoration>>,text_decoration::Underlining),pub(super) emphasis:Option<Arc<text_emphasis::TextEmphasis>>,pub(super) shadows:text_shadow::Shadows,pub(super) line_ends:text_overflow::TextOverflow,pub(super) initial:initial_letter::InitialLetter,pub(super) math:MathStyle,pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub float:FloatSide,pub clear:FloatSide,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub(super) white_space_trim:SpaceTrim,pub(super) baseline:(vertical_align::BaselineSource,vertical_align::AlignmentBaseline,vertical_align::BaselineShift,vertical_align::AlignmentBaseline),pub overflow_wrap:OverflowWrap,pub word_break:WordBreak,pub line_break:LineBreak,pub hyphens:Hyphens,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
 pub(super) fn style_display(style: &Style) -> &'static str {
     match (style.display, style.display_alias) {
         (Display::Block | Display::Inline | Display::Table | Display::TableRowGroup, Some(alias)) if alias != "table-caption" => alias,
@@ -120,6 +122,9 @@ pub(crate) struct ComputedProperties(Arc<Snapshot>, Option<Arc<Made>>);
 /// What a layout adds for the boxes of parts of elements.
 struct Made {
     opacities: Vec<Option<f64>>,
+    /// The styles of the generated boxes, which stand before all others, and
+    /// nothing for their texts.
+    generated: Vec<Option<Arc<Style>>>,
     /// The lines that a layout of a part of the document makes itself.
     lines: Arc<first_line::FirstLines>,
 }
@@ -143,6 +148,7 @@ struct Snapshot {
     /// Whether a style has a size from a font.
     sized_by_fonts: bool,
     first_letters: Vec<pseudo_elements::FirstLetter>,
+    generated: Vec<generated_content::Generated>,
     first_lines: first_line::FirstLines,
 }
 impl ComputedProperties {
@@ -186,6 +192,7 @@ impl ComputedProperties {
             svg_geometry,
             sized_by_fonts: false,
             first_letters: Vec::new(),
+            generated: Vec::new(),
             first_lines: first_line::FirstLines::default(),
         }), None)
     }
@@ -211,7 +218,7 @@ impl ComputedProperties {
         &self,
         node: usize,
     ) -> Result<Option<Overflow>, ComputedStyleUnavailable> {
-        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Overflow::default())); }
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| self.own(node).map_or_else(Overflow::default, |style| style.overflow))); }
         let eligible = self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?;
         if !eligible {
             return Ok(None);
@@ -231,7 +238,7 @@ impl ComputedProperties {
         &self,
         node: usize,
     ) -> Result<Option<Position>, ComputedStyleUnavailable> {
-        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Position::Static)); }
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| self.own(node).map_or(Position::Static, |style| style.position))); }
         let eligible = self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?;
         if !eligible {
             return Ok(None);
@@ -254,7 +261,7 @@ impl ComputedProperties {
         self
     }
     pub(crate) fn read_translate(&self, node: usize) -> Result<Option<Transform>, ComputedStyleUnavailable> {
-        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Transform::None)); }
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| self.own(node).map_or(Transform::None, |style| style.translate.clone()))); }
         if !*self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)? { return Ok(None); }
         if !self.0.complete { return Err(ComputedStyleUnavailable); }
         self.0.individual_translates.get(&node).cloned().unwrap_or(Some(Transform::None)).map(Some).ok_or(ComputedStyleUnavailable)
@@ -263,7 +270,7 @@ impl ComputedProperties {
         &self,
         node: usize,
     ) -> Result<Option<Transform>, ComputedStyleUnavailable> {
-        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Transform::None)); }
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| self.own(node).map_or(Transform::None, |style| style.transform.clone()))); }
         let eligible = self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?;
         if !eligible {
             return Ok(None);
@@ -327,6 +334,13 @@ impl ComputedProperties {
 
     /// The first letters that rules style.
     pub(crate) fn first_letters(&self) -> &[pseudo_elements::FirstLetter] { if self.1.is_some() { &[] } else { &self.0.first_letters } }
+    /// The boxes before and behind the content of elements. A layout that has
+    /// them in its tree already finds none.
+    pub(crate) fn generated(&self) -> &[generated_content::Generated] { if self.1.is_some() { &[] } else { &self.0.generated } }
+    pub(super) fn with_generated(mut self, generated: Vec<generated_content::Generated>) -> Self {
+        Arc::get_mut(&mut self.0).expect("new computed snapshot is unique").generated = generated;
+        self
+    }
     /// The first lines that rules style.
     pub(crate) fn first_lines(&self) -> Option<&first_line::FirstLines> {
         Some(self.1.as_ref().map_or(&self.0.first_lines, |made| &made.lines)).filter(|found| !found.lines.is_empty())
@@ -341,8 +355,10 @@ impl ComputedProperties {
     /// `lines` are those that are left for the layouts of parts of the document.
     pub(crate) fn with_boxes(&self, mut opacities: Vec<Option<f64>>, lines: Arc<first_line::FirstLines>) -> Self {
         if let Some(made) = &self.1 { opacities.splice(0..0, made.opacities.iter().copied()); }
-        Self(self.0.clone(), Some(Arc::new(Made { opacities, lines })))
+        let generated = self.0.generated.iter().flat_map(|made| std::iter::once(Some(made.style.clone())).chain((made.nodes() > 1).then_some(None))).collect();
+        Self(self.0.clone(), Some(Arc::new(Made { opacities, generated, lines })))
     }
+    fn own(&self, node: usize) -> Option<&Style> { self.1.as_ref()?.generated.get(node.checked_sub(self.0.eligible.len())?)?.as_deref() }
     fn made(&self, node: usize) -> Option<Option<f64>> { self.1.as_ref()?.opacities.get(node.checked_sub(self.0.eligible.len())?).copied() }
     pub(super) fn with_first_letters(mut self, letters: Vec<pseudo_elements::FirstLetter>) -> Self {
         Arc::get_mut(&mut self.0).expect("new computed snapshot is unique").first_letters = letters;

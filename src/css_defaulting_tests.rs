@@ -14,7 +14,7 @@ pub(in crate::css) const VALUES: &[(&str, &str, &str)] = &[
     ("line-height", "2", "30px"), ("letter-spacing", "1px", "2px"), ("word-spacing", "1px", "2px"),
     ("text-align-all", "center", "justify"), ("text-align-last", "center", "justify"), ("text-justify", "none", "inter-word"), ("hanging-punctuation", "first", "allow-end last"), ("ruby-position", "over", "under"), ("ruby-align", "start", "center"), ("ruby-merge", "merge", "auto"), ("ruby-overhang", "none", "none"), ("initial-letter", "3 2", "2"), ("initial-letter-align", "border-box hanging", "leading"), ("initial-letter-wrap", "first", "5px"), ("text-indent", "10px", "20px"), ("text-transform", "uppercase full-width", "math-auto"),
     ("text-decoration-line", "underline", "overline line-through"), ("text-decoration-style", "dotted", "wavy"), ("text-decoration-color", "red", "blue"), ("text-decoration-thickness", "3px", "from-font"),
-    ("text-shadow", "1px 2px", "red 3px 3px 4px"), ("text-overflow", "ellipsis", "'A' fade"), ("text-emphasis-style", "dot", "'Ab'"), ("text-emphasis-color", "red", "blue"), ("text-emphasis-position", "under", "over left"), ("text-decoration-skip-ink", "none", "all"), ("text-underline-position", "under", "from-font left"), ("text-underline-offset", "3px", "4px"), ("white-space-collapse", "preserve", "break-spaces"),
+    ("text-shadow", "1px 2px", "red 3px 3px 4px"), ("text-overflow", "ellipsis", "'A' fade"), ("content", "'A' open-quote", "none"), ("quotes", "none", "'A' 'B'"), ("text-emphasis-style", "dot", "'Ab'"), ("text-emphasis-color", "red", "blue"), ("text-emphasis-position", "under", "over left"), ("text-decoration-skip-ink", "none", "all"), ("text-underline-position", "under", "from-font left"), ("text-underline-offset", "3px", "4px"), ("white-space-collapse", "preserve", "break-spaces"),
     ("white-space-trim", "discard-inner", "discard-before discard-after"), ("text-wrap-mode", "nowrap", "nowrap"),
     ("baseline-source", "first", "last"), ("alignment-baseline", "middle", "text-top"), ("baseline-shift", "3px", "bottom"), ("dominant-baseline", "middle", "hanging"), ("tab-size", "3", "10px"), ("overflow-wrap", "anywhere", "break-word"),
     ("word-break", "break-all", "keep-all"), ("line-break", "anywhere", "loose"), ("hyphens", "none", "auto"),
@@ -284,7 +284,8 @@ fn drawings_follow_the_keywords() {
 fn a_box_before_the_content_follows_all() {
     let padding = |rest: &str| {
         let document = crate::html::parse(&format!("<style>p::before{{content:'';display:block;padding-top:5px;{rest}}}</style><p>a</p>"));
-        compute(&document, &HashMap::new()).iter().any(|style| style.before_block_padding_top.is_some())
+        let output = compute_with_environment_and_properties(&document, &HashMap::new(), None, None);
+        output.computed_properties.generated().iter().any(|made| made.style.padding[0] == Length::Px(5.0))
     };
     assert!(padding(""));
     assert!(!padding("all:unset"));

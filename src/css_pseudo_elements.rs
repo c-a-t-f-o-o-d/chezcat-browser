@@ -204,7 +204,7 @@ impl Sources<'_, '_> {
     }
 
     fn letter_style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
-        let mut style = self.style(asked, parent, budget, applies_to_letter);
+        let mut style = self.style(asked, parent, budget, applies_to_letter, None);
         style.display = if style.float == FloatSide::None { Display::Inline } else { Display::Block };
         if style.initial.lines.is_none() || style.float != FloatSide::None {
             let usual = Style::default();
@@ -216,7 +216,7 @@ impl Sources<'_, '_> {
 
     /// The style of a first line. It has no edges, whatever `all` says.
     pub(super) fn line_style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
-        let style = self.style(asked, parent, budget, first_line::applies);
+        let style = self.style(asked, parent, budget, first_line::applies, None);
         let mut line = Style::inherited(&style);
         (line.spacing_rtl, line.writing, line.visible) = (parent.spacing_rtl, parent.writing, parent.visible);
         (line.background, line.background_current_color, line.opacity) = (style.background, style.background_current_color, style.opacity);
@@ -232,8 +232,20 @@ impl Sources<'_, '_> {
         line
     }
 
+    /// The style of a box before or behind the content of an element.
+    pub(super) fn box_style(&self, asked: &Asked, after: bool, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
+        let mut style = self.style(asked, parent, budget, |_| true, Some(after));
+        let around = self.parents[asked.block].map_or(parent.language, |around| self.styles[around].language);
+        generated_content::computed(&mut style, parent, around);
+        display::settle(&mut style, self.doc, asked.block, parent, false);
+        if let Some(end) = style.align_end { style.align = if end == style.spacing_rtl { Align::Left } else { Align::Right }; }
+        style
+    }
+
     /// The style of a part of an element in a box with the style `parent`.
-    fn style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget, applies: fn(&str) -> bool) -> Style {
+    /// Boxes before and behind the content, which `side` tells apart, take
+    /// every property.
+    fn style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget, applies: fn(&str) -> bool, side: Option<bool>) -> Style {
         let mut entries: Vec<defaulting::Entry<'_>> = asked.rules.iter().flat_map(|&(rule, specificity)| self.rules[rule].declarations.iter().enumerate()
             .filter(|(_, declaration)| applies(&declaration.name))
             .map(move |(at, declaration)| ((declaration.important, false, specificity, rule, at), declaration))).collect();
@@ -247,10 +259,20 @@ impl Sources<'_, '_> {
             else { custom_properties::Variables::cascade(given, entries.iter().map(|(_, declaration)| *declaration), budget) };
         let mut style = Style::inherited(parent);
         (style.root_font_size, style.spacing_rtl, style.writing) = (parent.root_font_size, parent.spacing_rtl, parent.writing);
+        if let Some(after) = side {
+            style.content = generated_content::default(self.doc, asked.block, after);
+            let directions = if resets { defaulting::left(self.rules, &entries, "direction", &[]) } else { entries.iter().filter(|(_, declaration)| declaration.name == "direction").copied().collect() };
+            if let Some(rtl) = directions.iter().rev().find_map(|(_, declaration)| box_spacing::direction(&declaration.value, parent.spacing_rtl, &variables, budget)) { style.spacing_rtl = rtl; }
+            style.writing = Writing::cascade(parent.writing, self.rules, &entries, resets, &variables, budget);
+        }
         let own_look = style.clone();
         let settled = if resets { defaulting::settle(self.rules, &entries, style.axes(), &variables, budget) } else { defaulting::Settled { list: entries, runs: Vec::new() } };
         settled.each(&mut style, |style, list| font_choice::cascade(style, parent, list.iter().map(|(_, declaration)| *declaration), &variables, budget));
         mathml::cascade(&mut style, parent, false, settled.list.iter().map(|(_, declaration)| *declaration), &variables, budget);
+        if side.is_some() {
+            let positions = settled.list.iter().rev().filter(|(_, declaration)| declaration.name == "position").map(|(priority, declaration)| (*declaration, priority.1));
+            style.position = position::cascade(parent.position, true, positions, &variables, budget).0;
+        }
         let parent_own = self.fonts.own(parent);
         let parent_units = glyph_units::Units::new(self.window, self.fonts).of(parent_own).below(self.root);
         let mut status = Status::INITIAL;
@@ -268,7 +290,19 @@ impl Sources<'_, '_> {
             let name = declaration.name.as_str();
             if radius::property(name) { rounded = true; continue; }
             if logical_names::known(name) { logical_names::apply(&mut style, parent, declaration, &variables, budget, true); continue; }
-            // A refused value leaves the one before it.
+            if side.is_some() {
+                if matches!(name, "transform" | "translate" | "position" | "direction") || writing_mode::property(name) { continue; }
+                // A refused value leaves the one before it, here and below.
+                let refused = match name {
+                    "place-items" => Some(place_items::apply(&mut style, parent, declaration, &variables, budget, true)),
+                    "place-self" => Some(place_self::apply(&mut style, parent, declaration, &variables, budget, true)),
+                    "order" => Some(order::apply(&mut style, parent, declaration, &variables, budget)),
+                    "grid-template-columns" | "grid-column" | "grid-column-start" | "grid-column-end" => Some(grid_tracks::apply(&mut style, parent, declaration, &variables, budget)),
+                    _ => None,
+                };
+                if refused.is_some() || z_index::apply(&mut style, parent, declaration, &variables, budget) || grid_alignment::apply(&mut style, parent, declaration, &variables, budget)
+                    || custom_properties::apply_overflow(&mut style, parent, declaration, &variables, budget, &mut status.overflow, [true; 2]) { continue; }
+            }
             let _refused = match name {
                 "font-size" => {
                     if let Some(typed_values::Typed::FontSize(size)) = typed { (style.font_size, status.font) = size.computed(parent, style.root_font_size, budget, true, true, parent_units); }
@@ -311,11 +345,41 @@ impl Sources<'_, '_> {
         image_placement::computed(&mut style, units);
         vertical_align::computed(&mut style, units);
         initial_letter::computed(&mut style, units);
+        if side.is_some() { self.finish_box(&mut style, parent, &settled, &variables, units, budget); }
         if rounded {
             style.border_radius = settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.axes()), style.axes(), style.font_size, style.root_font_size, units,
                 list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)), &variables, budget));
         }
         style
+    }
+
+    /// Compute what only boxes of their own have.
+    #[inline(never)]
+    fn finish_box(&self, style: &mut Style, parent: &Style, settled: &defaulting::Settled<'_>, variables: &custom_properties::Variables, units: glyph_units::Units<'_>, budget: &mut custom_properties::Budget) {
+        style.overflow = style.overflow.computed();
+        if let TabSize::Length(length) = style.tab_size.clone() {
+            style.tab_size = TabSize::Length(custom_properties::inherited_layout_length(sizing_math::resolve_viewport(length, units), style));
+        }
+        let window = |value: &mut Length| if value.waits() { *value = sizing_math::resolve_viewport(std::mem::replace(value, Length::Auto), units); };
+        for value in [&mut style.width, &mut style.height, &mut style.min_width, &mut style.min_height, &mut style.flex_basis] { window(value); }
+        style.max_width.iter_mut().chain(&mut style.max_height).chain(&mut style.gap).chain(&mut style.inset).chain(&mut style.scroll_margin).chain(&mut style.scroll_padding)
+            .chain(&mut style.border_spacing).for_each(window);
+        // Without an allowance the tracks stay as they are written.
+        let _refused = grid_tracks::computed(style, units, budget);
+        text_decoration::computed(style, units);
+        text_emphasis::computed(style);
+        text_shadow::computed(style, units);
+        text_overflow::computed(style, units);
+        if matches!(style.height, Length::Em(_) | Length::Rem(_)) {
+            if let Some(height) = style.height.resolve(0., style.font_size, style.root_font_size) { style.height = Length::Px(height); }
+        }
+        let (font, root) = (style.font_size, style.root_font_size);
+        let mut moved = |name: &str, parent: &Transform| {
+            let declarations = settled.list.iter().rev().filter(|(_, declaration)| declaration.name == name).map(|(priority, declaration)| (*declaration, priority.1));
+            translate::cascade_property(parent.clone(), true, font, root, declarations, variables, budget, name == "translate", units).0
+        };
+        style.transform = moved("transform", &parent.transform);
+        style.translate = moved("translate", &parent.translate);
     }
 }
 

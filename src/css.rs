@@ -101,6 +101,8 @@ pub(crate) mod text_shadow;
 pub(crate) mod text_emphasis;
 #[path = "css_ruby.rs"]
 pub(crate) mod ruby;
+#[path = "css_generated_content.rs"]
+pub(crate) mod generated_content;
 #[path = "css_text_overflow.rs"]
 pub(crate) mod text_overflow;
 #[path = "css_initial_letter.rs"]
@@ -722,7 +724,8 @@ pub enum LineHeight {
 pub struct Style {
     pub display: Display,
     /// Empty block ::before with a supported top padding, resolved in layout.
-    pub before_block_padding_top: Option<Length>,
+    pub(crate) content: generated_content::Own,
+    pub(crate) quotes: generated_content::Quotes,
     pub(crate) display_alias:Option<&'static str>,
     /// The display of the nearest box: its own, or for `contents` the one of
     /// the element around it.
@@ -730,7 +733,6 @@ pub struct Style {
     pub(crate) float:FloatSide,
     pub(crate) clear:FloatSide,
     /// The `clear` of an empty block `::after`.
-    pub(crate) after_clear:FloatSide,
     pub(crate) skip_contents: bool,
     pub position: Position,
     /// A non-none identity translation still establishes a containing block.
@@ -871,11 +873,11 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             display: Display::Inline,
-            before_block_padding_top: None,
+            content: None,
+            quotes: generated_content::Quotes::Auto,
             display_alias:None,
             float:FloatSide::None,
             clear:FloatSide::None,
-            after_clear:FloatSide::None,
             box_around: Display::Inline,
             skip_contents: false,
             position: Position::Static,
@@ -1006,6 +1008,8 @@ impl Style {
             underlining: parent.underlining.clone(),
             emphasis: parent.emphasis.clone(),
             shadows: parent.shadows.clone(),
+            content: None,
+            quotes: parent.quotes.clone(),
             line_ends: None,
             font_choice: parent.font_choice,
             font_settings: parent.font_settings.clone(),
@@ -1526,7 +1530,9 @@ fn cascade_pass(
     let quirks = selector_names::quirks(doc);
     let mut margin_edges = margin_quirks::Edges::default();
     let mut matched: Vec<shared_styles::Match> = Vec::new();
-    let after_clears = rules.iter().any(float::clears_after);
+    let has_boxes = [SelectorTarget::Before, SelectorTarget::After].map(|target| on_lines.is_none() && rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == target)));
+    let gives_content: Vec<bool> = if has_boxes == [false; 2] { Vec::new() } else { rules.iter().map(|rule| rule.declarations.iter().any(|declaration| declaration.name == "content")).collect() };
+    let mut asked_boxes: Vec<generated_content::AskedBoxes> = Vec::new();
     let has_letters = rules.iter().any(|rule| rule.selectors.iter().any(|selector| matches!(selector.target, SelectorTarget::FirstLetter | SelectorTarget::Prefix | SelectorTarget::Suffix)));
     let mut first_letters: Vec<pseudo_elements::AskedLetter> = Vec::new();
     let has_lines = on_lines.is_none() && rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == SelectorTarget::FirstLine));
@@ -1617,7 +1623,8 @@ fn cascade_pass(
         matched.clear();
         let mut letter_rules: [Vec<(usize, (u16, u16, u16))>; 3] = Default::default();
         let mut line_rules = Vec::new();
-        let candidates = if let Some(indexed) = prepared.rule_candidates() {
+        let mut box_rules: [Vec<(usize, (u16, u16, u16))>; 2] = Default::default();
+        let candidates = if let Some(indexed) = prepared.rule_candidates().filter(|_| !generated_content::quotation(doc, index)) {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
         } else { rule_candidates::Candidates::All(0..rules.len()) };
         for (candidate, order) in candidates.enumerate() {
@@ -1641,14 +1648,12 @@ fn cascade_pass(
                 .filter(|selector| matches_selector(selector, index, &match_context, &mut rule_budget))
                 .map(|selector| selector.specificity)
                 .max();
-            let before_specificity = rule.selectors.iter()
-                .filter(|selector| selector.target==SelectorTarget::Before)
-                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::Before))
-                .map(|selector| selector.specificity).max();
-            let after_specificity = if !after_clears { None } else { rule.selectors.iter()
-                .filter(|selector| selector.target==SelectorTarget::After)
-                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::After))
-                .map(|selector| selector.specificity).max() };
+            let mut box_specificity = [None; 2];
+            for ((own, target), _) in box_specificity.iter_mut().zip([SelectorTarget::Before, SelectorTarget::After]).zip(has_boxes).filter(|(_, has)| *has) {
+                *own = rule.selectors.iter().filter(|selector| selector.target == target)
+                    .filter(|selector| matches_selector_target(selector, index, &match_context, &mut rule_budget, target))
+                    .map(|selector| selector.specificity).max();
+            }
             // The letter with its punctuation, and the punctuation on each side.
             let mut letter_specificity = [None; 3];
             if has_letters {
@@ -1671,9 +1676,11 @@ fn cascade_pass(
             if budget == 0 { complete = false; }
             for (rules, specificity) in letter_rules.iter_mut().zip(letter_specificity) { if let Some(specificity) = specificity { rules.push((order, specificity)); } }
             if let Some(specificity) = line_specificity { line_rules.push((order, specificity)); }
-            if specificity.is_some() || before_specificity.is_some() || after_specificity.is_some() {
-                matched.push((order, specificity, [before_specificity, after_specificity]));
-            }
+            for (rules, specificity) in box_rules.iter_mut().zip(box_specificity) { if let Some(specificity) = specificity { rules.push((order, specificity)); } }
+            if let Some(specificity) = specificity { matched.push((order, specificity)); }
+        }
+        if on_lines.is_none() && (generated_content::quotation(doc, index) || box_rules.iter().flatten().any(|&(rule, _)| gives_content[rule])) {
+            asked_boxes.push((index, box_rules));
         }
         if !line_rules.is_empty() { first_lines.push(pseudo_elements::Asked { block: index, rules: line_rules }); }
         if letter_rules.iter().any(|rules| !rules.is_empty()) { first_letters.push((index, letter_rules)); }
@@ -1774,7 +1781,7 @@ fn cascade_pass(
         if node.namespace == crate::html::Namespace::Html { style.direction_scope = text_direction::scope(doc, index, tag); }
         vertical_align::elements(&mut style, &parent, doc, index, tag);
         // `revert` goes back to the look that the element has up to here.
-        let resets = matched.iter().any(|&(order, own, _)| own.is_some() && rules[order].resets)
+        let resets = matched.iter().any(|&(order, _)| rules[order].resets)
             || doc.attr(index, "style").is_some_and(|text| text.contains('\\') || defaulting::mentions(text)
                 || text.as_bytes().windows(3).any(|part| part.eq_ignore_ascii_case(b"all")));
         let mut own_look = resets.then(|| style.clone());
@@ -1878,13 +1885,11 @@ fn cascade_pass(
             }
         }
         let mut applicable = Vec::new();
-        let mut before_applicable = Vec::new();
-        let mut after_applicable = Vec::new();
         let mut has_transform = false;
         let (mut has_direction, mut has_writing) = (false, false);
-        for &(order, specificity, [before_specificity, after_specificity]) in &matched {
+        for &(order, specificity) in &matched {
             let rule = &rules[order];
-            if let Some(specificity) = specificity {
+            {
                 if let Some(meter) = meter.as_deref_mut() {
                     meter.work(rule.declarations.len())?;
                     meter.copies(rule.declarations.len().saturating_mul(128))?;
@@ -1904,23 +1909,6 @@ fn cascade_pass(
                         declaration,
                     ));
                 }
-            }
-            if let Some(specificity) = before_specificity {
-                if let Some(meter) = meter.as_deref_mut() {
-                    meter.work(rule.declarations.len())?;
-                    meter.copies(rule.declarations.len().saturating_mul(128))?;
-                }
-                for (declaration_order,declaration) in rule.declarations.iter().enumerate() {
-                    if matches!(declaration.name.as_str(),"content"|"display"|"padding-top"|"all") {
-                        before_applicable.push(((declaration.important,specificity,order,declaration_order),declaration));
-                    }
-                }
-            }
-            if let Some(specificity) = after_specificity {
-                if let Some(meter) = meter.as_deref_mut() { meter.work(rule.declarations.len())?; meter.copies(rule.declarations.len().saturating_mul(128))?; }
-                after_applicable.extend(rule.declarations.iter().enumerate()
-                    .filter(|(_, declaration)| matches!(declaration.name.as_str(), "content" | "display" | "clear" | "all"))
-                    .map(|(at, declaration)| ((declaration.important, specificity, order, at), declaration)));
             }
         }
         if let Some(meter) = meter.as_deref_mut() { meter.source(doc.attr(index, "style").map_or(0, str::len))?; }
@@ -2444,6 +2432,7 @@ fn cascade_pass(
         text_emphasis::computed(&mut style);
         text_shadow::computed(&mut style, units);
         text_overflow::computed(&mut style, units);
+        generated_content::computed(&mut style, &parent, parents[index].and_then(|parent| parents[parent]).and_then(|around| computed[around].language).or(parent.language));
         // Height inherits its computed length, not a parent's em/rem token.
         // Percentages and auto retain their containing-block/used-value role.
         if matches!(style.height, Length::Em(_) | Length::Rem(_)) {
@@ -2534,38 +2523,6 @@ fn cascade_pass(
             opacities.try_reserve(1).map_err(|_| "Opacity snapshot reservation failed.")?;
             opacities.insert(index, status.opacity.then_some(style.opacity));
         }
-        if !before_applicable.is_empty() {
-            if let Some(meter)=meter.as_deref_mut() {
-                let count=before_applicable.len();
-                meter.work(count.saturating_mul(usize::BITS as usize-count.leading_zeros() as usize))?;
-            }
-            before_applicable.sort_by_key(|&(priority,_)| {
-                let layer=rules[priority.2].layer;
-                let rank=if priority.0 {usize::MAX-layer}else{layer};
-                (priority.0,rank,priority.1,priority.2,priority.3)
-            });
-            let (mut content,mut display,mut padding_top)=(None,None,None);
-            for (_,declaration) in before_applicable {
-                match declaration.name.as_str() {
-                    "all"=>(content,display,padding_top)=(None,None,None),
-                    "content"=>content=Some(matches!(declaration.value.trim(),"\"\""|"''")),
-                    "display"=>display=Some(declaration.value.trim().eq_ignore_ascii_case("block")),
-                    "padding-top"=>padding_top=Some(parse_length(declaration.value.trim(),false,false)),
-                    _=>{}
-                }
-            }
-            if content==Some(true)&&display==Some(true) {
-                style.before_block_padding_top=padding_top.flatten();
-            }
-        }
-        if !after_applicable.is_empty() {
-            if let Some(meter)=meter.as_deref_mut() { meter.work(after_applicable.len().saturating_mul(16))?; }
-            after_applicable.sort_by_key(|&(priority,_)| {
-                let layer=rules[priority.2].layer;
-                (priority.0,if priority.0 {usize::MAX-layer}else{layer},priority.1,priority.2,priority.3)
-            });
-            style.after_clear = float::after_clear(after_applicable.into_iter().map(|(_, declaration)| declaration));
-        }
         if let Some(end) = style.align_end { style.align = if end == style.spacing_rtl { Align::Left } else { Align::Right }; }
         computed[index] = std::sync::Arc::new(style);
         if let Some(inputs) = inputs.filter(|_| complete) { shared.offer(inputs, &matched, index); }
@@ -2573,9 +2530,24 @@ fn cascade_pass(
     if on_lines.is_some() {
         return Ok(CascadeOutput { has_hover: false, styles: computed, computed_properties: ComputedProperties::new(Vec::new(), Vec::new(), complete, Vec::new(), Vec::new(), Vec::new(), false, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), HashMap::new()).with_sizes_of_fonts(fonts.asked()), stylesheet_cache: None });
     }
+    let mut generated = Vec::new();
+    if !asked_boxes.is_empty() {
+        let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own };
+        generated = sources.generated(&asked_boxes, &mut variable_budget, |work| {
+            if let Some(meter) = meter.as_deref_mut() { meter.work(work) } else if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work) } else { Ok(()) }
+        })?;
+    }
+    // First letters and first lines are looked for in generated text too.
+    let extended = if generated.is_empty() || first_letters.is_empty() && first_lines.is_empty() { None } else {
+        if let Some(meter) = meter.as_deref_mut() {
+            meter.work(doc.nodes.len())?;
+            meter.copies(doc.nodes.iter().fold(0usize, |sum, node| sum.saturating_add(crate::scripting::layout_node_bytes(node))))?;
+        }
+        Some(generated_content::Extended::new(doc, &generated, &parents, &computed, &variables)?)
+    };
     let (mut lines, mut over, mut sized) = (first_line::FirstLines::default(), None, false);
     if !first_lines.is_empty() {
-        let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own };
+        let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own }.over(extended.as_ref());
         let found = sources.lines(&first_lines, &mut variable_budget, |work| {
             if let Some(meter) = meter.as_deref_mut() { meter.work(work) } else if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work) } else { Ok(()) }
         })?;
@@ -2584,12 +2556,15 @@ fn cascade_pass(
             let pass = first_line::Pass { sheets: prepared, wanted: &found.wanted, given: &found.given };
             let on_lines = cascade_pass(doc, external, checked, surroundings, meter.as_deref_mut(), transform_meter.as_deref_mut(), None, false, Some(&pass))?;
             (complete, sized) = (complete && on_lines.computed_properties.is_complete(), on_lines.computed_properties.sized_by_fonts());
-            lines = found.with(&on_lines.styles);
-            if !first_letters.is_empty() { over = Some(found.over(&lines, &computed)); }
+            let mut on_lines = on_lines.styles;
+            if extended.is_some() { sources.generated_on_lines(&asked_boxes, &generated, &found, &mut on_lines, &mut variable_budget); }
+            lines = found.with(&on_lines);
+            if !first_letters.is_empty() { over = Some(found.over(&lines, sources.styles)); }
         }
     }
     let first_letters = if first_letters.is_empty() { Vec::new() } else {
-        let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: over.as_deref().unwrap_or(&computed), variables: &variables, fonts: &fonts, window: environment, root: root_own };
+        let mut sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own }.over(extended.as_ref());
+        if let Some(over) = &over { sources.styles = over; }
         sources.letters(&first_letters, &mut variable_budget, |work| {
             if let Some(meter) = meter.as_deref_mut() { meter.work(work) } else if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work) } else { Ok(()) }
         })?
@@ -2603,6 +2578,7 @@ fn cascade_pass(
         known.then_some(style.transform.clone())
     }).collect();
     has_transform_geometry |= individual_translates.values().any(|value| value.is_none());
+    has_transform_geometry |= generated.iter().any(|made| !made.style.transform.is_none() || !made.style.translate.is_none());
     if has_transform_declarations {
         has_transform_geometry |= !complete;
     }
@@ -2625,9 +2601,9 @@ fn cascade_pass(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,decoration:(style.decoration.clone(),style.underlining.clone()),emphasis:style.emphasis.clone(),shadows:style.shadows.clone(),line_ends:style.line_ends.clone(),initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{content:style.content.clone(),quotes:style.quotes.clone(),font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,decoration:(style.decoration.clone(),style.underlining.clone()),emphasis:style.emphasis.clone(),shadows:style.shadows.clone(),line_ends:style.line_ends.clone(),initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
-    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
+    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines).with_generated(generated), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
 }
 
 fn user_agent(style: &mut Style, tag: &str, link: bool) {

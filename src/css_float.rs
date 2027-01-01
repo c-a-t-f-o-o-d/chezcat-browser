@@ -75,26 +75,3 @@ pub(super) fn hints(style: &mut Style, doc: &Document, node: usize, tag: &str) {
         _ => {}
     }
 }
-
-/// Whether the rule lets an `::after` box clear floats.
-pub(super) fn clears_after(rule: &Rule) -> bool {
-    rule.selectors.iter().any(|selector| selector.target == SelectorTarget::After)
-        && rule.declarations.iter().any(|declaration| declaration.name == "clear")
-}
-
-/// The sides that an `::after` box clears, from its declarations in the order
-/// of the cascade. Its content is not drawn, so it is an empty block.
-pub(super) fn after_clear<'a>(declarations: impl Iterator<Item = &'a Declaration>) -> Side {
-    let (mut content, mut block, mut clear) = (false, false, Side::None);
-    for declaration in declarations {
-        let value = declaration.value.trim().to_ascii_lowercase();
-        match declaration.name.as_str() {
-            "all" => (content, block, clear) = (false, false, Side::None),
-            "content" => content = !matches!(value.as_str(), "none" | "normal" | "initial" | "inherit" | "unset" | "revert" | "revert-layer"),
-            "display" => block = display::parse(&value).is_some_and(|(display, _)| matches!(display, Display::Block | Display::Table | Display::Flex | Display::Grid)),
-            "clear" => clear = Side::parse("clear", &value).unwrap_or(Side::None),
-            _ => {}
-        }
-    }
-    if content && block { clear } else { Side::None }
-}

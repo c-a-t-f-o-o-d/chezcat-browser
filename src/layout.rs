@@ -782,6 +782,10 @@ pub struct ViewportLayout {
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
     raw_hits: Vec<HitRegion>,
+    /// The elements of the generated boxes and their texts. These have the
+    /// numbers behind all nodes of the document, which texts and paint name
+    /// too. The flag is for those behind the content.
+    made: Vec<(usize, bool)>,
     /// Pointer targets inside each painted inline SVG.
     pub(crate) drawings: HashMap<usize, std::sync::Arc<crate::image::Drawing>>,
     /// The HTML inside each inline SVG.
@@ -1043,6 +1047,7 @@ impl ViewportLayout {
         // chunk vector for each step. The raw bounds still restore clipped hits.
         if self.hits.len() != self.raw_hits.len() {
             self.hits = self.raw_hits.clone();
+            for hit in &mut self.hits { if let Some(&home) = hit.node.checked_sub(self.geometry.border_rects.len()).and_then(|made| self.made.get(made)) { hit.node = home.0; } }
         }
         for (index, source) in self.raw_hits.iter_mut().enumerate() {
             if !self.fixed_hits[index] { source.shift(delta, 0); }
@@ -1237,7 +1242,8 @@ impl ViewportLayout {
             .get(&node).copied().unwrap_or(0);
         let delta = previous.saturating_sub(offset);
         if delta == 0 { return Ok(false); }
-        let mut descendants = vec![false; doc.nodes.len()];
+        let count = doc.nodes.len().max(self.scroll_parents.len());
+        let mut descendants = vec![false; count];
         let mut stack = doc.nodes[node].children.clone();
         while let Some(child) = stack.pop() {
             if child >= descendants.len() || descendants[child] { continue; }
@@ -1246,6 +1252,14 @@ impl ViewportLayout {
             }
             descendants[child] = true;
             stack.extend_from_slice(&doc.nodes[child].children);
+        }
+        // Background pictures of generated boxes have numbers of their own.
+        let mut pictures = HashMap::new();
+        for (at, &(element, after)) in self.made.iter().enumerate() { pictures.entry(css::generated_content::Generated::picture(element, after)).or_insert(doc.nodes.len() + at); }
+        let owner_of = |node: usize| pictures.get(&node).copied().unwrap_or(node);
+        // A generated box is inside of its element, whatever number it has.
+        for made in doc.nodes.len()..count {
+            descendants[made] = self.scroll_parents[made].is_some_and(|parent| parent == node || descendants[parent]);
         }
         for (index, run) in self.runs.iter_mut().enumerate() {
             if !self.fixed_runs[index] && descendants.get(run.node).copied().unwrap_or(false) {
@@ -1265,7 +1279,7 @@ impl ViewportLayout {
                 | PaintItem::HitBox { node, .. } => *node,
                 PaintItem::Text(_) | PaintItem::Control(_) => continue,
             };
-            if !descendants.get(owner).copied().unwrap_or(false) { continue; }
+            if !descendants.get(owner_of(owner)).copied().unwrap_or(false) { continue; }
             match item {
                 PaintItem::Rect { x, y, .. } | PaintItem::RoundedRect { x, y, .. }
                 | PaintItem::Background { x, y, .. } | PaintItem::Image { x, y, .. }
@@ -1293,15 +1307,15 @@ impl ViewportLayout {
                 && self.used_overflow(&self.computed_properties, index).ok().flatten()
                     .is_some_and(|overflow| overflow.clips_x() || overflow.clips_y()));
         if moving_clip {
-            let mut clips: Vec<Option<ClipRect>> = vec![None; doc.nodes.len()];
-            let mut ready = vec![false; doc.nodes.len()];
-            let mut boundaries: Vec<Option<Option<ClipRect>>> = vec![None; doc.nodes.len()];
+            let mut clips: Vec<Option<ClipRect>> = vec![None; count];
+            let mut ready = vec![false; count];
+            let mut boundaries: Vec<Option<Option<ClipRect>>> = vec![None; count];
             let mut chain = Vec::new();
             for (index, &child) in descendants.iter().enumerate() {
                 if !child || ready[index] { continue; }
                 let mut current = index;
-                for _ in 0..doc.nodes.len() {
-                    if current >= doc.nodes.len() || ready[current] { break; }
+                for _ in 0..count {
+                    if current >= count || ready[current] { break; }
                     chain.push(current);
                     let Some(parent) = self.clip_parents.get(current).copied().flatten() else { break; };
                     if parent == current { break; }
@@ -1309,7 +1323,7 @@ impl ViewportLayout {
                 }
                 while let Some(node) = chain.pop() {
                     let clip = self.clip_parents.get(node).copied().flatten()
-                        .filter(|&parent| parent < doc.nodes.len())
+                        .filter(|&parent| parent < count)
                         .map(|parent| {
                             let inherited = clips[parent];
                             let boundary = if let Some(cached) = boundaries[parent] {
@@ -1339,6 +1353,7 @@ impl ViewportLayout {
                     PaintItem::Text(run) => self.runs[*run].node,
                     PaintItem::Control(control) => self.controls[*control].node,
                 };
+                let owner = owner_of(owner);
                 if descendants.get(owner).copied().unwrap_or(false) {
                     self.item_clips[index] = clips[owner];
                 }
@@ -1363,6 +1378,7 @@ impl ViewportLayout {
                 if horizontal { source.shift(delta, 0); } else { source.shift(0, delta); }
             }
             let mut hit = source.clone();
+            if let Some(&home) = hit.node.checked_sub(doc.nodes.len()).and_then(|made| self.made.get(made)) { hit.node = home.0; }
             if let Some(clip) = self.hit_clips[index] {
                 let area = ClipRect::new(hit.x, hit.y, hit.width, hit.height).intersect(clip);
                 hit.x = area.left; hit.y = area.top;
@@ -2165,6 +2181,7 @@ fn format_in(
         target_nodes: Vec::new(),
         hits: Vec::new(),
         raw_hits: Vec::new(),
+        made: Vec::new(),
         drawings: HashMap::new(),
         foreign: HashMap::new(),
         hit_clips: Vec::new(),
