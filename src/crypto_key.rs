@@ -52,6 +52,9 @@ pub(crate) mod webcrypto_digest;
 #[path = "crypto_webcrypto_hkdf.rs"]
 pub(crate) mod webcrypto_hkdf;
 
+#[path = "crypto_webcrypto_pbkdf2.rs"]
+pub(crate) mod webcrypto_pbkdf2;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum KeyType { Public, Private, Secret }
 
