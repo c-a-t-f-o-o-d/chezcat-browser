@@ -87,3 +87,23 @@ fn boxes_with_hidden_content_do_not_follow_the_wheel() {
         assert_eq!((app.page.nested_scrolls().is_empty(), app.scroll > 0), (!moves, !moves), "{overflow}");
     }
 }
+
+#[test]
+fn a_page_as_high_as_the_window_has_no_bar() {
+    let mut app = plain("margin:0");
+    for (body, rest) in [
+        ("<div style='height:100vh;text-shadow:0 9px red'>text</div>", 0),
+        ("<div style='height:100vh'></div><div style='height:7px'></div>", 7),
+        ("<div style='height:100vh'><p style='position:absolute;bottom:0;margin:0;text-decoration:underline 40px'>text</p></div>", 0),
+    ] {
+        app.raw = format!("<!DOCTYPE html><body style='margin:0'>{body}</body>");
+        app.document = html::parse(&app.raw);
+        for zoom in [1.0, 1.5] {
+            app.set_zoom(zoom);
+            app.reflow();
+            let rest = (rest as f32 * zoom).round() as i32;
+            assert!((app.max_scroll() - rest).abs() <= i32::from(rest != 0), "{body} {zoom}: {}", app.max_scroll());
+            assert_eq!(app.has_scrollbar(), rest != 0, "{body} {zoom}");
+        }
+    }
+}

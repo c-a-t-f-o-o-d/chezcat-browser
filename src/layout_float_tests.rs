@@ -86,7 +86,7 @@ fn a_box_with_its_own_flow_holds_its_floats_and_avoids_others() {
     // The page holds the floats of the body.
     let (_, page) = page(BOXES, "<i style='height:900px'></i>x");
     // The page adds 16 pixels below its content.
-    assert_eq!(page.height, 916);
+    assert_eq!(page.height, 900);
 }
 
 /// https://www.w3.org/TR/2011/REC-CSS2-20110607/visuren.html#flow-control

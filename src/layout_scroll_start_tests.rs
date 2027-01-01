@@ -139,7 +139,10 @@ fn a_scrolling_area_goes_from_the_start_of_its_box() {
     for (style, content, across, down) in [
         ("", wide, (500, (0, 400)), (50, (0, 0))),
         ("direction:rtl", wide, (500, (-400, 0)), (50, (0, 0))),
-        ("direction:rtl;padding:0 10px", wide, (510, (-390, 0)), (50, (0, 0))),
+        ("direction:rtl;padding:0 10px", wide, (520, (-400, 0)), (50, (0, 0))),
+        ("padding:0 10px 0 7px", wide, (517, (0, 400)), (50, (0, 0))),
+        ("padding:0 10px;white-space:nowrap", "aaaaaaaaaa <b>aaaaaaaaaa</b>", (272, (0, 152)), (50, (0, 0))),
+        ("display:flex;padding:0 10px", &row, (620, (0, 500)), (50, (0, 0))),
         ("direction:rtl;white-space:nowrap", "aaaaaaaaaa aaaaaaaaaa", (252, (-152, 0)), (50, (0, 0))),
         ("white-space:nowrap", "aaaaaaaaaa aaaaaaaaaa", (252, (0, 152)), (50, (0, 0))),
         ("display:flex", &row, (600, (0, 500)), (50, (0, 0))),

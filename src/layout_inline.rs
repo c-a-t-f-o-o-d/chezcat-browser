@@ -250,16 +250,17 @@ impl Engine<'_> {
                 || border.iter().any(|width| *width > 0)
                 || ((link.is_some() || self.active_label.is_some())
                     && padding.iter().any(|n| *n > 0)));
-        let own = if decorated || self.doc.scripting_enabled {
+        let edges: [i32; 4] = std::array::from_fn(|i| padding[i] + border[i]);
+        let own = if decorated || self.doc.scripting_enabled || edges != [0; 4] {
             let (ascent, descent) = self.font_metrics(style);
             line_boxes::Own { stand, ascent, descent }
         } else { line_boxes::Own::default() };
-        if self.doc.scripting_enabled && start < self.atoms.len() && !self.finished()
+        if (self.doc.scripting_enabled || edges != [0; 4]) && start < self.atoms.len() && !self.finished()
             && self.doc.nodes[index].namespace == crate::html::Namespace::Html
         {
             self.text_inline_boxes.push(TextInlineBox {
                 node: index,
-                edges: std::array::from_fn(|i| padding[i] + border[i]),
+                edges,
                 own,
             });
         }

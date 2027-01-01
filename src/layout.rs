@@ -253,15 +253,6 @@ fn overflow_clip(mut padding: ClipRect, overflow: css::Overflow) -> Option<ClipR
     Some(padding)
 }
 
-fn clipped_bottom(bounds: ClipRect, clip: Option<ClipRect>) -> Option<i32> {
-    // Preserve zero-width layout extents when they are not clipped.
-    let Some(clip) = clip else {
-        return Some(bounds.bottom);
-    };
-    let area = bounds.intersect(clip);
-    (area.left < area.right && area.top < area.bottom).then_some(area.bottom)
-}
-
 #[derive(Clone, Copy, Default)]
 struct Intrinsic {
     preferred: i32,
@@ -429,7 +420,6 @@ struct Pending {
     /// Whether `x` is the right side of the place and `y` the lower one.
     from_end: [bool; 2],
     fixed: bool,
-    placed_bounds: Option<ClipRect>,
 }
 
 #[derive(Clone, Copy)]
@@ -1808,6 +1798,8 @@ struct Engine<'a> {
     drawn: usize,
     // Inline formatting establishes a box even when fragment dimensions are unavailable.
     inline_boxes: Vec<bool>,
+    /// The inline elements with text that have padding or a border, and all
+    /// others too if a script can ask for them.
     text_inline_boxes: Vec<TextInlineBox>,
     /// Edges of inline elements in others, by the boxes that they stand beside.
     inner_edges: Vec<inline_edges::Inner>,
@@ -2465,65 +2457,9 @@ fn format_in(
     engine.layout.rendered_summaries = disclosure_summaries;
     engine.prepare_opacity(budget.as_deref_mut())?;
     check()?;
-    let atom_clips = engine.clip_overflow();
-    // Flex children may move up as well as down after their single paint pass.
-    // Recompute the final extent instead of retaining intermediate coordinates.
-    let painted_bottom = engine
-        .atoms
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !engine.layout.fixed_hits[*index])
-        .filter_map(|(index, atom)| {
-            clipped_bottom(ClipRect::new(atom.x, atom.y, atom.width, atom.height), atom_clips[index])
-        })
-        .chain(
-            engine
-                .boxes
-                .by_node()
-                .filter(|(node, _)| !fixed_boxes[*node])
-                .filter_map(|(node, b)| {
-                    let bounds = ClipRect::new(
-                        b.x,
-                        b.y,
-                        b.width + b.padding[1] + b.padding[3] + b.border[1] + b.border[3],
-                        b.height + b.padding[0] + b.padding[2] + b.border[0] + b.border[2],
-                    );
-                    clipped_bottom(bounds, engine.clips[node])
-                }),
-        )
-        .chain(
-            engine
-                .pending
-                .iter()
-                .filter(|pending| !pending.fixed)
-                .filter_map(|pending| {
-                    clipped_bottom(pending.placed_bounds?, engine.clips[pending.node])
-                }),
-        )
-        .chain(
-            engine
-                .decorations
-                .iter()
-                .filter(|decoration| !engine.decoration_layer(decoration.node).1)
-                .flat_map(|decoration| {
-                    decoration.items().into_iter().filter_map(|item| match item {
-                        PaintItem::Rect { x, y, width, height, .. }
-                        | PaintItem::RoundedRect { x, y, width, height, .. } => clipped_bottom(
-                            ClipRect::new(x, y, width, height),
-                            engine.clips[decoration.node],
-                        ),
-                        _ => None,
-                    })
-                }),
-        )
-        .max()
-        .unwrap_or(0);
-    engine.layout.height = engine
-        .flow
-        .y
-        .max(painted_bottom)
-        .saturating_add(16)
-        .clamp(16, MAX_HEIGHT);
+    engine.clip_overflow();
+    // Ink outside of the scrolling area cannot be reached and does not count.
+    engine.layout.height = engine.flow.y.max(engine.geometry.viewport_scroll_height).clamp(1, MAX_HEIGHT);
     engine.finish_decorations();
     if !engine.order_explicit_stacking(budget.as_deref_mut())? {
         engine.order_positioned_paint(positioned_groups, budget.as_deref_mut())?;
@@ -2949,8 +2885,6 @@ impl<'a> Engine<'a> {
                 }
                 ancestor = self.parents[parent];
             }
-            self.pending[cursor - 1].placed_bounds =
-                Some(ClipRect::new(x, y, width.saturating_add(edges[0]), outer_height));
             self.styles[node] = own;
             self.positioning = previous_positioning;
             self.active_label = previous_label;
@@ -3523,7 +3457,6 @@ impl<'a> Engine<'a> {
                         y: self.here(),
                         from_end: [self.flow.rtl, false],
                         fixed,
-                        placed_bounds: None,
                     });
                     self.wait(margins::Waiting::Positioned(self.pending.len() - 1));
                 } else {
@@ -4036,7 +3969,7 @@ mod tests {
     fn overflow_collapsed_content_has_no_paint_hit_or_scroll_extent() {
         let source = "<body style='margin:0'><div style='max-height:0;overflow:hidden'><a href=hidden>Hidden</a><input name=q><div style='height:3000px;background:red'>Long</div></div><div style='height:20px;background:blue'>After</div></body>";
         let page = layout(&parse(source), 400);
-        assert_eq!(page.height, 36);
+        assert_eq!(page.height, 20);
         assert_eq!(rectangle(&page, 0x0000ff), (0, 0, 400, 20));
         let hidden = page
             .runs
@@ -4529,7 +4462,8 @@ mod tests {
         let doc = parse("<body style='margin:0'><span style='position:relative;top:100px;padding-bottom:40px;border-bottom:2px solid blue;background:red'>A</span></body>");
         let page = layout(&doc, 400);
         let background = rectangle(&page, 0xff0000);
-        assert!(page.height >= background.1 + background.3 + 16);
+        // The line below the padding counts too.
+        assert_eq!(page.height, background.1 + background.3);
     }
 
     #[test]
@@ -4569,7 +4503,7 @@ mod tests {
         let mut page = build_viewport(&doc, 500, 300, 1.0, &HashMap::new(), &HashMap::new());
         assert_eq!(rectangle(&page, 0x0000ff), (390, 200, 100, 80));
         assert_eq!(rectangle(&page, 0xff0000), (480, 270, 10, 10));
-        assert_eq!(page.height, 2036);
+        assert_eq!(page.height, 2020);
         let run = page
             .runs
             .iter()
@@ -4710,7 +4644,7 @@ mod tests {
         assert_eq!(bounds, (133, 53, 60, 40));
         assert_eq!(page.link_at(134, 54), Some("image"));
         assert_eq!(page.link_at(127, 47), None);
-        assert_eq!(page.height, 116);
+        assert_eq!(page.height, 100);
     }
 
     #[test]

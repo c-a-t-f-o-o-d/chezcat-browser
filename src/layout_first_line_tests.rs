@@ -134,7 +134,7 @@ fn the_height_of_a_first_line_is_its_own() {
         let doc = document(&format!("p{{width:40px}}p::first-line{{{rule}}}"), "<p>abc def ghi</p>");
         let layout = page(&doc, 1.);
         assert_eq!(layout.runs.iter().map(|run| run.y).collect::<Vec<_>>(), tops, "{rule}");
-        assert_eq!(layout.height - 16, height, "{rule}");
+        assert_eq!(layout.height, height, "{rule}");
     }
 }
 
