@@ -486,7 +486,6 @@ impl Runtime {
                 }
                 if name == "HTMLElement" {
                     self.define_described_members(prototype, window, name)?;
-                    self.define_host_attribute(prototype,window,"innerText","\0HTMLElement.get.innerText",Some("\0HTMLElement.set.innerText"))?;
                     self.define_host_attribute(prototype,window,"dataset","\0HTMLElement.get.dataset",None)?;
                     for &(key,get,set) in html_reflection_interface::ATTRIBUTES{self.define_host_attribute(prototype,window,key,get,Some(set))?;}
                     self.define_host_attribute(prototype, window, "contentEditable",
@@ -1943,6 +1942,7 @@ impl Runtime {
             }
             return Err(Fault::exception(kind,message));
         }
+        if let Some(operation) = host.scripted_assignment(handle, name) { return operation.run(self, handle, &[value], host).map(|_| ()); }
         // This native transaction owns its task allocation before publishing
         // selection. Avoid a generic mutation ticket that could fail afterward.
         host.native_operation_caller(self.native_access_caller

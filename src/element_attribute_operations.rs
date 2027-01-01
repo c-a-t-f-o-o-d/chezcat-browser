@@ -14,6 +14,8 @@ pub(crate) use focus::{FocusOptions, FOCUS_OPTIONS};
 #[path = "fragment_operations.rs"]
 mod fragment;
 pub(crate) use fragment::FragmentStep;
+#[path = "rendered_text_operations.rs"]
+mod rendered_text;
 
 /// An operation of a described interface that the engine runs.
 #[derive(Clone, Copy)]

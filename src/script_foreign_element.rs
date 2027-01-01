@@ -58,8 +58,12 @@ pub(super) static HTML: Interface<Handles> = Interface {
     is: |bridge, object| bridge.html_reflection_receiver(object),
     constructor: None,
     mixins: &[&FOCUS],
-    members: &[flag("inert", |bridge, object, _| bridge.foreign_attribute(object, "inert").map(|value| Value::Bool(value.is_some())),
-        |bridge, object, args| bridge.set_foreign_attribute(object, "inert", args[0].truthy().then(String::new)))],
+    members: &[
+        flag("inert", |bridge, object, _| bridge.foreign_attribute(object, "inert").map(|value| Value::Bool(value.is_some())),
+            |bridge, object, args| bridge.set_foreign_attribute(object, "inert", args[0].truthy().then(String::new))),
+        Member::attribute("innerText", Type::DomStringNullEmpty, method(readable, |bridge, object, _| bridge.rendered_text(object)), scripted(ScriptedOperation::SET_INNER_TEXT)),
+        Member::attribute("outerText", Type::DomStringNullEmpty, method(readable, |bridge, object, _| bridge.rendered_text(object)), scripted(ScriptedOperation::SET_OUTER_TEXT)),
+    ],
     live: LiveProperties::NONE,
 };
 

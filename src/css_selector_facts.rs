@@ -135,7 +135,7 @@ pub(super) struct Known {
 /// The language of a document: that of its last `meta` element for it, or else
 /// that of its response.
 /// https://html.spec.whatwg.org/multipage/dom.html#language
-pub(super) fn default_language(doc: &Document) -> &str {
+pub(crate) fn default_language(doc: &Document) -> &str {
     let connected = |mut node: usize| {
         while let Some(parent) = doc.nodes.parents().get(node).copied().flatten() {
             if doc.parked_template(parent) { return false; }

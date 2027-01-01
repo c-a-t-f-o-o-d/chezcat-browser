@@ -31,7 +31,7 @@ fn common_property(name: &str) -> bool {
         | "hidden" | "inert" | "accessKey" | "accessKeyLabel" | "autocapitalize" | "autocorrect"
         | "autofocus" | "tabIndex" | "contentEditable" | "isContentEditable" | "enterKeyHint"
         | "inputMode" | "draggable" | "spellcheck" | "writingSuggestions" | "nonce" | "style"
-        | "attributeStyleMap" | "computedStyleMap" | "dataset" | "innerText" | "outerText" | "click"
+        | "attributeStyleMap" | "computedStyleMap" | "dataset" | "click"
         | "focus" | "blur" | "popover" | "showPopover" | "hidePopover" | "togglePopover"
         | "headingOffset" | "headingReset" | "part"
     ) || script_interface_tables::describes("Element", name)
