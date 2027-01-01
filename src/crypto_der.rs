@@ -2603,6 +2603,8 @@ pub enum TeletexInitialCharacter {
     Ir87NonKanji { row: u8, cell: u8 },
     /// One ISO-IR 168 graphic, distinct from the earlier registration 87.
     Ir168 { row: u8, cell: u8 },
+    /// One assigned ISO-IR 150 Greek primary G0 graphic.
+    Ir150(u8),
     Ir102(u8),
     /// ISO-IR 102 position 5/15, associated with a following graphic.
     Ir102NonSpacingUnderline,
@@ -2692,7 +2694,17 @@ fn teletex_character_in_g0(
     g0: u8,
     g2: u8,
 ) -> Result<TeletexInitialCharacter, TeletexInitialError> {
-    if g0 == 87 && (0x21..=0x7e).contains(&byte) {
+    if g0 == 150 && (0x21..=0x7e).contains(&byte) {
+        if byte == 0x52 {
+            // The registration forbids sending 5/2 but requires a receiver to
+            // interpret it as capital sigma at 5/3.
+            Ok(TeletexInitialCharacter::Ir150(0x53))
+        } else if ir150_cell(byte) {
+            Ok(TeletexInitialCharacter::Ir150(byte))
+        } else {
+            Err(TeletexInitialError::Invalid("Unassigned ISO-IR 150 graphic.".into()))
+        }
+    } else if g0 == 87 && (0x21..=0x7e).contains(&byte) {
         Err(TeletexInitialError::Invalid("ISO-IR 87 graphic requires two bytes.".into()))
     } else if g0 == 6 && (0x21..=0x7e).contains(&byte) {
         Ok(TeletexInitialCharacter::Ir6(byte))
@@ -2797,6 +2809,12 @@ fn ir168_cell(row: u8, cell: u8) -> bool {
         || matches!((row, cell), (0x74, 0x25 | 0x26))
 }
 
+/// ISO-IR 150 pages 2-5: 90 assigned primary graphics in the 94-position G0 set.
+/// Position 5/2 shall not be sent; 5/10, 6/0 and 7/10 are vacant.
+fn ir150_cell(byte: u8) -> bool {
+    (0x21..=0x7e).contains(&byte) && !matches!(byte, 0x52 | 0x5a | 0x60 | 0x7a)
+}
+
 /// An IR107 partial-line start must meet the opposite function later on the
 /// same line, without repeating the starting function in between.
 fn validate_teletex_partial_lines(
@@ -2875,6 +2893,7 @@ fn validate_teletex_underlines(
             TeletexInitialCharacter::Ir87Kanji { .. } |
             TeletexInitialCharacter::Ir87NonKanji { .. } |
             TeletexInitialCharacter::Ir168 { .. } |
+            TeletexInitialCharacter::Ir150(_) |
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir103(_) |
             TeletexInitialCharacter::Ir156(_) => pending = false,
@@ -2976,6 +2995,7 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Ir87Kanji { .. } |
             TeletexInitialCharacter::Ir87NonKanji { .. } => Some(87),
             TeletexInitialCharacter::Ir168 { .. } => Some(168),
+            TeletexInitialCharacter::Ir150(_) => Some(150),
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir102NonSpacingUnderline => Some(102),
             _ => None,
@@ -2986,6 +3006,7 @@ pub fn encode_teletex_initial_candidate(
                     6 => &[0x1b, 0x28, 0x42],
                     87 => &[0x1b, 0x24, 0x42],
                     168 => &[0x1b, 0x26, 0x40, 0x1b, 0x24, 0x42],
+                    150 => &[0x1b, 0x28, 0x21, 0x40],
                     _ => &[0x1b, 0x28, 0x40],
                 };
                 if contents.len().checked_add(designation.len()).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
@@ -3109,6 +3130,7 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Ir87Kanji { .. } |
             TeletexInitialCharacter::Ir87NonKanji { .. } => unreachable!(),
             TeletexInitialCharacter::Ir168 { .. } => unreachable!(),
+            TeletexInitialCharacter::Ir150(byte) => *byte,
             TeletexInitialCharacter::Ir102(byte) => *byte,
             TeletexInitialCharacter::Ir102NonSpacingUnderline => 0x5f,
             TeletexInitialCharacter::Ir103(byte) => *byte,
@@ -3159,6 +3181,8 @@ pub fn teletex_initial_candidate_value(
             }
             let designation_len = if tlv.value.get(index..index + 3) == Some(&[0x1b, 0x26, 0x40]) {
                 6
+            } else if tlv.value.get(index..index + 3) == Some(&[0x1b, 0x28, 0x21]) {
+                4
             } else {
                 3
             };
@@ -3169,6 +3193,7 @@ pub fn teletex_initial_candidate_value(
                 [0x1b, 0x28, 0x40] => (0, 102),
                 [0x1b, 0x24, 0x42] => (0, 87),
                 [0x1b, 0x26, 0x40, 0x1b, 0x24, 0x42] => (0, 168),
+                [0x1b, 0x28, 0x21, 0x40] => (0, 150),
                 [0x1b, 0x2e, 0x52] => (2, 156),
                 [0x1b, 0x2a, 0x7e] => (2, 103),
                 _ => return Err(TeletexInitialError::UnsupportedTransfer),
@@ -3209,6 +3234,7 @@ pub fn teletex_initial_candidate_value(
             teletex_character_in_g0(byte, g0, g2)?
         };
         let g0_graphic = matches!(character, TeletexInitialCharacter::Ir6(_) |
+                                            TeletexInitialCharacter::Ir150(_) |
                                            TeletexInitialCharacter::Ir87Hiragana(_) |
                                             TeletexInitialCharacter::Ir87Katakana(_) |
                                             TeletexInitialCharacter::Ir87Greek(_) |
@@ -5768,6 +5794,67 @@ mod tests {
             vec![0x1b, 0x26, 0x40, 0x1b, 0x24, 0x42,
                  0x1b, 0x26, 0x40, 0x1b, 0x24, 0x42, 0x74, 0x25],
             vec![0x1b, 0x24, 0x42, 0x74, 0x25],
+        ] {
+            let mut frame = vec![0x14, contents.len() as u8];
+            frame.extend_from_slice(&contents);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(), "accepted {frame:?}");
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir150_greek_primary() {
+        let mut assigned = 0;
+        for byte in 0x21..=0x7e {
+            if !ir150_cell(byte) {
+                continue;
+            }
+            assigned += 1;
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir150(byte),
+            ] };
+            let frame = [0x14, 5, 0x1b, 0x28, 0x21, 0x40, byte];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        assert_eq!(assigned, 90);
+
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir150(0x41),
+            TeletexInitialCharacter::Ir150(0x53),
+            TeletexInitialCharacter::Ir102(b'A'),
+            TeletexInitialCharacter::Ir150(0x41),
+            TeletexInitialCharacter::Ir6(b'A'),
+        ] };
+        let frame = [0x14, 19, 0x1b, 0x28, 0x21, 0x40, 0x41, 0x53,
+                     0x1b, 0x28, 0x40, b'A', 0x1b, 0x28, 0x21, 0x40, 0x41,
+                     0x1b, 0x28, 0x42, b'A'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_invalid_ir150_and_normalizes_sigma_alias() {
+        let alias = [0x14, 5, 0x1b, 0x28, 0x21, 0x40, 0x52];
+        let sigma = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir150(0x53),
+        ] };
+        assert_eq!(decode_teletex_initial_candidate(&alias).unwrap(), sigma);
+        assert_eq!(encode_teletex_initial_candidate(&sigma).unwrap(),
+                   [0x14, 5, 0x1b, 0x28, 0x21, 0x40, 0x53]);
+        assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir150(0x52),
+        ] }).is_err());
+        for byte in [0x5a, 0x60, 0x7a] {
+            assert!(decode_teletex_initial_candidate(&[0x14, 5, 0x1b, 0x28, 0x21, 0x40, byte]).is_err());
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir150(byte),
+            ] }).is_err());
+        }
+        for contents in [
+            vec![0x1b, 0x28, 0x21],
+            vec![0x1b, 0x28, 0x21, 0x41, 0x41],
+            vec![0x1b, 0x28, 0x21, 0x40],
+            vec![0x1b, 0x28, 0x21, 0x40, 0x1b, 0x28, 0x21, 0x40, 0x41],
         ] {
             let mut frame = vec![0x14, contents.len() as u8];
             frame.extend_from_slice(&contents);
