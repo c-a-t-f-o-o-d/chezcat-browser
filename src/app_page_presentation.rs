@@ -727,6 +727,26 @@ impl CachedViewportCascade {
     }
 }
 
+/// The view and the document of a finished layout. Everything else that changes
+/// a layout, such as a new font, invalidates the geometry of the scripts.
+pub(super) struct LaidOut {
+    /// The view as the window has asked for it: its request and its revision.
+    view: (u64, u64),
+    key: CascadeDocumentKey,
+    /// What the window has got of it.
+    shown: shown_page::ShownPage,
+}
+
+impl LaidOut {
+    fn holds(&self, view: (u64, u64), page: &PageDocument, messages: &HashSet<usize>) -> bool {
+        self.view == view
+            && page.scripting.as_ref().is_some_and(crate::scripting::Page::shows_page)
+            && CascadeDocumentKey::read(page).is_some_and(|key| key == self.key)
+            && page.layout.as_ref().is_some_and(|layout| layout.control_states
+                .is_none_or(|states| states == crate::css::control_states::print(&page.forms, messages)))
+    }
+}
+
 fn next_cascade_request() -> u64 {
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
@@ -1236,6 +1256,18 @@ impl ViewportRequest {
                 CachedViewportCascade::capture(self.cascade_request, key, document, &fonts, cascade, crate::css::control_states::Controls::followed(&controls))
             });
         }
+        let svg_files = page.svg.wanted_files();
+        let mut scroll_request = None;
+        let mut scroll_x_request = None;
+        // The check before a password is filled in never trusts an old layout.
+        let plain = alternate.is_none() && !self.password_verification && svg.is_none()
+            && self.inspection.is_none() && self.scroll_fragment.is_none();
+        // Most turns of a page that loads change nothing that can be seen.
+        let view = (self.cascade_request, self.revision);
+        let kept = page.laid_out.take().filter(|last| plain && last.holds(view, page, &page.scripting.as_ref()
+            .map_or_else(Default::default, |realm| realm.controls_with_messages())));
+        let again = page.layout.clone().filter(|_| kept.is_some());
+        let (mut viewport, selected_style) = if let Some(layout) = again { (layout, None) } else {
         let (mut layout, mut selected_style) = layout::build_worker_viewport_with_style(
             document,
             raster.width - 12,
@@ -1296,9 +1328,6 @@ impl ViewportRequest {
                 &page.document, &self.styles, Some(&controls), crate::css::glyph_units::Surroundings { window: Some(self.environment), fonts: Some(&fonts) }, &mut budget, page.stylesheet_cache.as_ref(),
             )?.styles.get(node).map(|style| crate::css::Style::clone(style));
         }
-        let svg_files = page.svg.wanted_files();
-        let mut scroll_request = None;
-        let mut scroll_x_request = None;
         if let Some(realm) = page.scripting.as_mut() {
             let sizes = svg.as_ref().map_or(&self.natural_sizes, |turn| &turn.sizes).clone();
             if alternate.is_none() {
@@ -1317,14 +1346,17 @@ impl ViewportRequest {
                 }
             }
         }
-        let (mut viewport, cache) = layout.into_parts();
+        let (viewport, cache) = layout.into_parts();
         if alternate.is_none() { page.stylesheet_cache = cache; }
+        (Arc::new(viewport), selected_style)
+        };
+        const FRESH: &str = "a new layout has one owner";
         let fragment_scroll = self.scroll_fragment.as_ref().filter(|_| alternate.is_none())
             .map(|(fragment, part)| {
                 let indicated = part.map_or_else(|| crate::navigation::indicated_part(document, fragment, || {
                     if interrupt.is_cancelled() { Err("Document fragment selection cancelled.".into()) } else { Ok(()) }
                 }), Ok)?;
-                let result = super::fragment_place::show(&mut viewport, document, indicated, height, self.zoom);
+                let result = super::fragment_place::show(Arc::get_mut(&mut viewport).expect(FRESH), document, indicated, height, self.zoom);
                 let boxes = super::fragment_place::Boxes::of(&viewport);
                 match page.scripting.as_mut() { Some(realm) => boxes.tell(realm, document), None => page.boxes = boxes }
                 Ok::<_, String>((fragment.clone(), *part, result))
@@ -1333,7 +1365,7 @@ impl ViewportRequest {
         let around = super::inline_svg::Surroundings {
             document, forms: &page.forms, scripting: page.scripting.as_ref(), backgrounds: &eligible_backgrounds, fonts: &fonts,
         };
-        let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, &mut viewport, around, interrupt)).unwrap_or_default();
+        let inline_images = svg.as_mut().map(|turn| page.svg.finish(turn, Arc::get_mut(&mut viewport).expect(FRESH), around, interrupt)).unwrap_or_default();
         page.frames += 1;
         let frame_number = page.frames;
         let place = (raster.scroll_x, raster.scroll);
@@ -1346,7 +1378,8 @@ impl ViewportRequest {
         let requested = scroll_request.or(self.resolved_scroll.get()).or(unseen.map(|unseen| unseen.to.1)).unwrap_or(raster.scroll);
         let (find_matches, find_index, scroll) = self.find.resolve(&viewport, height, requested, interrupt)?;
         self.resolved_scroll.set(Some(scroll));
-        viewport.set_scroll(scroll);
+        // A layout that is shown again stands at this place already.
+        if let Some(layout) = Arc::get_mut(&mut viewport) { layout.set_scroll(scroll); }
         let scroll_x = if alternate.is_none() {
             scroll_x_request.or(self.resolved_scroll_x.get()).or(unseen.map(|unseen| unseen.to.0)).unwrap_or(raster.scroll_x)
         } else { 0 };
@@ -1358,7 +1391,7 @@ impl ViewportRequest {
             page.unseen_scroll = Some(super::page_document::UnseenScroll { frame, from: place, to: (scroll_x, scroll) });
         }
         self.resolved_scroll_x.set(Some(scroll_x));
-        viewport.set_root_scroll_x(scroll_x, raster.width - 12);
+        if let Some(layout) = Arc::get_mut(&mut viewport) { layout.set_root_scroll_x(scroll_x, raster.width - 12); }
         if let Some(realm) = page.scripting.as_mut().filter(|_| !held) {
             realm.set_geometry_scroll(if alternate.is_none() { scroll } else { self.document_scroll.get() });
             if alternate.is_none() { realm.set_geometry_scroll_x(scroll_x); }
@@ -1419,7 +1452,8 @@ impl ViewportRequest {
         if interrupt.is_cancelled() {
             return Err("document paint cancelled".into());
         }
-        let viewport = Arc::new(viewport);
+        let shown = kept.map_or_else(|| viewport.shown(window), |last| last.shown);
+        page.laid_out = if plain { CascadeDocumentKey::read(page).map(|key| LaidOut { view, key, shown: shown.clone() }) } else { None };
         page.layout = Some(viewport.clone());
         if !self.password_verification {
             page.motion.stage = (!paint.refused && alternate.is_none()).then(|| super::page_motion::Stage {
@@ -1500,7 +1534,7 @@ impl ViewportRequest {
                 .filter(|control| super::native_hover::control_wants_hand(control)).map(|_| rect.node)).collect(),
             visible_password_controls,
             password_fill_target,
-            shown: viewport.shown(window),
+            shown,
             #[cfg(test)]
             viewport: viewport.clone(),
             // The window keeps its place until there is something to scroll.
@@ -1519,6 +1553,10 @@ impl ViewportRequest {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "app_page_layout_reuse_tests.rs"]
+mod layout_reuse_tests;
 
 #[cfg(test)]
 mod tests {

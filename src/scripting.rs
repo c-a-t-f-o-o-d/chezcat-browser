@@ -1535,6 +1535,9 @@ impl Page {
         }
     }
 
+    /// Whether the last layout of `sync_geometry` still describes the document.
+    pub(crate) fn shows_page(&self) -> bool { self.state.geometry.as_ref().is_some_and(|geometry| geometry.shows_page()) }
+
     pub fn set_geometry_scroll(&mut self, scroll: i32) {
         if let Some(geometry) = &mut self.state.geometry { geometry.set_scroll(scroll); }
     }

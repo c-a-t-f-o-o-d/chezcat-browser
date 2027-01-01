@@ -108,6 +108,39 @@ fn the_pointer_costs_a_layout_only_where_styles_depend_on_it() {
 }
 
 #[test]
+fn a_page_shows_its_layout_again_only_while_it_holds() {
+    let fresh = || { let mut script = Script::new(PAGE); let page = script.page(); script.sync(&page); assert!(script.geometry.shows_page()); script };
+    assert!(!Script::new(PAGE).geometry.shows_page());
+    // Scripts read it, which changes nothing.
+    let mut script = fresh();
+    assert_eq!(script.height("box"), 40.0);
+    assert!(script.geometry.shows_page());
+    // A change stays one, also after a script has asked for a layout.
+    script.geometry.invalidate();
+    assert!(!script.geometry.shows_page());
+    assert_eq!((script.height("box"), script.layouts()), (40.0, 1));
+    assert!(script.geometry.measured && !script.geometry.shows_page());
+    let page = script.page();
+    script.sync(&page);
+    assert!(script.geometry.shows_page());
+
+    let mut script = fresh();
+    let panel = script.node("panel");
+    script.geometry.sync_nested_scroll(&script.doc, panel, 30);
+    assert!(!script.geometry.shows_page());
+
+    let waits: [fn(&mut Geometry); 4] = [
+        |geometry| geometry.pending_scroll = Some(5), |geometry| geometry.pending_scroll_x = Some(5),
+        |geometry| geometry.pending_nested_scrolls.push((1, 5)), |geometry| geometry.pending_nested_scrolls_x.push((1, 5)),
+    ];
+    for wait in waits {
+        let mut script = fresh();
+        wait(&mut script.geometry);
+        assert!(!script.geometry.shows_page());
+    }
+}
+
+#[test]
 fn computed_styles_follow_the_pointer_without_a_layout() {
     let mut script = Script::new(&PAGE.replace("</style>", "#box{--state:rest}#box:hover{--state:over}</style>"));
     let node = script.node("box");

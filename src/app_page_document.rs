@@ -22,6 +22,8 @@ pub(crate) struct PageDocument {
     pub(super) script_report: Option<std::sync::Arc<str>>,
     /// What the last frame shows.
     pub(super) layout: Option<std::sync::Arc<crate::layout::ViewportLayout>>,
+    /// What `layout` was made for, if the next frame can show it again.
+    pub(super) laid_out: Option<super::page_presentation::LaidOut>,
     /// Why the scripts of this page could not start.
     pub(super) start_failure: Option<String>,
     pub(super) motion: super::page_motion::PageMotion,
@@ -55,7 +57,7 @@ impl PageDocument {
     }
 
     pub(super) fn with_forms(document: Document, forms: Forms) -> Self {
-        Self { document, forms, scripting: None, frames: 0, unseen_scroll: None, boxes: Default::default(), pictures: Default::default(), stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, start_failure: None, motion: Default::default(), autofocus: false }
+        Self { document, forms, scripting: None, frames: 0, unseen_scroll: None, boxes: Default::default(), pictures: Default::default(), stylesheet_cache: None, viewport_cascade: None, svg: Default::default(), fonts: Default::default(), script_report: None, layout: None, laid_out: None, start_failure: None, motion: Default::default(), autofocus: false }
     }
 
     /// The user presses an element, or lets go.
