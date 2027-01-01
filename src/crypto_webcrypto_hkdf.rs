@@ -2,6 +2,44 @@
 //! The binding owns CryptoKey authority, algorithm normalization and result realm.
 
 use std::sync::atomic::{compiler_fence, Ordering};
+use super::{AlgorithmMetadata, KeyMaterial, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum HkdfImportError {
+    NotSupported,
+    Syntax,
+}
+
+impl HkdfImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::NotSupported => "NotSupportedError",
+            Self::Syntax => "SyntaxError",
+        }
+    }
+}
+
+/// Import captured raw HKDF input into native secret-key authority.
+/// The caller owns WebIDL conversion, generic empty-usage admission and realm handling.
+pub(crate) fn import_hkdf_key(
+    format: &str,
+    key_data: &[u8],
+    extractable: bool,
+    usages: &[KeyUsage],
+) -> Result<NativeKey, HkdfImportError> {
+    if format != "raw" {
+        return Err(HkdfImportError::NotSupported);
+    }
+    if usages.iter().any(|usage| !matches!(usage, KeyUsage::DeriveKey | KeyUsage::DeriveBits)) {
+        return Err(HkdfImportError::Syntax);
+    }
+    if extractable {
+        return Err(HkdfImportError::Syntax);
+    }
+    Ok(NativeKey::new(false, AlgorithmMetadata {
+        name: "HKDF".into(), hash: None, named_curve: None, length: None,
+    }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum HkdfError {
@@ -64,6 +102,60 @@ pub(crate) fn derive_hkdf_bits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto_x25519::key_authority::KeyType;
+
+    #[test]
+    fn native_hkdf_import_retains_exact_secret_and_allows_derivation() {
+        let mut raw = vec![0x0b; 22];
+        let key = import_hkdf_key("raw", &raw, false,
+                                  &[KeyUsage::DeriveBits, KeyUsage::DeriveKey]).unwrap();
+        raw.fill(0);
+        assert_eq!(key.key_type(), KeyType::Secret);
+        assert!(!key.extractable());
+        assert_eq!(key.algorithm_view(), AlgorithmMetadata {
+            name: "HKDF".into(), hash: None, named_curve: None, length: None,
+        });
+        assert_eq!(key.usages_view(), [KeyUsage::DeriveBits, KeyUsage::DeriveKey]);
+        let mut view = key.algorithm_view();
+        view.name.clear();
+        let mut usages = key.usages_view();
+        usages.clear();
+        assert_eq!(key.algorithm_view().name, "HKDF");
+        assert_eq!(key.usages_view(), [KeyUsage::DeriveBits, KeyUsage::DeriveKey]);
+        let salt: Vec<u8> = (0..13).collect();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        let bits = key.with_material(|secret| {
+            derive_hkdf_bits("SHA-256", secret, &salt, &info, Some(336)).unwrap()
+        });
+        assert_eq!(hex(&bits),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865");
+    }
+
+    #[test]
+    fn native_hkdf_import_accepts_empty_raw_at_algorithm_step() {
+        let key = import_hkdf_key("raw", &[], false, &[]).unwrap();
+        assert_eq!(key.key_type(), KeyType::Secret);
+        assert_eq!(key.usages_view(), []);
+        assert!(key.with_material(|secret| secret.is_empty()));
+    }
+
+    #[test]
+    fn native_hkdf_import_refuses_in_spec_order() {
+        for format in ["jwk", "pkcs8", "spki", "RAW", ""] {
+            assert_eq!(import_hkdf_key(format, &[1], true, &[KeyUsage::Encrypt])
+                .err().unwrap().name(), "NotSupportedError");
+        }
+        for usage in [KeyUsage::Encrypt, KeyUsage::Decrypt, KeyUsage::Sign,
+                      KeyUsage::Verify, KeyUsage::WrapKey, KeyUsage::UnwrapKey] {
+            assert_eq!(import_hkdf_key("raw", &[1], true,
+                                        &[KeyUsage::DeriveBits, usage])
+                .err().unwrap().name(), "SyntaxError");
+        }
+        assert_eq!(import_hkdf_key("raw", &[1], true, &[KeyUsage::DeriveBits])
+            .err().unwrap().name(), "SyntaxError");
+        assert_eq!(import_hkdf_key("raw", &[], false, &[KeyUsage::DeriveKey])
+            .unwrap().usages_view(), [KeyUsage::DeriveKey]);
+    }
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
