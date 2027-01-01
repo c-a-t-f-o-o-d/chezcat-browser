@@ -33,3 +33,31 @@ document.title='done';}catch(error){document.title=String(error);}
 "#);
     assert_eq!((result.errors, doc.title.as_str()), (0, "done"), "{:?}", page.report());
 }
+
+#[test]
+fn scripts_read_the_rectangles_of_each_line() {
+    let rects = |body: &str| {
+        let mut doc = crate::html::parse(&format!("<!doctype html><html><head><style>body{{margin:0;font:16px/20px serif}}</style></head><body>{body}</body></html>"));
+        doc.scripting_enabled = true;
+        let mut forms = Forms::new(&doc);
+        let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
+        page.set_geometry(crate::script_geometry::Geometry::new(640, 480, 1.0, &HashMap::new(), HashMap::new(), &crate::fonts::Book::empty()));
+        page.start(&mut doc, &mut forms, &[]);
+        let result = page.console_eval(&mut doc, &mut forms, r#"var o='';for(const e of document.querySelectorAll('[id]')){o+=e.id+':';for(const r of e.getClientRects())o+=[r.left,r.top,r.width,r.height]+';';
+var r=e.getBoundingClientRect();o+='='+[r.left,r.top,r.width,r.height]+' ';}document.title=o;"#);
+        assert_eq!(result.errors, 0, "{}", page.report());
+        doc.title.trim().to_string()
+    };
+    // Containers surround their bases or annotations.
+    assert_eq!(rects("<ruby><rbc id=c><rb id=b>東</rb><rb>京</rb></rbc><rtc id=t><rt>とう</rt><rt id=a>きょう</rt></rtc></ruby>"),
+        "c:0,8,30,18;=0,8,30,18 b:0,8,12,18;=0,8,12,18 t:0,-1,30,9;=0,-1,30,9 a:12,-1,18,9;=12,-1,18,9");
+    // On two lines they have two rectangles.
+    assert_eq!(rects("<div style='width:24px;ruby-merge:merge'><ruby id=r><rb>五</rb><rbc id=c><rb>東</rb><rb>京</rb></rbc><rtc id=t><rt>と</rt><rt id=a>き</rt></rtc></ruby></div>"),
+        "r:0,8,24,18;0,35,12,18;=0,8,24,45 c:12,8,12,18;0,35,12,18;=0,8,24,45 t:15,-1,6,9;3,26,6,9;=3,-1,18,36 a:3,26,6,9;=3,26,6,9");
+    // So do a base and an annotation that a line ends in.
+    let (edges, wrap) = ("white-space:normal;padding:0 4px 1px 3px", "white-space:normal");
+    assert_eq!(rects(&format!("<div style='width:100px'><ruby><rb id=b style='{edges}'>one two three</rb><rt id=a style='{wrap}'>一二三</rt></ruby></div>")),
+        "b:0,8,87,19;0,35,64,19;=0,8,87,46 a:0,-1,87,9;0,26,64,9;=0,-1,87,36");
+    // Without an annotation that shows, containers still have an answer.
+    assert_eq!(rects("<ruby><rbc id=c></rbc><rtc id=t></rtc></ruby>"), "c:=0,0,0,0 t:=0,0,0,0");
+}

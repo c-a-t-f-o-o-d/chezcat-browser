@@ -52,6 +52,8 @@ pub(super) struct Homes {
     /// The parts of elements behind the end of a first line, and those before.
     halves: Vec<(usize, usize)>,
     computed: css::ComputedProperties,
+    /// The elements that only surround others, and whether lines run down.
+    around: Vec<(usize, Vec<usize>, bool)>,
 }
 
 impl<'a> PseudoTree<'a> {
@@ -142,7 +144,8 @@ impl<'a> PseudoTree<'a> {
             for (parent, node) in nodes.iter().enumerate() { for &child in &node.children { parents[child] = Some(parent); } }
         }
         if !later.lines.is_empty() { later.styles = on_line.clone(); }
-        let homes = Homes { nodes: count, added, halves: Vec::new(), computed: computed.clone() };
+        let around = ruby.containers.iter().filter(|held| held.0 < count).map(|held| (held.0, held.1.clone(), styles[held.0].writing.mode.vertical())).collect();
+        let homes = Homes { around, nodes: count, added, halves: Vec::new(), computed: computed.clone() };
         let mut tree = Self { source: doc, nodes, styles, opacities, homes, lines, on_line, later: Arc::new(later), parents, ruby: Arc::new(ruby) };
         for line in 0..tree.lines.len() { tree.lines[line].stop = tree.stop(tree.lines[line].holder); }
         Ok(Some(tree))
@@ -186,13 +189,16 @@ impl<'a> PseudoTree<'a> {
         let nodes = if self.lines.is_empty() { std::mem::take(&mut self.nodes) } else {
             self.nodes.iter().map(crate::scripting::copy_layout_node).collect::<Result<_, _>>()?
         };
-        let mut round = Round { nodes, styles: self.styles.clone(), opacities: self.opacities.clone(), homes: self.homes.clone(), parents: &self.parents, marks: HashMap::new() };
+        let mut round = Round { nodes, styles: self.styles.clone(), opacities: self.opacities.clone(), homes: self.homes.clone(), parents: &self.parents, marks: HashMap::new(), halves: Vec::new() };
+        let mut ruby = None;
         for (at, line) in self.lines.iter().enumerate() {
             let cut = lines.cut(at);
             let right = match cut.map(Stop::Before).or(line.stop) {
                 Some(stop) => round.divide(line.holder, stop)?,
                 None => Vec::new(),
             };
+            let halves = std::mem::take(&mut round.halves);
+            if halves.iter().any(|half| self.ruby.division(half.0).is_some()) { round.divide_ruby(ruby.get_or_insert_with(|| (*self.ruby).clone()), &halves)?; }
             if let Some(cut) = cut.filter(|cut| cut.at > 0) { round.marks.insert(cut.node, Mark::Ends(at)); }
             let left = std::mem::take(&mut round.nodes[line.holder].children);
             // What is on the line has the style that it has there.
@@ -215,6 +221,7 @@ impl<'a> PseudoTree<'a> {
         }
         let Round { nodes, styles, opacities, homes, marks, .. } = round;
         lines.mark(marks);
+        lines.ruby = ruby.map_or_else(|| self.ruby.clone(), Arc::new);
         let doc = self.source;
         let mut tree = crate::html::parse("");
         (tree.kind, tree.mode, tree.media_environment, tree.scripting_enabled) = (doc.kind, doc.mode, doc.media_environment, doc.scripting_enabled);
@@ -234,6 +241,8 @@ struct Round<'a> {
     homes: Homes,
     parents: &'a [Option<usize>],
     marks: HashMap<usize, Mark>,
+    /// The elements that the last end of a line divided, with their rest.
+    halves: Vec<(usize, usize)>,
 }
 
 impl Round<'_> {
@@ -285,11 +294,49 @@ impl Round<'_> {
             let opacity = Some(style.opacity);
             let other = self.add(other, style, opacity, (own, own));
             self.homes.halves.push((other, own));
+            self.halves.push((parent, other));
             self.marks.insert(parent, Mark::First);
             self.marks.insert(other, Mark::Second(parent));
             right.push(other);
         }
         Ok(right)
+    }
+
+    /// Annotations over several parts of a text go with these parts.
+    fn divide_ruby(&mut self, ruby: &mut ruby::Found, halves: &[(usize, usize)]) -> Result<(), String> {
+        for &(unit, other) in halves {
+            let Some(division) = ruby.division(unit).cloned() else { continue };
+            let Some(&(_, rest)) = halves.iter().find(|half| half.0 == division.holder) else { continue };
+            let behind: std::collections::HashSet<usize> = self.nodes[rest].children.iter().copied().collect();
+            let Some(part) = division.starts.iter().position(|start| behind.contains(start)).filter(|&part| part > 0) else {
+                // The line ends in the last part, and the annotations come
+                // behind that.
+                ruby.keep_whole(unit);
+                continue;
+            };
+            let mut notes = Vec::new();
+            for (note, starts) in &division.notes {
+                let place = starts[part..].iter().flatten().next().and_then(|start| self.nodes[*note].children.iter().position(|child| child == start));
+                let made = match place {
+                    Some(place) => {
+                        let mut made = crate::scripting::copy_layout_node(&self.nodes[*note])?;
+                        made.children = self.nodes[*note].children.split_off(place);
+                        // White space at the end of a line goes.
+                        while self.nodes[*note].children.last().is_some_and(|&last| matches!(self.nodes[last].kind, NodeKind::Text(_) | NodeKind::Cdata(_)) && self.shows_nothing(last)) { self.nodes[*note].children.pop(); }
+                        let own = self.homes.element(*note);
+                        Some(self.add(made, self.styles[*note].clone(), None, (own, own)))
+                    }
+                    None => None,
+                };
+                let keeps = starts[..part].iter().any(Option::is_some);
+                let Some(place) = self.nodes[other].children.iter().position(|child| child == note) else { continue };
+                self.nodes[other].children.splice(place..=place, made);
+                if keeps { self.nodes[unit].children.push(*note); }
+                notes.push((*note, keeps, made));
+            }
+            ruby.halve(unit, other, part, (rest != other).then_some(rest), &notes);
+        }
+        Ok(())
     }
 
     fn shows_nothing(&self, node: usize) -> bool {
@@ -337,6 +384,7 @@ impl Homes {
         }
         let geometry = Arc::make_mut(&mut page.geometry);
         for &(other, own) in &self.halves { if own < self.nodes { geometry.join(own, other); } }
+        for (node, held, down) in &self.around { geometry.surround(*node, held, *down); }
         geometry.keep_nodes(self.nodes);
         for parent in &mut geometry.offset_parents { if let OffsetParent::Element(node) = parent { element(node); } }
         for content in page.foreign.values_mut().flatten() { self.give_back(&mut content.page); }

@@ -2560,6 +2560,7 @@ impl<'a> Engine<'a> {
     fn layout_children(&self, node: usize) -> &'a [usize] {
         if let Some(start) = self.start.filter(|_| node == 0) { return start.nodes(); }
         let children = &self.doc.nodes[node].children;
+        if let Some(own) = self.ruby.cut(node) { return &children[own]; }
         if self.styles[node].skip_contents {
             &[]
         } else if let Some(list) = self.contents.children(node) {

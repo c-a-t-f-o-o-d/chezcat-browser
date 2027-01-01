@@ -423,7 +423,11 @@ impl<'a> Engine<'a> {
             let gap = atom.x.saturating_sub(before).saturating_sub(end);
             if gap != 0 {
                 items.push((gap, None));
-                levels.push(if index == 0 { base } else { atom.order.gap.unwrap_or(previous.min(atom.order.level)) });
+                levels.push(if index == 0 { base } else { atom.order.gap.unwrap_or_else(|| {
+                    // Room between two isolated parts is in neither of them.
+                    let [one, other] = atom.order.apart;
+                    previous.min(atom.order.level).min(one).min(other)
+                }) });
             }
             mark(&mut items, &mut levels, 1);
             items.push((atom.width, Some(index)));

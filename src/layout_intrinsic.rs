@@ -699,7 +699,7 @@ impl Engine<'_> {
                             minimum = minimum.max(child_min);
                         } else {
                             let unit = self.ruby.unit(child);
-                            if unit { child_min = outer.saturating_add(self.ruby.over(child)).max(0); }
+                            if unit { child_min = self.ruby.least(child).map_or_else(|| outer.saturating_add(self.ruby.over(child)).max(0), |least| least[1]); }
                             if let Some(mut fragment) = self.intrinsic_inline.get(&child).copied() {
                                 // A trailing negative margin can keep a known
                                 // phase when it leaves a positive last-line
@@ -763,8 +763,10 @@ impl Engine<'_> {
                                 if unit && !fragment.breaks {
                                     // No line divides it, and one can end before it.
                                     let apart = self.ends_before(child);
-                                    (fragment.ascii_word, fragment.ascii_head, fragment.ascii_tail) = (!apart, if apart { 0 } else { outer }, outer);
-                                    child_min = outer.saturating_add(self.ruby.over(child)).max(0);
+                                    let least = self.ruby.least(child);
+                                    let [first, widest, last] = least.unwrap_or([outer, outer.saturating_add(self.ruby.over(child)).max(0), outer]);
+                                    (fragment.ascii_word, fragment.ascii_head, fragment.ascii_tail) = (!apart && least.is_none(), if apart { 0 } else { first }, last);
+                                    child_min = widest;
                                 }
                                 let prior_tabs = tabs;
                                 let prior_phase = if preferred_tabs_compatible { preferred_tab } else { None };
