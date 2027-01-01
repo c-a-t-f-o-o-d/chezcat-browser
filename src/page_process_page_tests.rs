@@ -949,3 +949,138 @@ fn waiting_for_a_page_waits_for_what_it_has_asked_for() {
         assert_eq!(app.document.title, "before");
     });
 }
+
+const LINKS: &[u8] = b"<!doctype html><title>links</title><body style='font-size:30px'><a href=/read#part>HHHH</a> <a href=/new>HHHH</a> <span id=s></span><script>
+addEventListener('keydown',function(e){var s=document.getElementById('s');
+if(e.key=='a'){s.innerHTML='<a href=\"https://elsewhere.example/secret\">HHHH</a>'}
+if(e.key=='b'){s.textContent=''}
+if(e.key=='c'){var b=document.createElement('base');b.href='/folder/';s.innerHTML='<a href=read>HHHH</a>';document.head.appendChild(b)}
+if(e.key=='d'){s.innerHTML='<a href=read>HHHH</a>'}
+if(e.key=='e'){history.pushState(null,'','/pushed/page')}
+document.title='key '+e.key})</script>";
+
+/// How many pixels of the page have a color.
+fn colored(app: &App, color: u32) -> usize {
+    app.native_page_frame().map_or(0, |frame| frame.canvas.pixels.iter().filter(|pixel| **pixel == color).count())
+}
+
+#[track_caller]
+fn told(app: &App, known: &[&str]) {
+    let told = &app.native_page.told_links.as_ref().unwrap().visited_urls;
+    assert_eq!(*told, known.iter().map(|address| (*address).to_owned()).collect(), "only what the page has links to");
+    let mut view = Output::new();
+    Wire::write(&app.capture_viewport_request(1, None).unwrap(), &mut view);
+    let view = view.to_vec();
+    assert!(!view.windows(8).any(|part| part == b"no-link-"), "the view has an address that the page does not know");
+}
+
+#[test]
+fn a_page_learns_which_of_its_own_links_were_visited_and_no_other_address() {
+    let site = Site::new(&[("/", "text/html", LINKS), ("/plain", "text/html", b"<!doctype html><title>plain</title><body style=font-size:30px><a href=/new>HHHH</a>")]);
+    const NEW: u32 = 0x0011dd;
+    const SEEN: u32 = 0xdd1100;
+    in_both(|app| {
+        app.use_system_fonts();
+        let mut data = app.profile.data().clone();
+        (data.settings.link_color, data.settings.visited_color) = (Some(NEW), Some(SEEN));
+        app.profile.save(data).unwrap();
+        let (read, secret) = (site.at("/read").display(), "https://elsewhere.example/secret");
+        app.visited.extend([read.clone(), secret.to_owned()]);
+        app.visited.extend((0..3000).map(|number| format!("https://elsewhere.example/no-link-{number}")));
+        app.navigate_location(site.at("/"), true);
+        title(app, "links");
+        // The answer is an update of its own, without input or a timer.
+        until(app, "both colors", |app| !app.is_loading() && colored(app, SEEN) > 0 && colored(app, NEW) > 0);
+        let one = colored(app, SEEN);
+        assert_eq!(one, colored(app, NEW), "both links have the same letters");
+        told(app, &[&read]);
+
+        app.key(0x41, false, false, false);
+        app.text_input('a');
+        until(app, "a new link", |app| colored(app, SEEN) == 2 * one);
+        told(app, &[&read, secret]);
+        app.key(0x42, false, false, false);
+        app.text_input('b');
+        until(app, "no second link", |app| colored(app, SEEN) == one && app.native_page.told_links.as_ref().unwrap().visited_urls.len() == 1);
+        told(app, &[&read]);
+
+        // What the history loses or the settings change shows at once.
+        app.visited.remove(&read);
+        app.rebuild_link_colors();
+        until(app, "a cleared history", |app| colored(app, SEEN) == 0 && colored(app, NEW) == 2 * one);
+        told(app, &[]);
+        let mut data = app.profile.data().clone();
+        data.settings.link_color = Some(0x00aa22);
+        app.profile.save(data).unwrap();
+        app.rebuild_link_colors();
+        until(app, "another color", |app| colored(app, 0x00aa22) == 2 * one);
+
+        // The address of a link can change with that of the document, and with
+        // its base.
+        let pushed = site.at("/pushed/read").display();
+        app.visited.insert(pushed.clone());
+        app.key(0x44, false, false, false);
+        app.text_input('d');
+        until(app, "a relative link", |app| colored(app, 0x00aa22) == 3 * one);
+        app.key(0x45, false, false, false);
+        app.text_input('e');
+        until(app, "another address", |app| colored(app, SEEN) == one);
+        told(app, &[&pushed]);
+        let moved = site.at("/folder/read").display();
+        app.visited.insert(moved.clone());
+        app.key(0x43, false, false, false);
+        app.text_input('c');
+        until(app, "another base", |app| colored(app, SEEN) == one && app.base_location == site.at("/folder/"));
+        told(app, &[&moved]);
+
+        // Another document gets nothing that the links of this one tell.
+        app.script_epoch += 1;
+        assert!(app.link_marks().unwrap().visited_urls.is_empty());
+        app.script_epoch -= 1;
+        app.navigate_location(site.at("/plain"), true);
+        title(app, "plain");
+        until(app, "the other page", |app| !app.is_loading() && colored(app, 0x00aa22) == one);
+        told(app, &[]);
+    });
+}
+
+#[test]
+fn a_page_is_drawn_again_for_new_links_whether_or_not_they_were_visited() {
+    let site = Site::new(&[("/", "text/html", LINKS)]);
+    in_both(|app| {
+        let mut data = app.profile.data().clone();
+        data.settings.visited_color = Some(0xdd1100);
+        app.profile.save(data).unwrap();
+        let mut views = Vec::new();
+        for visited in [false, true] {
+            if visited { app.visited.insert("https://elsewhere.example/secret".into()); }
+            app.navigate_location(site.at(if visited { "/?again" } else { "/" }), true);
+            until(app, "the load", |app| !app.is_loading() && app.title() == "links - ChezCat");
+            // How many views the window asks for when it sees the link.
+            app.key(0x41, false, false, false);
+            app.text_input('a');
+            let mut last = app.native_page.frame.as_ref().unwrap().1.frame_number;
+            until(app, "the frame with the link", |app| {
+                let frame = &app.native_page.frame.as_ref().unwrap().1;
+                let new = std::mem::replace(&mut last, frame.frame_number) != frame.frame_number;
+                new && frame.shown.aims.links.len() == 3
+            });
+            views.push(app.native_page.revision - app.native_page.frame.as_ref().unwrap().1.revision);
+            until(app, "the answer", |app| !app.is_loading());
+            assert_eq!(app.native_page.told_links.as_ref().unwrap().visited_urls.len(), usize::from(visited));
+        }
+        assert_eq!(views, [1, 1], "a script cannot tell them apart");
+    });
+}
+
+#[test]
+fn a_page_learns_nothing_of_visits_without_a_color_for_links() {
+    let site = Site::new(&[("/", "text/html", LINKS)]);
+    in_both(|app| {
+        app.visited.insert(site.at("/read").display());
+        app.navigate_location(site.at("/"), true);
+        title(app, "links");
+        until(app, "the load", |app| !app.is_loading() && app.native_page_frame().is_some());
+        assert!(app.link_marks().is_none() && app.native_page.told_links.is_none());
+    });
+}

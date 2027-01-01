@@ -8,6 +8,7 @@ use super::page_worker::page_inbox::Inbox;
 use super::page_worker::{Command, Completion, HistoryReturn, PageKey, PageWorkers, Refusal, ScriptHistoryResult, TabPageWorker, Ticket, Turns};
 use super::session::TabId;
 use super::App;
+use super::appearance::LinkMarks;
 use crate::javascript::ExecutionInterrupt;
 use crate::loader::Script;
 use std::sync::{Arc, Mutex};
@@ -103,6 +104,8 @@ pub(super) struct NativePage {
     fragment_commit: Option<Ticket>,
     fragment_projection: Option<(Ticket, u64)>,
     fragment_scroll_sync: Option<PageKey>,
+    /// What the view that was asked for last says about links.
+    told_links: Option<LinkMarks>,
     visibility: Option<Ticket>,
     resuming: bool,
     recovery: recovery::Recovery,
@@ -407,11 +410,29 @@ impl App {
         let Some(revision) = self.native_page.revision.checked_add(1) else { return false };
         let Some(request) = self.capture_viewport_request(revision, None) else { return false };
         let Some(views) = &self.native_page.views else { return false };
+        self.native_page.told_links = request.link_marks();
         views.ask(request);
         self.invalidate_native_input_view();
         self.native_page.revision = revision;
         self.native_page.present = true;
         true
+    }
+
+    pub(super) fn links_of_the_page(&self) -> Option<&Arc<Vec<(usize, String)>>> {
+        let (ticket, frame) = self.native_page.frame.as_ref()?;
+        (ticket.page_key.document == self.script_epoch).then_some(&frame.shown.aims.links)
+    }
+
+    /// Tells the page about its new links. It hears also that none of them was
+    /// visited, because a script can notice that the page is drawn again.
+    fn answer_new_links(&mut self) {
+        let links = self.links_of_the_page().is_some_and(|links| !links.is_empty());
+        if links && self.native_page.told_links.is_some() { self.request_visual_update(); }
+    }
+
+    /// The links follow what the history loses and gains, and the settings.
+    pub(super) fn update_visited_links(&mut self) {
+        if self.links_of_the_page().is_some() && self.link_marks() != self.native_page.told_links { self.request_visual_update(); }
     }
 
     /// Reserve the actual thread and its bounded pool slot before changing
@@ -544,6 +565,7 @@ impl App {
         let tab = self.native_page.owner.as_ref().ok_or("Missing native page owner.")?.0;
         let revision = self.native_page.revision.checked_add(1).ok_or("Page viewport revision exhausted.")?;
         let view = self.capture_viewport_request(revision, None).ok_or("Missing initial page viewport.")?;
+        self.native_page.told_links = view.link_marks();
         if let Some(page_key) = self.native_page_key() {
             if page_key.document != self.script_epoch { return Err("The admitted document has changed.".into()); }
             self.native_page.views.as_ref().ok_or("Missing page viewport line.")?.ask(view);
@@ -710,6 +732,8 @@ impl App {
                 if !continued || self.native_page.frame.as_ref().is_some_and(|(_, frame)| frame.ready != view.value.page.ready) {
                     self.native_page.readiness_from = Some(view.ticket).filter(|ticket| self.native_page.last_result != Some(*ticket));
                 }
+                let new_links = self.links_of_the_page() != Some(&view.value.page.shown.aims.links)
+                    || self.native_page.told_links.as_ref().is_some_and(|told| told.base != self.base_location);
                 self.observe_frame_layout(&view.value.page);
                 self.native_page.frame = Some((view.ticket, view.value.page));
                 if let Some(views) = &self.native_page.views { views.arrived(); }
@@ -724,6 +748,7 @@ impl App {
                 } else {
                     self.accept_native_backgrounds(view.ticket);
                 }
+                if new_links { self.answer_new_links(); }
                 self.inspector.page_activity();
                 changed = true;
             }

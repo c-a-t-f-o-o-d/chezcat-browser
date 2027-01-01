@@ -794,29 +794,30 @@ pub(crate) struct ViewportRequest {
     natural_sizes: HashMap<usize, (usize, usize)>,
     fonts: crate::fonts::SentBook,
     zoom: f32,
-    link_preferences: Option<LinkPreferences>,
+    link_marks: Option<appearance::LinkMarks>,
     /// The window that the pictures are to follow.
     pictures: Option<super::responsive_images::Environments>,
 }
 
 mod bytes {
     use super::*;
+    use super::appearance::LinkMarks;
     use crate::wire::wire;
     wire!(struct ViewportRequest {
         cascade_request, password_location, password_base, password_verification, stopped, resolved_scroll, resolved_scroll_x, document_scroll,
         find, scroll_fragment, fragment, media_node, previous_svg, background_bindings, alternate, environment, script_notice,
         script_report_requested, notes_requested, input_notes_requested, inspection, epoch, revision, seen_frame, inspected_node, raster, films, svg_files, styles, style_bases, base,
-        natural_sizes, fonts, zoom, link_preferences, pictures,
+        natural_sizes, fonts, zoom, link_marks, pictures,
     });
     type Inputs = RasterInputs<'static>;
     wire!(struct Inputs {
         width, height, top, bottom, scroll, scroll_x, focus, view, selection, popup, images, backgrounds, drawings, dark, retired, film, bar,
     });
     wire!(struct Scroll { epoch, revision, seen_frame, place, popup, selection, focus, page_scroll, fragment, find, pictures });
-    wire!(struct LinkPreferences { base, unvisited, visited, visited_urls });
     wire!(enum AlternatePage { Source(source), Resources { trust, failed, location, origin, events } });
 
     impl ViewportRequest {
+        pub(in crate::app) fn link_marks(&self) -> Option<LinkMarks> { self.link_marks.clone() }
         pub(in crate::app) fn inputs(&self) -> Arc<RasterInputs<'static>> { self.raster.clone() }
     }
     impl RasterInputs<'_> {
@@ -842,13 +843,6 @@ pub(super) struct Scroll {
 /// Where and how large a view is. A scroll changes none of it.
 #[derive(PartialEq)]
 pub(super) struct ViewPlace { epoch: u64, view: View, area: [i32; 4], zoom: f32 }
-
-struct LinkPreferences {
-    base: Location,
-    unvisited: Option<u32>,
-    visited: Option<u32>,
-    visited_urls: HashSet<String>,
-}
 
 pub(crate) struct NativePageFrame {
     /// Counts the frames of this document.
@@ -1038,27 +1032,6 @@ impl App {
         revision: u64,
         inspected_node: Option<usize>,
     ) -> Option<ViewportRequest> {
-        let settings = &self.profile.data().settings;
-        let link_preferences = (!self.home_search_authorized()
-            && (settings.link_color.is_some() || settings.visited_color.is_some()))
-            .then(|| {
-                let mut visited_urls = self.visited.clone();
-                if self.browsing_history.data().policy.enabled {
-                    visited_urls.extend(
-                        self.browsing_history
-                            .data()
-                            .entries
-                            .iter()
-                            .map(|entry| appearance::visit_key(&entry.url).to_owned()),
-                    );
-                }
-                LinkPreferences {
-                    base: self.base_location.clone(),
-                    visited_urls,
-                    unvisited: settings.link_color,
-                    visited: settings.visited_color,
-                }
-            });
         Some(ViewportRequest {
             cascade_request: next_cascade_request(),
             password_location: self.location.clone(),
@@ -1110,7 +1083,7 @@ impl App {
                 self.base_fonts.sent()
             },
             zoom: self.zoom,
-            link_preferences,
+            link_marks: self.link_marks(),
             pictures: self.picture_environments(),
         })
     }
@@ -1416,7 +1389,7 @@ impl ViewportRequest {
         });
         let scripting = page.scripting.as_ref();
         let links = self
-            .link_preferences
+            .link_marks
             .as_ref()
             .filter(|_| alternate.is_none())
             .map(|prefs| {
