@@ -2293,8 +2293,20 @@ const OBJECT_DESCRIPTOR_TAG: Tag = Tag {
 pub enum DescriptorGraphic {
     Space,
     Ir6(u8),
+    /// The source-established exclamation mark in registered ISO-IR 102.
+    Ir102ExclamationMark,
     Ir100(u8),
     UnsupportedAssociation(u16, u8),
+}
+
+impl DescriptorGraphic {
+    /// Names are reported only where the source association establishes one.
+    pub fn source_character_name(self) -> Option<&'static str> {
+        match self {
+            Self::Ir6(b'!') | Self::Ir102ExclamationMark => Some("EXCLAMATION MARK"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2308,6 +2320,17 @@ pub enum ObjectDescriptorError {
     UnsupportedAssociation,
 }
 
+/// A character name alone cannot choose a registered transfer association.
+pub fn descriptor_exclamation_mark(association: Option<u16>)
+    -> Result<DescriptorGraphic, ObjectDescriptorError>
+{
+    match association {
+        Some(6) => Ok(DescriptorGraphic::Ir6(b'!')),
+        Some(102) => Ok(DescriptorGraphic::Ir102ExclamationMark),
+        _ => Err(ObjectDescriptorError::UnsupportedAssociation),
+    }
+}
+
 /// The selected eight-bit profile starts with ISO-IR 6 in G0/GL. ISO-IR 100
 /// is a 96-position G1/GR set and requires both designation and invocation.
 /// Other registrations need their own source-bound descriptors before use.
@@ -2317,8 +2340,14 @@ fn descriptor_contents(value: &ObjectDescriptor) -> Result<Vec<u8>, ObjectDescri
     }
     let mut out = Vec::new();
     let mut ir100_in_gr = false;
+    let mut ir102_in_g0 = false;
     for graphic in &value.graphics {
-        let needed = if matches!(graphic, DescriptorGraphic::Ir100(_)) && !ir100_in_gr { 6 } else { 1 };
+        let needed = match graphic {
+            DescriptorGraphic::Ir100(_) if !ir100_in_gr => 6,
+            DescriptorGraphic::Ir102ExclamationMark if !ir102_in_g0 => 4,
+            DescriptorGraphic::Ir6(_) if ir102_in_g0 => 4,
+            _ => 1,
+        };
         if out.len().checked_add(needed).filter(|&size| size <= MAX_VALUE_BYTES).is_none() {
             return Err(ObjectDescriptorError::Invalid("ObjectDescriptor size limit exceeded.".into()));
         }
@@ -2326,7 +2355,20 @@ fn descriptor_contents(value: &ObjectDescriptor) -> Result<Vec<u8>, ObjectDescri
             "ObjectDescriptor allocation failed.".into()))?;
         match *graphic {
             DescriptorGraphic::Space => out.push(b' '),
-            DescriptorGraphic::Ir6(position) if (0x21..=0x7e).contains(&position) => out.push(position),
+            DescriptorGraphic::Ir6(position) if (0x21..=0x7e).contains(&position) => {
+                if ir102_in_g0 {
+                    out.extend_from_slice(&[0x1b, 0x28, 0x42]);
+                    ir102_in_g0 = false;
+                }
+                out.push(position);
+            },
+            DescriptorGraphic::Ir102ExclamationMark => {
+                if !ir102_in_g0 {
+                    out.extend_from_slice(&[0x1b, 0x28, 0x75]);
+                    ir102_in_g0 = true;
+                }
+                out.push(b'!');
+            },
             DescriptorGraphic::Ir100(position) if (0xa0..=0xff).contains(&position) => {
                 if !ir100_in_gr {
                     out.extend_from_slice(&[0x1b, 0x2d, 0x41, 0x1b, 0x7e]);
@@ -2359,6 +2401,7 @@ pub fn object_descriptor_value(tlv: Tlv<'_>) -> Result<ObjectDescriptor, ObjectD
     let mut graphics = Vec::new();
     let mut g1_ir100 = false;
     let mut gr_ir100 = false;
+    let mut g0_ir102 = false;
     let mut cursor = 0;
     while cursor < bytes.len() {
         if bytes[cursor] == 0x1b {
@@ -2378,16 +2421,31 @@ pub fn object_descriptor_value(tlv: Tlv<'_>) -> Result<ObjectDescriptor, ObjectD
                 cursor += 2;
                 continue;
             }
-            if bytes[cursor..].starts_with(&[0x1b, 0x28, 0x42]) {
-                return Err(ObjectDescriptorError::Invalid("Redundant initial IR6 designation.".into()));
+            if bytes[cursor..].starts_with(&[0x1b, 0x28, 0x75]) {
+                if g0_ir102 {
+                    return Err(ObjectDescriptorError::Invalid("Redundant IR102 designation.".into()));
+                }
+                g0_ir102 = true;
+                cursor += 3;
+                continue;
             }
-            if bytes.len() - cursor < 2 || bytes[cursor + 1] == 0x2d && bytes.len() - cursor < 3 {
+            if bytes[cursor..].starts_with(&[0x1b, 0x28, 0x42]) {
+                if !g0_ir102 {
+                    return Err(ObjectDescriptorError::Invalid("Redundant initial IR6 designation.".into()));
+                }
+                g0_ir102 = false;
+                cursor += 3;
+                continue;
+            }
+            if bytes.len() - cursor < 2 || matches!(bytes[cursor + 1], 0x28 | 0x2d) && bytes.len() - cursor < 3 {
                 return Err(ObjectDescriptorError::Invalid("Truncated ObjectDescriptor escape.".into()));
             }
             return Err(ObjectDescriptorError::UnsupportedAssociation);
         }
         let graphic = match bytes[cursor] {
             b' ' => DescriptorGraphic::Space,
+            b'!' if g0_ir102 => DescriptorGraphic::Ir102ExclamationMark,
+            0x21..=0x7e if g0_ir102 => return Err(ObjectDescriptorError::UnsupportedAssociation),
             0x21..=0x7e => DescriptorGraphic::Ir6(bytes[cursor]),
             0xa0..=0xff if gr_ir100 => DescriptorGraphic::Ir100(bytes[cursor]),
             0xa0..=0xff => return Err(ObjectDescriptorError::UnsupportedAssociation),
@@ -3999,6 +4057,49 @@ mod tests {
         assert_eq!(decode_object_descriptor(&[7, 1, b'A']).unwrap(), a);
         assert!(decode_object_descriptor(&[0x19, 1, b'A']).is_err());
         assert!(decode_object_descriptor(&[7, 3, 0x19, 1, b'A']).is_err());
+    }
+
+    #[test]
+    fn object_descriptor_ir102_exclamation_keeps_source_association() {
+        let ir6 = descriptor_exclamation_mark(Some(6)).unwrap();
+        let ir102 = descriptor_exclamation_mark(Some(102)).unwrap();
+        assert_eq!(ir6.source_character_name(), Some("EXCLAMATION MARK"));
+        assert_eq!(ir102.source_character_name(), ir6.source_character_name());
+        assert_ne!(ir6, ir102);
+        assert_eq!(descriptor_exclamation_mark(None), Err(ObjectDescriptorError::UnsupportedAssociation));
+        assert_eq!(descriptor_exclamation_mark(Some(100)), Err(ObjectDescriptorError::UnsupportedAssociation));
+        let direct = ObjectDescriptor { graphics: vec![ir6] };
+        let designated = ObjectDescriptor { graphics: vec![ir102] };
+        assert_eq!(encode_object_descriptor(&direct).unwrap(), [7, 1, b'!']);
+        assert_eq!(encode_object_descriptor(&designated).unwrap(), [7, 4, 0x1b, 0x28, 0x75, b'!']);
+        assert_eq!(decode_object_descriptor(&[7, 1, b'!']).unwrap(), direct);
+        assert_eq!(decode_object_descriptor(&[7, 4, 0x1b, 0x28, 0x75, b'!']).unwrap(), designated);
+    }
+
+    #[test]
+    fn object_descriptor_ir102_transfer_resets_and_refuses_unregistered_positions() {
+        let value = ObjectDescriptor { graphics: vec![
+            DescriptorGraphic::Ir102ExclamationMark,
+            DescriptorGraphic::Ir102ExclamationMark,
+            DescriptorGraphic::Ir6(b'A'),
+            DescriptorGraphic::Ir102ExclamationMark,
+        ] };
+        let frame = [7, 13, 0x1b, 0x28, 0x75, b'!', b'!',
+                     0x1b, 0x28, 0x42, b'A', 0x1b, 0x28, 0x75, b'!'];
+        assert_eq!(encode_object_descriptor(&value).unwrap(), frame);
+        assert_eq!(decode_object_descriptor(&frame).unwrap(), value);
+        assert_eq!(decode_object_descriptor(&[7, 1, b'!']).unwrap().graphics,
+                   vec![DescriptorGraphic::Ir6(b'!')]);
+        for content in [
+            &[0x1b, 0x28, 0x75, b'A'][..],
+            &[0x1b, 0x28, 0x75][..],
+            &[0x1b, 0x28, 0x75, 0x1b, 0x28, 0x75, b'!'][..],
+            &[0x1b, 0x28, 0x75, b'!', 0x1b, 0x28, 0x42][..],
+            &[0x1b, 0x28][..],
+        ] {
+            assert!(decode_object_descriptor(&encode(OBJECT_DESCRIPTOR_TAG, content).unwrap()).is_err(),
+                    "accepted {content:?}");
+        }
     }
 
     #[test]
