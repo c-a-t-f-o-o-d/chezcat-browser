@@ -236,7 +236,7 @@ fn a_discarded_promise_in_a_reused_slot_leaves_other_objects_alone() {
 }
 
 /// Collect before every new object while `action` runs.
-fn with_constant_collection<T>(action: impl FnOnce() -> T) -> T {
+pub(super) fn with_constant_collection<T>(action: impl FnOnce() -> T) -> T {
     transient_roots::COLLECT_FOR_EVERY_OBJECT.set(true);
     let result = action();
     transient_roots::COLLECT_FOR_EVERY_OBJECT.set(false);
@@ -246,12 +246,19 @@ fn with_constant_collection<T>(action: impl FnOnce() -> T) -> T {
 /// Run a page script that has to set `done` to true, by the end of its
 /// microtasks, while every new object causes a collection.
 fn run_page_with_constant_collection(source: &str) {
+    run_page_at_with_constant_collection(None, source);
+}
+
+fn run_page_at_with_constant_collection(location: Option<&crate::navigation::Location>, source: &str) {
     let mut doc = crate::html::parse("<!doctype html><body><p id=p>text</p></body>");
     doc.scripting_enabled = true;
     let mut forms = crate::forms::Forms::new(&doc);
     let mut page = crate::scripting::Page::new();
     let script = crate::loader::Script { node: 0, label: "script".into(), source: source.into() };
-    let ran = with_constant_collection(|| page.start(&mut doc, &mut forms, &[script]));
+    let ran = with_constant_collection(|| {
+        if let Some(location) = location { page.set_location(location); }
+        page.start(&mut doc, &mut forms, &[script])
+    });
     assert_eq!(ran.errors, 0, "{}", page.report());
     let checked = page.console_eval(&mut doc, &mut forms, "if(done!==true)throw 'not done: '+done;");
     assert_eq!(checked.errors, 0, "{}", page.report());
@@ -391,4 +398,98 @@ fn a_running_script_is_not_collected_as_if_it_had_ended() {
     assert_eq!(runtime.free_objects.len(), free);
     runtime.collect_dropped_objects_between_jobs();
     assert!(runtime.free_objects.len() > free + 19_000);
+}
+
+#[test]
+fn interfaces_survive_a_collection_while_they_are_set_up() {
+    run_page_with_constant_collection(r#"
+var done='no end';
+function chain(name,parent){
+    var type=globalThis[name];
+    if(typeof type!=='function')throw name+': '+typeof type;
+    if(type.prototype.constructor!==type)throw name+' constructor';
+    if(parent&&!globalThis[parent].prototype.isPrototypeOf(type.prototype))throw name+' parent';
+}
+[['EventTarget'],['Node','EventTarget'],['Element','Node'],['HTMLElement','Element'],['Document','Node'],['DOMImplementation'],
+ ['DOMParser'],['History'],['AbortController'],['AbortSignal','EventTarget'],['MediaQueryList','EventTarget'],['MessageChannel'],
+ ['MessagePort','EventTarget'],['MessageEvent','Event'],['BroadcastChannel','EventTarget'],['Event'],['CustomEvent','Event'],
+ ['UIEvent','Event'],['MouseEvent','UIEvent'],['WheelEvent','MouseEvent'],['KeyboardEvent','UIEvent'],['FocusEvent','UIEvent'],
+ ['ProgressEvent','Event'],['ErrorEvent','Event'],['AnimationEvent','Event'],['SubmitEvent','Event'],['FormDataEvent','Event'],
+ ['MediaQueryListEvent','Event'],['PromiseRejectionEvent','Event'],['ToggleEvent','Event'],['XMLHttpRequestEventTarget','EventTarget'],
+ ['XMLHttpRequestUpload','XMLHttpRequestEventTarget'],['XMLHttpRequest','XMLHttpRequestEventTarget'],['TreeWalker'],['NodeIterator'],
+ ['AbstractRange'],['Range','AbstractRange'],['StaticRange','AbstractRange'],['MutationObserver'],['HTMLMediaElement','HTMLElement'],
+ ['HTMLVideoElement','HTMLMediaElement'],['HTMLAudioElement','HTMLMediaElement'],['FontFaceSet','EventTarget'],['FileReader','EventTarget']
+].forEach(function(entry){chain(entry[0],entry[1]);});
+var event=new CustomEvent('made',{detail:{list:[1,{deep:2}]}});
+if(event.detail.list[1].deep!==2||event.type!=='made')throw 'event';
+if(new MouseEvent('click',{clientX:4}).clientX!==4)throw 'mouse';
+var seen=0;document.addEventListener('made',function(e){seen=e.detail.list[0];});document.dispatchEvent(event);
+if(seen!==1)throw 'listener';
+done=true;
+"#);
+}
+
+#[test]
+fn functions_and_their_objects_survive_a_collection_while_they_are_made() {
+    run_page_with_constant_collection(r#"
+var done='no end';
+function counter(start){var box={n:start};return {next:function(){return ++box.n;},peer:()=>box};}
+var kept=[];for(var i=0;i<5;i++)kept.push(counter(i*10));
+kept.forEach(function(c,i){if(c.next()!==i*10+1||c.peer().n!==i*10+1||c.next.prototype.constructor!==c.next)throw 'closure '+i;});
+function Shape(size){this.size=size;}Shape.prototype={area:function(){return this.size*this.size;}};
+var shapes=[1,2,3].map(function(n){return new Shape(n);});
+if(shapes[2].area()!==9||Object.getPrototypeOf(shapes[0])!==Shape.prototype)throw 'shape';
+function Other(){}Other.prototype={made:function(){return 'fresh';}};
+var fresh=Reflect.construct(Shape,[4],Other);
+if(fresh.size!==4||fresh.made()!=='fresh')throw 'other target';
+function* steps(){yield {a:1};yield {a:2};}
+if(Array.from(steps()).map(function(s){return s.a;}).join()!=='1,2')throw 'generator';
+var pair=Proxy.revocable({inner:{v:5}},{get:function(t,k){return t[k];}});
+if(pair.proxy.inner.v!==5)throw 'proxy';pair.revoke();
+var revoked=false;try{pair.proxy.inner;}catch(e){revoked=e instanceof TypeError;}if(!revoked)throw 'revoked';
+(async function(){var value=await {then:function(f){f({z:3});}};return value;})().then(function(v){done=v.z===3;});
+"#);
+}
+
+#[test]
+fn keys_survive_a_collection_while_they_are_made_and_exported() {
+    let location = crate::navigation::address("https://keys.test/", &crate::navigation::Location::home()).unwrap();
+    run_page_at_with_constant_collection(Some(&location), r#"
+var done='no end',usages=['sign','verify'];
+crypto.subtle.importKey('raw',new Uint8Array([1,2,3,4]),{name:'HMAC',hash:'SHA-256'},true,usages).then(function(key){
+    if(!(key instanceof CryptoKey)||key.algorithm.name!=='HMAC'||key.algorithm.hash.name!=='SHA-256'||key.algorithm.length!==32)throw 'algorithm';
+    if(key.usages.join()!=='sign,verify')throw 'usages';
+    return Promise.all([crypto.subtle.exportKey('raw',key),crypto.subtle.exportKey('jwk',key)]);
+}).then(function(out){
+    if(new Uint8Array(out[0]).join()!=='1,2,3,4')throw 'raw';
+    if(out[1].kty!=='oct'||out[1].k!=='AQIDBA'||out[1].key_ops.join()!=='sign,verify'||out[1].ext!==true)throw 'jwk';
+    return crypto.subtle.importKey('raw',new Uint8Array(3),{name:'AES-GCM'},true,['encrypt']);
+}).then(function(){done='accepted';},function(error){done=error instanceof DOMException&&error.name==='DataError'?true:error;});"#);
+}
+
+#[test]
+fn an_object_that_only_its_reader_holds_survives_the_first_use_of_its_method() {
+    let mut runtime = Runtime::for_test();
+    let owner = runtime.new_object(None).unwrap();
+    for name in ["first", "second"] { runtime.deferred_native_method(owner, name, Builtin::IsNaN).unwrap(); }
+    let functions = with_constant_collection(|| ["first", "second"].map(|name| runtime.own_property(owner, name).unwrap()));
+    assert!(matches!(functions, [Value::Function(first), Value::Function(second)] if first != second));
+}
+
+#[test]
+fn native_objects_take_the_place_of_dropped_ones_at_the_limit() {
+    let mut runtime = Runtime::for_capacity_test();
+    runtime.execute("var target={n:3},handler={};for(var i=0;i<20;i++){var dropped={i:i};}dropped=null;0;", &mut NoHost).unwrap();
+    runtime.fill_object_slots(0);
+    let full = runtime.execute("Proxy.revocable(target,handler);", &mut NoHost).unwrap_err();
+    assert!(full.contains("Object identity limit reached"), "{full}");
+    // The same call has room once objects are dropped, without a longer heap.
+    let [target, handler] = ["target", "handler"].map(|name| runtime.binding_value(runtime.global_environment, name).unwrap());
+    runtime.limits.heap.objects += 20;
+    for _ in 0..20 { runtime.new_object(None).unwrap(); }
+    runtime.begin_job();
+    assert!(runtime.free_objects.is_empty() && runtime.objects.len() == runtime.limits.heap.objects);
+    let pair = runtime.new_revocable_proxy(&[target, handler]).unwrap();
+    runtime.define_global("pair", pair).unwrap();
+    runtime.execute("if(pair.proxy.n!==3)throw 'proxy';0;", &mut NoHost).unwrap();
 }

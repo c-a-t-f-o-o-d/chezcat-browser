@@ -46,7 +46,7 @@ fn described_method(interface: &str, name: &'static str) -> (&'static str, &'sta
 
 impl Runtime {
     pub(crate) fn define_history_interface(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let allocation = self.allocate_host_function_with_length(window, "History", 0).map_err(Fault::new)?;
             if let Some(Function::Host { constructible, illegal_interface_constructor, .. }) = self.functions.get_mut(allocation.id) {
@@ -71,14 +71,14 @@ impl Runtime {
             self.global_attributes.insert("History".into(), (false, true, true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub(crate) fn define_inert_document_interfaces(
         &mut self, window: u32,
     ) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let document = self.native_constructor_prototypes[&(window, "Document")];
             self.define_readonly_node_getter(document, window, "implementation", super::DOCUMENT_IMPLEMENTATION_GET)?;
@@ -121,12 +121,12 @@ impl Runtime {
             }
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub(crate) fn define_dom_parser_interface(&mut self, window: u32, parse: &'static str) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let allocation = self.allocate_host_function_with_length(window, "DOMParser", 0).map_err(Fault::new)?;
             if let Some(Function::Host { constructible, .. }) = self.functions.get_mut(allocation.id) {
@@ -143,7 +143,7 @@ impl Runtime {
             self.global_attributes.insert("DOMParser".into(), (false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
@@ -154,7 +154,7 @@ impl Runtime {
 
     /// Publish the real interface only after its complete private prototype is ready.
     pub fn define_event_target_interface(&mut self, window:u32) -> Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let allocation=self.allocate_host_function_with_length(window,"EventTarget",0).map_err(Fault::new)?;
             if let Some(Function::Host {constructible,..})=self.functions.get_mut(allocation.id) {*constructible=true;}
@@ -174,12 +174,12 @@ impl Runtime {
             self.native_constructor_prototypes.insert((window,"EventTarget"),prototype);
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
     pub(crate) fn define_abort_interfaces(&mut self, window: u32) -> Result<(), String> {
         use super::abort_interface::*;
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let target = self.native_constructor_prototypes[&(window, "EventTarget")];
             for name in [CONTROLLER, SIGNAL_INTERFACE] {
@@ -220,13 +220,13 @@ impl Runtime {
             }
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub(crate) fn define_media_query_interface(&mut self, window: u32) -> Result<(), String> {
         use super::{MEDIA_QUERY_LIST, MEDIA_QUERY_MATCHES, MEDIA_QUERY_MEDIA, MEDIA_QUERY_ADD_LISTENER, MEDIA_QUERY_REMOVE_LISTENER};
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let allocation = self.allocate_host_function_with_length(window, MEDIA_QUERY_LIST, 0).map_err(Fault::new)?;
             let prototype = self.new_object(None)?;
@@ -253,13 +253,13 @@ impl Runtime {
             self.global_attributes.insert(MEDIA_QUERY_LIST.into(), (false, true, true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub(crate) fn define_message_channel_interfaces(&mut self, window: u32) -> Result<(), String> {
         use super::message_channel_interface::*;
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             for name in [CHANNEL, PORT, EVENT, BROADCAST] {
                 let length = usize::from(matches!(name, EVENT | BROADCAST));
@@ -308,7 +308,7 @@ impl Runtime {
             }
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
@@ -390,7 +390,7 @@ impl Runtime {
         self.put_binding(self.global_environment,"Attr".into(),Some(constructor),super::Declaration::Var,false)?;self.global_attributes.insert("Attr".into(),(false,true,true));self.native_constructor_prototypes.insert((window,"Attr"),prototype);Ok(())
     }
     pub fn define_node_interfaces(&mut self,window:u32,constants:&[(&str,u16)],image:Option<(u32,&'static str)>)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let mut parent=*self.native_constructor_prototypes.get(&(window,"EventTarget")).ok_or_else(||Fault::new("EventTarget must precede Node interfaces."))?;
             for name in ["Node","Element","HTMLElement"] {
@@ -622,7 +622,7 @@ impl Runtime {
             self.define_window_interface(window)?;
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
@@ -1636,7 +1636,7 @@ impl Runtime {
         if self.host_objects.contains_key(&handle) {
             return Err("Native object already has an expando store.".into());
         }
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let prototype = self.new_object(None)?;
             for (name, value) in methods {
@@ -1647,7 +1647,7 @@ impl Runtime {
             self.host_objects.insert(handle, object);
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 

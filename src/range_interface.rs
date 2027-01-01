@@ -92,7 +92,7 @@ pub(crate) fn arity(method: &str) -> usize {
 }
 impl Runtime {
     pub(crate) fn define_range_interfaces(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| -> Result<(), Fault> {
             let mut parent: Option<(usize, usize)> = None;
             let mut node_parent=None;
@@ -215,7 +215,7 @@ impl Runtime {
             self.define_canvas_operation(document, window, CREATE, CREATE, 0)?;
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 }

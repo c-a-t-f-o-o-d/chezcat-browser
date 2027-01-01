@@ -40,7 +40,7 @@ impl Runtime {
 
     pub(super) fn call_host_promise(&mut self,mut object:u32,method:&str,receiver_required:bool,
         this:Value,host:&mut dyn Host)->Result<Value,Fault> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             self.validate_native_access(object,host)?;
             if receiver_required {
@@ -79,7 +79,7 @@ impl Runtime {
                 Err(NativePromiseFailure::Fatal(message))=>Err(Fault::new(message)),
             }
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         let result=match result {Ok(value)=>Ok(value),Err(fault)=>self.rejected_native_operation(fault)};
         self.checked_value(result?)
     }

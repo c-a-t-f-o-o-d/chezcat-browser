@@ -421,7 +421,7 @@ impl Runtime {
         });
         let result = self.with_intrinsic_realm(Some(id), |runtime| {
             runtime.deferred_intrinsics = startup_deferred_families(deferred);
-            runtime.initialize_realm_intrinsics()
+            runtime.hold_new_objects(|runtime| runtime.initialize_realm_intrinsics())
         });
         if let Err(error) = result {
             // Failed work is not refunded. Unreachable partial arena objects
@@ -479,7 +479,7 @@ impl Runtime {
         self.switch_intrinsic_realm(realm)?;
         let previous_source = self.enter_classic_source(ClassicErrorVisibility::DiagnosticOnly);
         let mut result = action(self);
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         // Materialize only a lazy native Error that crosses a realm boundary,
         // while its originating prototypes are active. Explicit thrown values
         // keep identity; same-realm faults keep the original lazy accounting.
@@ -493,7 +493,7 @@ impl Runtime {
         }
         self.switch_intrinsic_realm(previous).expect("restore known caller realm");
         self.active_classic_source = previous_source;
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         // An outer classic script cannot assign its own visibility to a
         // fault from another realm. Keep any existing muted classification.
         result.map_err(|error| error.through_classic_source(ClassicErrorVisibility::DiagnosticOnly))
@@ -501,11 +501,13 @@ impl Runtime {
 
     #[inline(always)]
     pub(super) fn native_getter_in_realm(&mut self, function: &Value, field: NativeGetter, receiver: Value) -> Result<Value, Fault> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let realm = match function { Value::Function(id) => self.function_realms[*id], _ => self.active_realm };
-        let result = if realm == self.active_realm { self.native_getter(field, receiver) }
-            else { self.with_intrinsic_realm(realm, |runtime| runtime.native_getter(field, receiver)) };
-        self.restore_transient_marker(marker);
+        let result = self.push_transient_value(&receiver).and_then(|()| {
+            if realm == self.active_realm { self.native_getter(field, receiver) }
+            else { self.with_intrinsic_realm(realm, |runtime| runtime.native_getter(field, receiver)) }
+        });
+        self.release_hold(marker);
         result
     }
 }

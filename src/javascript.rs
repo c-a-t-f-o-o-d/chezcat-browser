@@ -291,6 +291,9 @@ use script_heap::reuses_slot;
 #[path = "script_heap_tests.rs"]
 mod script_heap_tests;
 #[cfg(test)]
+#[path = "script_hold_tests.rs"]
+mod script_hold_tests;
+#[cfg(test)]
 #[path = "function_collection_tests.rs"]
 mod function_collection_tests;
 #[cfg(test)]
@@ -8033,9 +8036,11 @@ impl Runtime {
             self.restore_root_marker(marker);
             result?;
         }
-        let marker = self.inhibit_transient_collection();
-        let result = self.make_function_unpublished(program, template, environment, this);
-        self.restore_transient_marker(marker);
+        let marker = self.hold_from_here();
+        let result = self.push_transient_value(this)
+            .and_then(|()| self.push_transient_root(function_reachability::Edge::Environment(environment)))
+            .and_then(|()| self.make_function_unpublished(program, template, environment, this));
+        self.release_hold(marker);
         result
     }
 
@@ -11503,9 +11508,11 @@ impl Runtime {
     fn script_constructor_receiver(&mut self, constructor: usize, host: &mut dyn Host) -> Result<usize, Fault> {
         // The prototype snapshot/new receiver are unpublished until linked.
         // Restore before call_value immediately publishes the complete receiver.
-        let marker = self.inhibit_transient_collection_for("constructor-setup");
+        let marker = self.hold_from_here();
         let result = (|| {
+            self.push_transient_value(&Value::Function(constructor))?;
             let prototype = self.get_ordinary_property_with_host(Ordinary::Function(constructor), "prototype", host)?;
+            self.push_transient_value(&prototype)?;
             if matches!(prototype, Value::Host(_)) {
                 return Err(Fault::new("Native host object prototypes are not implemented."));
             }
@@ -11522,7 +11529,7 @@ impl Runtime {
             self.objects[object].prototype = prototype;
             Ok(object)
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 

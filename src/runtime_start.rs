@@ -19,8 +19,11 @@ impl Runtime {
     ) -> Result<(Self, T), String> {
         let mut runtime = Self::empty(limits, defer_families);
         runtime.job_deadline = Instant::now() + NO_TIME_LIMIT;
-        runtime.initialize_realm_intrinsics().map_err(Fault::display)?;
-        let value = setup(&mut runtime)?;
+        // No script runs yet, and nothing that is made here is dropped.
+        let value = runtime.hold_new_objects(|runtime| {
+            runtime.initialize_realm_intrinsics().map_err(Fault::display)?;
+            setup(runtime)
+        })?;
         runtime.job_deadline = Instant::now() + Duration::from_secs(limits.job_seconds);
         Ok((runtime, value))
     }

@@ -37,7 +37,7 @@ impl Runtime {
         // No async intrinsic or native callable is created for ordinary code.
         // Partial initialization is unpublished, and a failed attempt cannot be
         // retried to consume another set of bounded arena identities.
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let prototype = self.new_object(None)?;
             self.objects[prototype].prototype = self.function_prototype.map(Ordinary::Function);
@@ -80,7 +80,7 @@ impl Runtime {
         if result.is_err() {
             self.async_function_roots.failed = true;
         }
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 

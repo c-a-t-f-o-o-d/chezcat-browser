@@ -25,9 +25,9 @@ impl Arena {
 }
 impl Runtime {
  pub(crate) fn define_node_iterator(&mut self,window:u32)->Result<(),String>{
-  let marker=self.inhibit_transient_collection();
+  let marker=self.hold_from_here();
   let result=self.define_node_iterator_interface(window);
-  self.restore_transient_marker(marker);result.map_err(Fault::display)
+  self.release_hold(marker);result.map_err(Fault::display)
  }
  fn define_node_iterator_interface(&mut self,window:u32)->Result<(),Fault>{
   let prototype=self.new_object(None)?;

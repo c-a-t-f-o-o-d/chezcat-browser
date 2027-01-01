@@ -479,7 +479,7 @@ mod tests {
         let higher = higher.unwrap();
         let before = (runtime.functions.len(), runtime.function_properties[higher], runtime.function_realms[higher]);
         let cap = runtime.limits.heap.objects;
-        runtime.limits.heap.objects = runtime.objects.len() + 2;
+        runtime.fill_object_slots(2);
         assert!(runtime.allocate_intrinsic_realm().is_err());
         assert!(runtime.intrinsic_realms.is_empty());
         let id = runtime.functions.handle_at(super::super::script_heap::slot(id));

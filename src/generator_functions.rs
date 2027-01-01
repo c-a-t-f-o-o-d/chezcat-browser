@@ -185,12 +185,12 @@ impl Runtime {
         if let Some(prototype) = self.generator_roots.function_prototype {
             return Ok(prototype);
         }
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = self.initialize_generator_intrinsics();
         if result.is_err() {
             self.generator_roots.failed = true;
         }
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 

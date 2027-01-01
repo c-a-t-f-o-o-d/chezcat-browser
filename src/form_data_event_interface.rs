@@ -7,7 +7,7 @@ pub(crate) const GET_FORM_DATA: &str = "\0FormDataEvent.get.formData";
 
 impl Runtime {
     pub(crate) fn define_form_data_event_interface(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let parent = *self.native_constructor_prototypes.get(&(window, "Event"))
                 .ok_or_else(|| Fault::new("FormDataEvent requires the canonical Event interface."))?;
@@ -28,7 +28,7 @@ impl Runtime {
             self.global_attributes.insert(NAME.into(), (false, true, true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 }
