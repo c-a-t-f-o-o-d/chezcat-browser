@@ -4,12 +4,13 @@ use super::*;
 use crate::app::page_document::PageDocument;
 use crate::app::page_worker::{Command, PageKey, Ticket};
 use crate::embedded_video::{Completion as Decoded, Selection, Snapshot, VideoElement};
-use crate::media_tasks::{Film, Line};
+use crate::media_tasks::{Film, Known, Line};
 
 pub(crate) struct PageMediaCommand {
     /// The film that has loaded, its element, and whether it can play.
     decoded: Option<(Film, usize, bool)>,
     snapshot: Option<Snapshot>,
+    known: Known,
     ready: bool,
     native_pause: bool,
     cancel: bool,
@@ -28,7 +29,7 @@ pub(crate) struct PageMediaResult {
 mod bytes {
     use super::*;
     use crate::wire::wire;
-    wire!(struct PageMediaCommand { decoded, snapshot, ready, native_pause, cancel });
+    wire!(struct PageMediaCommand { decoded, snapshot, known, ready, native_pause, cancel });
     wire!(struct PageMediaResult { decoded, source, selection, line, pending_plays, fault });
 }
 
@@ -75,7 +76,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
     {
         let film = snapshot.film;
         let node = snapshot.node;
-        page.set_embedded_video(Some(snapshot));
+        page.set_player(snapshot, command.known);
         if command.native_pause && page.native_media_pause_enabled() {
             if let Err(problem) = page.request_native_media_pause(&mut doc.document, &mut doc.forms)
             {
@@ -88,7 +89,7 @@ pub(crate) fn run_page_media(doc: &mut PageDocument, command: PageMediaCommand) 
             if page.film_ended(film) || result.fault.is_some() {
                 break;
             }
-            let Some((_, source, task)) = queue.as_ref().and_then(|queue| queue.take_task()) else {
+            let Some((_, source, task)) = queue.as_ref().and_then(|queue| queue.take_known_task(command.known)) else {
                 break;
             };
             if source.node != node || source.film != film {
@@ -122,6 +123,7 @@ pub(crate) struct NativeMedia {
     page_key: Option<PageKey>,
     inflight: Option<Ticket>,
     observed: Option<Snapshot>,
+    known: Known,
     want_pause: bool,
     cancel: bool,
     displayed: Option<Arc<Bitmap>>,
@@ -211,11 +213,13 @@ impl App {
         };
         self.sync_worker_media_key();
         if self.native_page.media.inflight.is_some() {
-            return false;
+            // The next picture does not wait for the events of the last one.
+            return self.show_worker_media().0;
         }
         let status = self.native_page_frame();
         let realm_work = status.is_some_and(|frame| frame.media_work);
         let (new_pixels, snapshot) = self.show_worker_media();
+        let known = self.embedded_video.as_ref().map_or_else(Known::default, |video| video.tasks.known());
         let notifications = snapshot.is_some() && self.embedded_video.as_ref().is_some_and(|v| v.tasks.count_tasks() > 0 || v.tasks.unread());
         let physical = snapshot.as_ref().is_some_and(|new| {
             self.native_page
@@ -223,7 +227,7 @@ impl App {
                 .observed
                 .as_ref()
                 .is_none_or(|old| changed(old, new))
-        });
+        }) || known != self.native_page.media.known;
         if !physical
             && !notifications
             && !realm_work
@@ -241,6 +245,7 @@ impl App {
             decoded: self.native_page.media.decoded.as_ref()
                 .map(|(film, decoded)| (*film, decoded.plan.node, decoded.result.is_ok())),
             snapshot: snapshot.clone(),
+            known,
             ready,
             native_pause: self.native_page.media.want_pause,
             cancel: self.native_page.media.cancel,
@@ -248,6 +253,7 @@ impl App {
         if let Ok(ticket) = self.try_native_page_command(Command::Media(page_key, command)) {
             self.native_page.media.inflight = Some(ticket);
             self.native_page.media.observed = snapshot;
+            self.native_page.media.known = known;
             self.native_page.media.want_pause = false;
             self.native_page.media.cancel = false;
             return true;
@@ -408,6 +414,82 @@ mod tests {
             app.input_media_action("Play").unwrap();
             wait(app, "frame", &|app| app.native_page_frame().is_some_and(|frame| frame.canvas.pixels != first));
         }).unwrap();
+    }
+
+    #[test]
+    fn a_picture_of_the_player_does_not_wait_for_the_last_message_about_it() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.scripts_enabled = true;
+            app.resize(640, 800);
+            app.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/authored-video.html"));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while app.media.is_none() || app.is_loading() || app.native_page.media.inflight.is_some() || app.native_page.media.displayed.is_none() {
+                assert!(Instant::now() < deadline, "{}", app.media_report());
+                if !(app.poll_load() | app.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+            }
+            assert!(!app.submit_worker_media() && app.native_page.media.inflight.is_none(), "the page knows all");
+            // The page may wait to hear that an order of it is done.
+            app.native_page.media.known = Known::default();
+            app.submit_worker_media();
+            assert!(app.native_page.media.inflight.is_some() && app.native_page.media.known != Known::default());
+            while app.native_page.media.inflight.is_some() {
+                assert!(Instant::now() < deadline, "{}", app.media_report());
+                if !(app.poll_load() | app.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+            }
+            app.request_worker_media_pause();
+            let under_way = app.native_page.media.inflight.expect("a message to the page");
+            let node = app.media.as_ref().unwrap().node;
+            let old = app.images[&node].clone();
+            let picture = Arc::new(Bitmap { width: old.width, height: old.height, pixels: vec![0xff12_3456; old.pixels.len()] });
+            app.images.insert(node, picture.clone());
+            assert!(app.submit_worker_media());
+            assert!(app.native_page.media.inflight == Some(under_way));
+            assert!(app.native_page.media.displayed.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &picture)));
+            assert!(app.is_loading(), "a frame is asked for");
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_page_keeps_its_own_orders_and_hears_no_event_before_its_state() {
+        use crate::media_tasks::{Scope, WindowTasks};
+        let mut doc = PageDocument::new(crate::html::parse("<video id=v src=a.ivf></video>"));
+        doc.document.scripting_enabled = true;
+        let node = crate::embedded_video::authored_node(&doc.document).unwrap();
+        let mut realm = doc.start_scripting().unwrap();
+        let (line, film) = (Line::new(), Film::new());
+        let state = Snapshot {
+            line, film, node, current_src: "a.ivf".into(), width: 64, height: 48, duration: Some(Duration::from_secs(3)),
+            position: Duration::from_millis(500), observed: Instant::now(), clock: crate::embedded_video::ClockKind::WallTime,
+            playing: true, paused: false, load_pending: false, frame_ready: true, error_code: None, ended: false, seeking: false, ready: 4, network: 1,
+        };
+        realm.set_embedded_video(Some(state.clone()));
+        doc.turn().start_native_page(realm, &[], &crate::csp::PolicySet::default());
+        let window = WindowTasks::of(line);
+        let hear = |doc: &mut PageDocument, state: &Snapshot, known: Known| {
+            let result = run_page_media(doc, PageMediaCommand { decoded: None, snapshot: Some(state.clone()), known, ready: false, native_pause: false, cancel: false });
+            assert_eq!(result.fault, None);
+        };
+        let run = |doc: &mut PageDocument, source: &str| {
+            let PageDocument { document, forms, scripting, .. } = doc;
+            let realm = scripting.as_mut().unwrap();
+            assert_eq!(realm.console_eval(document, forms, source).errors, 0, "{source}: {}", realm.report());
+        };
+        run(&mut doc, "var video=document.getElementById('v'),heard='';for(var name of ['seeking','seeked'])video.addEventListener(name,function(e){heard+=e.type+video.seeking+' ';});");
+        // The player gets its picture while the message about it is under way.
+        window.enqueue(Scope { node, film }, "seeking").unwrap();
+        let (seeking, known) = (Snapshot { seeking: true, ..state.clone() }, window.known());
+        window.enqueue(Scope { node, film }, "seeked").unwrap();
+        hear(&mut doc, &seeking, known);
+        run(&mut doc, "if(heard!=='seekingtrue ')throw heard;");
+        hear(&mut doc, &state, window.known());
+        run(&mut doc, "if(heard!=='seekingtrue seekedfalse ')throw heard;");
+        // A script pauses while the next message is under way.
+        let known = window.known();
+        run(&mut doc, "video.pause();");
+        hear(&mut doc, &state, known);
+        run(&mut doc, "if(!video.paused)throw 'it plays again';");
     }
 
     #[test]

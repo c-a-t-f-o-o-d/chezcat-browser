@@ -91,6 +91,10 @@ enum Order {
     /// The state of the queue after the page has read this many notes.
     Holds(Holds),
 }
+/// What the window had done and told when it described its player. The page can
+/// have asked for more since then, and newer events can be on their way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Known { applied: u64, told: u64 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Holds { read: u64, entries: usize, tasks: usize, limit: usize }
 
@@ -112,6 +116,7 @@ mod bytes {
     wire!(struct Film { turn, number, by });
     wire!(struct Scope { node, film });
     wire!(enum Control { Pause { issued, position }, Seek { seconds }, Play { issued, notify_queued } });
+    wire!(struct Known { applied, told });
     wire!(struct Holds { read, entries, tasks, limit });
     wire!(enum Order { Control(id, scope, control), Cancel(film), End(film), Holds(state) });
     wire!(enum Note { Event(scope, name), Applied(film, id), Cancel(film), End(film) });
@@ -329,6 +334,8 @@ struct WindowEnd {
     events: VecDeque<u64>,
     /// The note that emptied the queue. An older state does not count.
     cancelled: u64,
+    /// The last control that the window has taken.
+    applied: u64,
 }
 
 impl Default for WindowEnd {
@@ -337,7 +344,7 @@ impl Default for WindowEnd {
         let limit = crate::javascript::limits::BROWSER.host.media_tasks;
         Self {
             controls: VecDeque::new(), ended: None, films: Vec::new(), turn: 0, holds: Holds { limit, ..Holds::default() },
-            sent: 0, events: VecDeque::new(), cancelled: 0,
+            sent: 0, events: VecDeque::new(), cancelled: 0, applied: 0,
         }
     }
 }
@@ -434,10 +441,17 @@ impl WindowTasks {
 
     /// The next control to do now. The page hears that it is done.
     pub(crate) fn take_control(&self) -> Option<(u64, Scope, Control)> {
-        let (id, scope, control) = self.0.with(|window| window.controls.pop_front())?;
+        let (id, scope, control) = self.0.with(|window| {
+            let taken = window.controls.pop_front();
+            if let Some((id, ..)) = taken { window.applied = id; }
+            taken
+        })?;
         self.note(Note::Applied(scope.film, id));
         Some((id, scope, control))
     }
+
+    /// For a description of the player that is made right after this.
+    pub(crate) fn known(&self) -> Known { self.0.with(|window| Known { applied: window.applied, told: window.sent }) }
 
     pub(crate) fn has_pending(&self) -> bool { self.0.with(|window| window.entries() > 0) }
     pub(crate) fn count_tasks(&self) -> usize { self.0.with(|window| window.tasks()) }
@@ -467,6 +481,8 @@ struct Entry {
     control: Option<Control>,
     control_applied: bool,
     task: Option<Task>,
+    /// The note of the window that it came with, or 0.
+    note: u64,
 }
 struct Queue {
     line: End<PageEnd>,
@@ -476,6 +492,8 @@ struct Queue {
     /// How many of the entries have a task.
     tasks: usize,
     ended: Option<Film>,
+    /// The last control of the page that nothing has made void.
+    asked: Option<(Film, u64)>,
     /// What the window has heard last.
     told: Option<Holds>,
 }
@@ -489,7 +507,7 @@ impl PageTasks {
     /// the document stays so.
     pub(crate) fn open(line: Line, limit: usize, older: Option<&Self>) -> Self {
         let ended = older.and_then(|older| older.0.borrow().ended);
-        let mut queue = Queue { line: End::of(line), limit, next: 0, entries: VecDeque::new(), tasks: 0, ended, told: None };
+        let mut queue = Queue { line: End::of(line), limit, next: 0, entries: VecDeque::new(), tasks: 0, ended, asked: None, told: None };
         queue.tell();
         Self(Rc::new(RefCell::new(queue)))
     }
@@ -517,7 +535,13 @@ impl PageTasks {
         self.work(|queue| queue.enqueue_many(scope, entries))
     }
     pub(crate) fn reserve_entries(&self, count: usize) -> Result<(), String> { self.work(|queue| queue.reserve_entries(count)) }
-    pub(crate) fn take_task(&self) -> Option<(u64, Scope, Task)> { self.work(Queue::take_task) }
+    pub(crate) fn take_task(&self) -> Option<(u64, Scope, Task)> { self.work(|queue| queue.take_task(u64::MAX)) }
+    /// A task that is not newer than the state of the player that the page has.
+    pub(crate) fn take_known_task(&self, known: Known) -> Option<(u64, Scope, Task)> { self.work(|queue| queue.take_task(known.told)) }
+    /// Whether the page has asked for something that the window had not done.
+    pub(crate) fn asked_since(&self, film: Film, known: Known) -> bool {
+        self.work(|queue| queue.asked.is_some_and(|(asked, id)| asked == film && id > known.applied))
+    }
     #[cfg(test)]
     pub(crate) fn peek_pause(&self) -> Option<(u64, Scope, Instant, Duration, bool)> { self.work(|queue| queue.peek_pause()) }
     pub(crate) fn has_pending(&self) -> bool { self.work(|queue| !queue.entries.is_empty()) }
@@ -548,14 +572,15 @@ impl PageTasks {
 impl Queue {
     fn hear(&mut self) {
         let notes = self.line.with(|page| {
+            let first = page.read + 1;
             page.read += page.notes.len() as u64;
-            std::mem::take(&mut page.notes)
+            (first..).zip(std::mem::take(&mut page.notes))
         });
-        for note in notes {
+        for (number, note) in notes {
             match note {
                 Note::Event(scope, name) => {
                     // The window has checked the limit with what it knew.
-                    if self.ended < Some(scope.film) { let _ = self.push(scope, None, Some(Task::Single(name))); }
+                    if self.ended < Some(scope.film) { let _ = self.push(scope, None, Some(Task::Single(name)), number); }
                 }
                 Note::Applied(film, id) => {
                     let found = self.entries.binary_search_by_key(&id, |entry| entry.id).ok();
@@ -576,10 +601,11 @@ impl Queue {
         if self.told.replace(holds) != Some(holds) { self.line.tell(Order::Holds(holds)); }
     }
 
-    fn push(&mut self, scope: Scope, control: Option<Control>, task: Option<Task>) -> Result<u64, String> {
+    fn push(&mut self, scope: Scope, control: Option<Control>, task: Option<Task>, note: u64) -> Result<u64, String> {
         let id = self.next.checked_add(1).ok_or("Media control identity exhausted.")?;
         self.entries.try_reserve(1).map_err(|_| "Could not retain the media control/event entry.")?;
-        self.entries.push_back(Entry { id, scope, #[cfg(test)] control, control_applied: control.is_none(), task });
+        self.entries.push_back(Entry { id, scope, #[cfg(test)] control, control_applied: control.is_none(), task, note });
+        if control.is_some() { self.asked = Some((scope.film, id)); }
         self.tasks += usize::from(task.is_some());
         self.next = id;
         if let Some(control) = control { self.line.tell(Order::Control(id, scope, control)); }
@@ -590,7 +616,7 @@ impl Queue {
         if control.is_none() && task.is_none() { return Err("Media entry requires a control or event task.".into()); }
         if self.ended >= Some(scope.film) { return Err("Media source is retired.".into()); }
         if self.entries.len() >= self.limit { return Err("Media task allowance reached.".into()); }
-        self.push(scope, control, task)
+        self.push(scope, control, task, 0)
     }
 
     fn reserve_entries(&mut self,count:usize)->Result<(),String> {
@@ -610,14 +636,15 @@ impl Queue {
         if self.ended >= Some(scope.film) {return Err("Media source is retired.".into());}
         self.reserve_entries(entries.len())?;
         // The whole sequence was checked before any publication.
-        for &(control,task) in entries {self.push(scope,control,task)?;}
+        for &(control,task) in entries {self.push(scope,control,task,0)?;}
         Ok(())
     }
 
-    fn take_task(&mut self) -> Option<(u64, Scope, Task)> {
+    /// A task that the window sent after note `told` waits.
+    fn take_task(&mut self, told: u64) -> Option<(u64, Scope, Task)> {
         // Applied entries without a task leave at the front only, so that no
         // repeated removal from the middle can turn seeks quadratic.
-        if !self.entries.front()?.control_applied { return None; }
+        if self.entries.front().is_none_or(|entry| !entry.control_applied || entry.note > told) { return None; }
         let entry = self.pop_front()?;
         let task = entry.task.expect("front pruning retains only a live event task or unapplied control");
         Some((entry.id, entry.scope, task))
@@ -634,6 +661,7 @@ impl Queue {
     }
     fn cancel_source(&mut self, film: Film) -> usize {
         let before = self.entries.len();
+        self.asked = self.asked.filter(|(asked, _)| *asked != film);
         self.entries.retain(|entry| entry.scope.film != film);
         self.tasks = self.entries.iter().filter(|entry| entry.task.is_some()).count();
         before - self.entries.len()

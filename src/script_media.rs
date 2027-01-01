@@ -335,6 +335,21 @@ impl Page {
         let node=self.state.embedded_video.as_ref().ok_or("Media binding is unavailable.")?.node;
         Bridge {doc,forms,state:&mut self.state}.pause_media(node).map(|_|())
     }
+    /// The player as the window described it. What the page has asked for
+    /// since then stays as its scripts left it.
+    pub(crate) fn set_player(&mut self, mut snapshot: crate::embedded_video::Snapshot, known: crate::media_tasks::Known) {
+        if let (Some(here), Some(tasks)) = (&self.state.embedded_video, &self.state.player_tasks) {
+            if here.node == snapshot.node && here.film == snapshot.film && tasks.is_of(snapshot.line) && tasks.asked_since(here.film, known) {
+                snapshot.paused = here.paused;
+                snapshot.playing = here.playing;
+                snapshot.seeking = here.seeking;
+                snapshot.ended = here.ended;
+                snapshot.position = here.position;
+                snapshot.observed = here.observed;
+            }
+        }
+        self.observe_media_snapshot(Some(snapshot));
+    }
     pub(super) fn observe_media_snapshot(&mut self,snapshot:Option<crate::embedded_video::Snapshot>) {
         let old_paused=self.state.embedded_video.as_ref().is_none_or(|old|old.paused);
         if let Some(old)=self.state.embedded_video.as_ref().filter(|old|snapshot.as_ref()

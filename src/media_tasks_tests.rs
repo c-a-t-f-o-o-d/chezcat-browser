@@ -459,3 +459,43 @@ fn a_page_does_not_reach_the_line_of_another_one() {
     }
     assert_eq!(<(Line, Word<Order>)>::read(&mut Input::new(&bytes)).err(), Some(Broken::Value));
 }
+
+#[test]
+fn a_page_knows_what_the_window_had_not_done_when_it_described_its_player() {
+    let (page, window) = ends(8);
+    let (scope, other) = (scope(), scope());
+    assert!(!page.asked_since(scope.film, window.known()));
+    page.enqueue(scope, Some(pause()), None).unwrap();
+    page.enqueue(scope, Some(seek(1.0)), None).unwrap();
+    let before = window.known();
+    window.take_control().unwrap();
+    let between = window.known();
+    window.take_control().unwrap();
+    let after = window.known();
+    assert_eq!([before, between, after].map(|known| page.asked_since(scope.film, known)), [true, true, false]);
+    assert!(!page.asked_since(other.film, before));
+    // What nobody will do any more is not waited for.
+    page.enqueue(scope, Some(seek(2.0)), None).unwrap();
+    assert!(page.asked_since(scope.film, window.known()));
+    window.cancel_source(scope.film);
+    assert!(!page.asked_since(scope.film, window.known()));
+    page.enqueue(scope, Some(seek(3.0)), None).unwrap();
+    page.cancel_source(other.film);
+    assert!(page.asked_since(scope.film, window.known()));
+    page.cancel_source(scope.film);
+    assert!(!page.asked_since(scope.film, window.known()));
+}
+
+#[test]
+fn an_event_waits_for_a_state_of_the_player_that_is_not_older() {
+    let (page, window) = ends(8);
+    let scope = scope();
+    window.enqueue(scope, "seeking").unwrap();
+    let before = window.known();
+    window.enqueue(scope, "seeked").unwrap();
+    page.enqueue(scope, None, Some(Task::Pause)).unwrap();
+    let take = |known| std::iter::from_fn(|| page.take_known_task(known)).map(|(.., task)| task).collect::<Vec<_>>();
+    assert_eq!(take(before), [Task::Single("seeking")]);
+    assert!(take(before).is_empty() && window.count_tasks() == 2, "the window hears that they wait");
+    assert_eq!(take(window.known()), [Task::Single("seeked"), Task::Pause]);
+}

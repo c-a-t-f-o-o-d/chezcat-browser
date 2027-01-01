@@ -274,6 +274,8 @@ impl App {
             }
             self.wait_for_load();
             self.run_page_timers(Duration::from_millis(250));
+            // The player can have another picture that the page has not painted.
+            self.wait_for_load();
             if self.failed {
                 self.input_snapshot(output, "navigation-failed")?;
                 return Err(self.status.clone());
