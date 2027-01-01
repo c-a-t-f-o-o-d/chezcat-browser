@@ -2659,6 +2659,31 @@ fn validate_teletex_partial_lines(
     Ok(())
 }
 
+/// T.61 section 3.3.2 permits a form feed only in an immediate CR/FF or
+/// FF/CR pair. A CR can also occur alone, and LF retains its own vertical
+/// movement; neither is consumed to justify two form feeds.
+fn validate_teletex_form_feeds(
+    characters: &[TeletexInitialCharacter],
+) -> Result<(), TeletexInitialError> {
+    let cr = TeletexInitialCharacter::Ir106Format(TeletexFormatControl::CarriageReturn);
+    let ff = TeletexInitialCharacter::Ir106Format(TeletexFormatControl::FormFeed);
+    let mut index = 0;
+    while index < characters.len() {
+        if index + 1 < characters.len()
+            && ((characters[index] == cr && characters[index + 1] == ff)
+                || (characters[index] == ff && characters[index + 1] == cr))
+        {
+            index += 2;
+        } else if characters[index] == ff {
+            return Err(TeletexInitialError::Invalid(
+                "TeletexString form feed requires adjacent carriage return.".into()));
+        } else {
+            index += 1;
+        }
+    }
+    Ok(())
+}
+
 /// Encode source-established initial G0 graphics and nonshifting C0 controls.
 /// The T61String alias names the same ASN.1 type; this candidate
 /// does not admit schema values.
@@ -2669,6 +2694,7 @@ pub fn encode_teletex_initial_candidate(
         return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
     }
     validate_teletex_partial_lines(&value.characters)?;
+    validate_teletex_form_feeds(&value.characters)?;
     let mut contents = Vec::new();
     contents.try_reserve_exact(value.characters.len())
         .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
@@ -2710,6 +2736,7 @@ pub fn teletex_initial_candidate_value(
         characters.push(teletex_initial_character(byte)?);
     }
     validate_teletex_partial_lines(&characters)?;
+    validate_teletex_form_feeds(&characters)?;
     Ok(TeletexInitialCandidate { characters })
 }
 
@@ -4600,7 +4627,6 @@ mod tests {
         let controls = [
             (TeletexFormatControl::Backspace, 0x08),
             (TeletexFormatControl::LineFeed, 0x0a),
-            (TeletexFormatControl::FormFeed, 0x0c),
             (TeletexFormatControl::CarriageReturn, 0x0d),
         ];
         for (control, byte) in controls {
@@ -4619,6 +4645,48 @@ mod tests {
         let frame = encode_teletex_initial_candidate(&value).unwrap();
         assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
         assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_pairs_form_feed_with_carriage_return() {
+        let cr = TeletexInitialCharacter::Ir106Format(TeletexFormatControl::CarriageReturn);
+        let ff = TeletexInitialCharacter::Ir106Format(TeletexFormatControl::FormFeed);
+        for (bytes, characters) in [
+            ([0x0d, 0x0c], [cr, ff]),
+            ([0x0c, 0x0d], [ff, cr]),
+        ] {
+            let value = TeletexInitialCandidate { characters: characters.to_vec() };
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(),
+                [0x14, 2, bytes[0], bytes[1]]);
+            assert_eq!(decode_teletex_initial_candidate(&[0x14, 2, bytes[0], bytes[1]]).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate {
+            characters: (0..64).flat_map(|_| [cr, ff]).collect(),
+        };
+        let frame = encode_teletex_initial_candidate(&value).unwrap();
+        assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unpaired_or_reused_form_feed() {
+        let cr = TeletexInitialCharacter::Ir106Format(TeletexFormatControl::CarriageReturn);
+        let ff = TeletexInitialCharacter::Ir106Format(TeletexFormatControl::FormFeed);
+        let a = TeletexInitialCharacter::Ir102(b'A');
+        for bytes in [&[0x0c][..], &[0x0c, b'A', 0x0d], &[0x0d, b'A', 0x0c],
+                      &[0x0c, 0x0d, 0x0c], &[0x0d, 0x0c, 0x0c]] {
+            let mut frame = vec![0x14, bytes.len() as u8];
+            frame.extend_from_slice(bytes);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(), "accepted {frame:?}");
+        }
+        for characters in [vec![ff], vec![ff, a, cr], vec![cr, a, ff],
+                           vec![ff, cr, ff], vec![cr, ff, ff]] {
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate { characters }).is_err());
+        }
+        // LF may move vertically without CR; a standalone CR also retains its own meaning.
+        for byte in [0x0a, 0x0d] {
+            assert!(decode_teletex_initial_candidate(&[0x14, 1, byte]).is_ok());
+        }
     }
 
     #[test]
