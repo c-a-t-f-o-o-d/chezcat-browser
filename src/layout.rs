@@ -62,6 +62,8 @@ mod margin_tests;
 mod justify;
 #[path = "layout_ruby.rs"]
 mod ruby;
+#[path = "layout_text_emphasis.rs"]
+mod text_emphasis;
 #[path = "layout_text_decoration.rs"]
 mod text_decoration;
 pub(crate) use justify::{half_rooms, joint, Group};
@@ -453,6 +455,8 @@ pub struct TextRun {
     pub italic: bool,
     /// The lines under, over and through it, the outermost first.
     pub(crate) lines: Option<Box<[crate::text::decoration::TextLine]>>,
+    /// The marks at its characters.
+    pub(crate) marks: Option<Box<crate::text::emphasis::Marks>>,
     /// Text-stream separation; wrapping and font changes do not create spaces.
     pub separator_before: &'static str,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -490,6 +494,10 @@ impl TextRun {
             .map_or(index as i32 * GLYPH_ADVANCE * self.scale, |shape| {
                 shape.x(index)
             })
+    }
+    /// The middle of some characters from the left side of the text.
+    pub(crate) fn middle(&self, start: usize, end: usize) -> i32 {
+        self.shaped.as_ref().map_or_else(|| (self.character_x(start) + self.character_x(end)) / 2, |shape| shape.middle(start, end))
     }
     /// The room that the text before a character takes, in any direction.
     pub(crate) fn advance_to(&self, index: usize) -> i32 {
@@ -1757,6 +1765,7 @@ struct Engine<'a> {
     breaks: line_breaks::LineBreaks,
     ruby: ruby::Ruby,
     text_lines: text_decoration::TextLines,
+    text_marks: text_emphasis::TextMarks,
     spaces: white_space::Spaces,
     /// Where the lines of the text that is being placed can end, and how many
     /// of its characters have their place.
@@ -2313,6 +2322,7 @@ fn format_in(
         breaks: line_breaks::LineBreaks::new(doc, &styles),
         ruby: ruby::Ruby::new(lines.ruby.clone()),
         text_lines: text_decoration::TextLines::prepare(&styles),
+        text_marks: text_emphasis::TextMarks::prepare(&styles),
         spaces: white_space::Spaces::new(doc, &styles),
         text_breaks: None,
         text_at: 0,

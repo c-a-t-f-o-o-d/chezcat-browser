@@ -229,7 +229,7 @@ pub(super) fn computed<'a>(style: &mut Style, units: impl Into<glyph_units::Unit
     if let Some(length) = style.underlining.offset.as_ref().filter(|length| open(length)) { style.underlining.offset = Some(pixels(length, style)); }
 }
 
-fn color_text(argb: u32) -> String {
+pub(super) fn color_text(argb: u32) -> String {
     let [alpha, red, green, blue] = argb.to_be_bytes();
     if alpha == 255 { return format!("rgb({red}, {green}, {blue})"); }
     let short = (f32::from(alpha) / 2.55).round() / 100.;

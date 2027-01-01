@@ -439,6 +439,10 @@ impl DocumentPainter<'_> {
                             canvas.styled_text(run.x + 1, y, &text, run.scale, color, run.italic);
                         }
                     }
+                    if let Some(marks) = &run.marks {
+                        let color = if marks.linked { marks.color & 0xff00_0000 | (self.text_color)(run.link, marks.color & 0xff_ffff) } else { marks.color };
+                        marks.draw(canvas, [run.x, y], color);
+                    }
                     crate::text::decoration::draw(lines, run.shaped.as_ref(), canvas, [run.x, y], true, None, line_color);
                     // Keep search/selection readable on dark pages with light text.
                     for found in self
@@ -464,7 +468,7 @@ impl DocumentPainter<'_> {
     }
 }
 
-/// How far the lines of a text go out of its room.
+/// How far the lines and marks of a text go out of its room.
 fn line_reach(run: &layout::TextRun) -> i32 {
     run.line_rows().map_or(0, |[above, below]| (-above).max(below - run.thickness()).max(0))
 }

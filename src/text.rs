@@ -12,6 +12,8 @@ use crate::text_joining::{places_between, script_joins};
 use crate::text_letter_spacing::Letters;
 use std::sync::Arc;
 
+#[path = "text_emphasis.rs"]
+pub(crate) mod emphasis;
 #[path = "text_decoration.rs"]
 pub(crate) mod decoration;
 #[path = "text_places.rs"]
@@ -1337,6 +1339,15 @@ impl Shape {
         let along = self.along(index);
         if self.rtl { self.width() - along } else { along }
     }
+    /// The middle of the room that some characters have themselves, from the
+    /// left.
+    pub(crate) fn middle(&self, start: usize, end: usize) -> i32 {
+        let own = self.units.get(start..end.min(self.units.len())).unwrap_or_default();
+        let Some(from) = own.first().map(|unit| unit.x) else { return self.x(start) };
+        let to = own.iter().map(|unit| unit.x + unit.advance).fold(from, f32::max);
+        let middle = ((from + to) / 2.0).round() as i32;
+        if self.rtl { self.width() - middle } else { middle }
+    }
     /// How much room the characters before this one take.
     pub(crate) fn along(&self, index: usize) -> i32 {
         self.positions
@@ -1424,6 +1435,13 @@ impl Shape {
         start: usize,
         end: usize,
     ) {
+        self.draw_part(canvas, [x, y], color, 255, start..end);
+    }
+
+    /// Draw all of the text so that what is behind it shows through.
+    pub(crate) fn draw_faint(&self, canvas: &mut Canvas, x: i32, y: i32, color: u32, alpha: u8) { self.draw_part(canvas, [x, y], color, alpha, 0..self.len()); }
+
+    fn draw_part(&self, canvas: &mut Canvas, [x, y]: [i32; 2], color: u32, strength: u8, std::ops::Range { start, end }: std::ops::Range<usize>) {
         let clip = canvas.clip();
         for (&place, glyph) in self.places().iter().zip(&self.glyphs).filter(|(_, glyph)| !unseen(glyph.character) && glyph.first < end && start < glyph.first + glyph.count) {
             let left = x.saturating_add(place);
@@ -1434,10 +1452,10 @@ impl Shape {
                 let part = crate::paint::ClipRect { left: part[0].min(part[1]), right: part[0].max(part[1]), ..clip };
                 let part = clip.intersect(part);
                 canvas.set_clip(Some(part));
-                self.draw_glyph(canvas, glyph, left, y, color, part);
+                self.draw_glyph(canvas, glyph, [left, y], (color, strength), part);
                 canvas.set_clip(Some(clip));
             } else {
-                self.draw_glyph(canvas, glyph, left, y, color, clip);
+                self.draw_glyph(canvas, glyph, [left, y], (color, strength), clip);
             }
         }
     }
@@ -1448,7 +1466,7 @@ impl Shape {
         (face.font.advance(glyph.id, self.size * glyph.scale).round() as i32).saturating_sub(left).saturating_sub(width as i32)
     }
 
-    fn draw_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, origin: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
+    fn draw_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, [origin, y]: [i32; 2], color: (u32, u8), clip: crate::paint::ClipRect) {
         let Some([right, down]) = glyph.upright else { return self.paint_glyph(canvas, glyph, origin, y, color, clip) };
         canvas.level((origin, y.saturating_add(self.ascent - self.central)), |canvas, (x, y)| {
             let (left, top) = (x.saturating_add(right.round() as i32), y.saturating_add(down.round() as i32).saturating_sub(self.ascent));
@@ -1457,7 +1475,8 @@ impl Shape {
         });
     }
 
-    fn paint_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, origin: i32, y: i32, color: u32, clip: crate::paint::ClipRect) {
+    fn paint_glyph(&self, canvas: &mut Canvas, glyph: &Glyph, origin: i32, y: i32, (color, strength): (u32, u8), clip: crate::paint::ClipRect) {
+        let faint = |alpha: u8| if strength == 255 { alpha } else { (u32::from(alpha) * u32::from(strength) / 255) as u8 };
         let y = y.saturating_sub(glyph.y.round() as i32);
         if let Some(face) = &glyph.face {
             // Colors have no bold or slanted form that a painter could make.
@@ -1467,7 +1486,7 @@ impl Shape {
                 for row in part(top, clip.top, clip.bottom, picture.height) {
                     for column in part(left, clip.left, clip.right, picture.width) {
                         let pixel = picture.pixels[row * picture.width + if glyph.mirrored { picture.width - 1 - column } else { column }];
-                        canvas.blend_pixel(left + column as i32, top + row as i32, pixel, (pixel >> 24) as u8);
+                        canvas.blend_pixel(left + column as i32, top + row as i32, pixel, faint((pixel >> 24) as u8));
                     }
                 }
                 return;
@@ -1492,6 +1511,7 @@ impl Shape {
                         if alpha == 0 {
                             continue;
                         }
+                        let alpha = faint(alpha);
                         let px = left + col as i32;
                         let py = top + row as i32;
                         canvas.blend_pixel(px, py, color, alpha);

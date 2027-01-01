@@ -1215,14 +1215,21 @@ impl Engine<'_> {
                     atom.ascent = baseline.saturating_add(atom.ascent) - atom.stand.raise;
                 }
             }
-            let (ascent, descent) = self.line_metrics(&style);
-            let line = [ascent.saturating_add(stand.raise), descent.saturating_sub(stand.raise)];
-            let needed = [around[0].saturating_sub(line[0]), around[1].saturating_sub(line[1])];
-            let more = needed[0].saturating_add(needed[1]);
-            if more <= 0 { continue; }
-            let [over, under] = if needed[0] <= 0 { [0, more] } else if needed[1] <= 0 { [more, 0] } else { needed };
-            self.contribute(Stand { raise: 0, ..stand }, line[0].saturating_add(over), line[1].saturating_add(under));
+            for row in rows.iter().filter(|row| row.segment == at) { self.text_marks.beyond(row.from..row.to, around); }
+            self.make_way(&style, stand, around);
         }
+    }
+
+    /// Make a line higher that has too little room for what stands over and
+    /// under a text with this style.
+    pub(super) fn make_way(&mut self, style: &Style, stand: Stand, around: [i32; 2]) {
+        let (ascent, descent) = self.line_metrics(style);
+        let line = [ascent.saturating_add(stand.raise), descent.saturating_sub(stand.raise)];
+        let needed = [around[0].saturating_sub(line[0]), around[1].saturating_sub(line[1])];
+        let more = needed[0].saturating_add(needed[1]);
+        if more <= 0 { return; }
+        let [over, under] = if needed[0] <= 0 { [0, more] } else if needed[1] <= 0 { [more, 0] } else { needed };
+        self.contribute(Stand { raise: 0, ..stand }, line[0].saturating_add(over), line[1].saturating_add(under));
     }
 }
 

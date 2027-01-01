@@ -1,4 +1,4 @@
-//! The longhands of `background`, `font` and `text-decoration`.
+//! The longhands of `background`, `font`, `text-decoration` and `text-emphasis`.
 //!
 //! A declaration block names every longhand that a shorthand sets or resets,
 //! also those that nothing here lays out or paints.
@@ -23,11 +23,12 @@ pub(super) fn components(name: &str) -> Option<&'static [&'static str]> {
         "background" => Some(BACKGROUND),
         "font" => Some(FONT),
         "text-decoration" => Some(DECORATION),
+        text_emphasis::WHOLE => Some(text_emphasis::PARTS),
         _ => None,
     }
 }
 
-/// Whether a declaration of one of the three shorthands is valid. CSS-wide
+/// Whether a declaration of one of these shorthands is valid. CSS-wide
 /// keywords and well-formed variables are valid whatever they lead to.
 pub(super) fn valid(name: &str, source: &str) -> bool {
     let value = source.trim().to_ascii_lowercase();
@@ -36,6 +37,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     match name {
         "background" => background(source),
         "font" => font_shorthand(source.trim(), 400).is_some(),
+        text_emphasis::WHOLE => text_emphasis::valid(name, source),
         _ => text_decoration::valid(name, &value),
     }
 }

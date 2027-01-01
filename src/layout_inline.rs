@@ -885,6 +885,7 @@ impl Engine<'_> {
             bold: style.bold,
             italic: style.italic,
             lines: None,
+            marks: None,
             separator_before: "",
             link,
             pixel_width,
@@ -1006,6 +1007,7 @@ impl Engine<'_> {
         if force || !self.flow.atoms.is_empty() { self.settle(); }
         if force { self.retain_inline_strut(); }
         if self.ruby.on_line() { self.stack_notes(); }
+        self.reserve_marks();
         self.settle_sides();
         self.measure_line();
         if force && self.doc.scripting_enabled && !self.finished() && self.line_break(self.current_node) {
@@ -1112,6 +1114,7 @@ impl Engine<'_> {
                 }
             }
             self.decorate_text(&line_atoms);
+            self.place_marks();
             self.flow.y = self.flow.y.saturating_add(height).min(MAX_HEIGHT);
             self.line_number += 1;
         }

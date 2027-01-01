@@ -251,9 +251,10 @@ impl Engine<'_> {
 }
 
 impl TextRun {
-    /// The rows that its lines reach, from its upper side.
+    /// The rows that its lines and marks reach, from its upper side.
     pub(crate) fn line_rows(&self) -> Option<[i32; 2]> {
-        self.lines.iter().flatten().map(crate::text::decoration::TextLine::rows).reduce(|one, other| [one[0].min(other[0]), one[1].max(other[1])])
+        let marks = self.marks.as_ref().map(|marks| { let [_, above, _, below] = marks.bounds(); [above, below] });
+        self.lines.iter().flatten().map(crate::text::decoration::TextLine::rows).chain(marks).reduce(|one, other| [one[0].min(other[0]), one[1].max(other[1])])
     }
 
     /// Bounds relative to the run origin. Include logical highlight rectangles
@@ -268,6 +269,7 @@ impl TextRun {
         if let Some([above, below]) = self.line_rows() {
             (bounds.top, bounds.bottom) = (bounds.top.min(above), bounds.bottom.max(below));
             for line in self.lines.iter().flatten() { (bounds.left, bounds.right) = (bounds.left.min(line.from), bounds.right.max(line.to)); }
+            if let Some([left, _, right, _]) = self.marks.as_ref().map(|marks| marks.bounds()) { (bounds.left, bounds.right) = (bounds.left.min(left), bounds.right.max(right)); }
         }
         let mut include = |rect: ClipRect| {
             if rect.left < rect.right && rect.top < rect.bottom {
