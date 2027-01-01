@@ -1,6 +1,6 @@
 //! The first letters of blocks, which rules style with `::first-letter`. The
 //! letter inherits from the element that holds it, so it is looked for when
-//! all elements have their styles.
+//! all elements have their styles. First lines get their styles here too.
 //! https://www.w3.org/TR/css-pseudo-4/#first-letter-pseudo
 use super::*;
 use crate::javascript::regexp::in_categories;
@@ -18,7 +18,7 @@ pub(crate) struct FirstLetter {
     pub(crate) boxes: Vec<Arc<Style>>,
 }
 
-/// The rules that match the first letter of a block.
+/// The rules that match the first letter or the first line of a block.
 pub(super) struct Asked { pub(super) block: usize, pub(super) rules: Vec<(usize, (u16, u16, u16))> }
 
 /// What the styles of letters are computed from.
@@ -64,7 +64,7 @@ fn in_text(text: &[char], keeps_lines: bool, dutch: bool) -> Option<Found> {
 enum Found { Letter(Range<usize>), Nothing }
 
 /// Whether the lines of an element can be the first ones of a block around it.
-fn holds_lines(doc: &Document, styles: &[Arc<Style>], node: usize) -> bool {
+pub(super) fn holds_lines(doc: &Document, styles: &[Arc<Style>], node: usize) -> bool {
     let NodeKind::Element { tag, .. } = &doc.nodes[node].kind else { return false };
     let style = &styles[node];
     matches!(style.display, Display::Block | Display::InlineBlock | Display::TableCell) && !style.skip_contents && !stands_alone(doc, node, tag)
@@ -72,13 +72,18 @@ fn holds_lines(doc: &Document, styles: &[Arc<Style>], node: usize) -> bool {
 }
 
 /// Whether something else than its text shows for an element.
-fn stands_alone(doc: &Document, node: usize, tag: &str) -> bool {
+pub(crate) fn stands_alone(doc: &Document, node: usize, tag: &str) -> bool {
     use crate::html::Namespace;
     match doc.nodes[node].namespace {
         Namespace::Html => matches!(tag, "img" | "video" | "audio" | "canvas" | "iframe" | "object" | "embed" | "br" | "hr" | "meter" | "progress") || crate::forms::kind(doc, node).is_some(),
         Namespace::None => false,
         _ => true,
     }
+}
+
+/// Whether each end of a line in the text ends a line of the page.
+pub(crate) fn keeps_lines(mode: WhiteSpace) -> bool {
+    matches!(mode, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap)
 }
 
 /// The first letter on the first line of a block.
@@ -91,7 +96,7 @@ fn find(doc: &Document, styles: &[Arc<Style>], block: usize) -> Option<(usize, R
         match &doc.nodes[node].kind {
             NodeKind::Text(text) | NodeKind::Cdata(text) => {
                 if style.display == Display::None { continue; }
-                let keeps_lines = matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine | WhiteSpace::PreLineNoWrap | WhiteSpace::BreakSpaces | WhiteSpace::BreakSpacesNoWrap);
+                let keeps_lines = keeps_lines(style.white_space);
                 // Nobody reads on for a letter behind this many signs.
                 let characters: Vec<char> = text.chars().skip_while(|character| !keeps_lines && character.is_ascii_whitespace()).take(256).collect();
                 let skipped = if keeps_lines { 0 } else { text.chars().take_while(char::is_ascii_whitespace).count() };
@@ -140,7 +145,7 @@ impl Sources<'_, '_> {
             let count = asked.rules.iter().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>();
             charge(count.saturating_mul(8).saturating_add(range.end))?;
             let around = places.get(&text).map(|&at| &letters[at].boxes[letters[at].boxes.len() - 1]).unwrap_or(&self.styles[holder]).clone();
-            let style = Arc::new(self.style(asked, &around, budget));
+            let style = Arc::new(self.letter_style(asked, &around, budget));
             if let Some(&at) = places.get(&text) { letters[at].boxes.push(style); continue; }
             places.insert(text, letters.len());
             letters.push(FirstLetter { text, range, boxes: vec![style] });
@@ -148,8 +153,31 @@ impl Sources<'_, '_> {
         Ok(letters)
     }
 
-    /// The style of a letter in a box with the style `parent`.
-    fn style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
+    fn letter_style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
+        let mut style = self.style(asked, parent, budget, applies);
+        style.display = if style.float == FloatSide::None { Display::Inline } else { Display::Block };
+        style
+    }
+
+    /// The style of a first line. It has no edges, whatever `all` says.
+    pub(super) fn line_style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
+        let style = self.style(asked, parent, budget, first_line::applies);
+        let mut line = Style::inherited(&style);
+        (line.spacing_rtl, line.writing, line.visible) = (parent.spacing_rtl, parent.writing, parent.visible);
+        (line.background, line.background_current_color, line.opacity) = (style.background, style.background_current_color, style.opacity);
+        line.background_image = style.background_image;
+        line.background_repeat = style.background_repeat;
+        line.background_position = style.background_position;
+        line.background_size = style.background_size;
+        line.background_clip = style.background_clip;
+        line.background_origin = style.background_origin;
+        (line.baseline_source, line.alignment_baseline, line.baseline_shift) = (style.baseline_source, style.alignment_baseline, style.baseline_shift);
+        line.display = Display::Inline;
+        line
+    }
+
+    /// The style of a part of an element in a box with the style `parent`.
+    fn style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget, applies: fn(&str) -> bool) -> Style {
         let mut entries: Vec<defaulting::Entry<'_>> = asked.rules.iter().flat_map(|&(rule, specificity)| self.rules[rule].declarations.iter().enumerate()
             .filter(|(_, declaration)| applies(&declaration.name))
             .map(move |(at, declaration)| ((declaration.important, false, specificity, rule, at), declaration))).collect();
@@ -230,7 +258,6 @@ impl Sources<'_, '_> {
             style.border_radius = settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.axes()), style.axes(), style.font_size, style.root_font_size, units,
                 list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)), &variables, budget));
         }
-        style.display = if style.float == FloatSide::None { Display::Inline } else { Display::Block };
         style
     }
 }

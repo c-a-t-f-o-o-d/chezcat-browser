@@ -486,7 +486,7 @@ fn selector(source: &str, names: &Namespaces) -> bool {
                 if !element && bytes.get(end) == Some(&b'(') && is(&["is", "where"]) { strict.push_str(":not"); at = end; continue; }
                 // A pseudo-element is the end of a selector, where a query for
                 // elements has no use for it.
-                if is(&["before", "after", "first-letter"]) && gap(source, end) == bytes.len() { strict.push_str(":hover"); at = bytes.len(); continue; }
+                if is(&["before", "after", "first-letter", "first-line"]) && gap(source, end) == bytes.len() { strict.push_str(":hover"); at = bytes.len(); continue; }
             }
         }
         strict.push_str(&source[start..end]);

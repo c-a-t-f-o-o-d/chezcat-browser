@@ -109,7 +109,14 @@ pub(super) fn style_display(style: &Style) -> &'static str {
 }
 
 #[derive(Clone)]
-pub(crate) struct ComputedProperties(Arc<Snapshot>, Option<Arc<[Option<f64>]>>);
+pub(crate) struct ComputedProperties(Arc<Snapshot>, Option<Arc<Made>>);
+
+/// What a layout adds for the boxes of parts of elements.
+struct Made {
+    opacities: Vec<Option<f64>>,
+    /// The lines that a layout of a part of the document makes itself.
+    lines: Arc<first_line::FirstLines>,
+}
 struct Snapshot {
     variables: Vec<custom_properties::Variables>,
     eligible: Vec<bool>,
@@ -130,6 +137,7 @@ struct Snapshot {
     /// Whether a style has a size from a font.
     sized_by_fonts: bool,
     first_letters: Vec<pseudo_elements::FirstLetter>,
+    first_lines: first_line::FirstLines,
 }
 impl ComputedProperties {
     #[cfg(test)]
@@ -172,6 +180,7 @@ impl ComputedProperties {
             svg_geometry,
             sized_by_fonts: false,
             first_letters: Vec::new(),
+            first_lines: first_line::FirstLines::default(),
         }), None)
     }
     pub(crate) fn read(
@@ -312,17 +321,30 @@ impl ComputedProperties {
 
     /// The first letters that rules style.
     pub(crate) fn first_letters(&self) -> &[pseudo_elements::FirstLetter] { if self.1.is_some() { &[] } else { &self.0.first_letters } }
+    /// The first lines that rules style.
+    pub(crate) fn first_lines(&self) -> Option<&first_line::FirstLines> {
+        Some(self.1.as_ref().map_or(&self.0.first_lines, |made| &made.lines)).filter(|found| !found.lines.is_empty())
+    }
+    pub(super) fn with_first_lines(mut self, lines: first_line::FirstLines) -> Self {
+        Arc::get_mut(&mut self.0).expect("new computed snapshot is unique").first_lines = lines;
+        self
+    }
+
     /// The same with boxes behind all nodes of the document, which a layout
     /// makes for parts of elements: the opacity of each, and nothing for a text.
-    pub(crate) fn with_boxes(&self, opacities: Vec<Option<f64>>) -> Self { Self(self.0.clone(), Some(opacities.into())) }
-    fn made(&self, node: usize) -> Option<Option<f64>> { self.1.as_ref()?.get(node.checked_sub(self.0.eligible.len())?).copied() }
+    /// `lines` are those that are left for the layouts of parts of the document.
+    pub(crate) fn with_boxes(&self, mut opacities: Vec<Option<f64>>, lines: Arc<first_line::FirstLines>) -> Self {
+        if let Some(made) = &self.1 { opacities.splice(0..0, made.opacities.iter().copied()); }
+        Self(self.0.clone(), Some(Arc::new(Made { opacities, lines })))
+    }
+    fn made(&self, node: usize) -> Option<Option<f64>> { self.1.as_ref()?.opacities.get(node.checked_sub(self.0.eligible.len())?).copied() }
     pub(super) fn with_first_letters(mut self, letters: Vec<pseudo_elements::FirstLetter>) -> Self {
         Arc::get_mut(&mut self.0).expect("new computed snapshot is unique").first_letters = letters;
         self
     }
 
     pub(crate) fn has_opacity_paint(&self) -> bool {
-        !self.0.opacities.is_empty() || self.1.iter().flat_map(|made| made.iter()).any(|opacity| opacity.is_some_and(|value| value != 1.))
+        !self.0.opacities.is_empty() || self.1.iter().flat_map(|made| made.opacities.iter()).any(|opacity| opacity.is_some_and(|value| value != 1.))
     }
     #[cfg(test)]
     pub(super) fn transform_storage_len(&self) -> usize { self.0.transforms.len() }

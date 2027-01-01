@@ -1003,6 +1003,7 @@ impl Engine<'_> {
             value.preferred = (desired.ceil() as i32).saturating_add(edges).min(MAX_WIDTH);
         }
         if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
+            value = self.lines.width(node, value);
             let undecorated_preferred = value.preferred;
             let padding = self.edges(style.padding.clone(), 0, &style, false);
             let border = self.border(&style, 0);

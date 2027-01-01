@@ -175,6 +175,9 @@ impl Engine<'_> {
     }
 
     pub(super) fn link(&mut self, node: usize, target: &str) -> usize {
+        let whole = self.lines.whole(node);
+        // The other part of a link that goes over the end of a first line.
+        if let Some(known) = self.leaves.links.iter().rposition(|link| whole != node && link.1 == whole) { return known; }
         self.leaves.links.push((target.to_owned(), node));
         self.leaves.links.len() - 1
     }

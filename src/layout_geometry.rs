@@ -93,6 +93,31 @@ impl NodeGeometry {
         }
     }
 
+    /// An inline element has the parts of another one too.
+    pub(super) fn join(&mut self, node: usize, other: usize) {
+        let Some(second) = self.border_rects[other] else { return };
+        let Some(first) = self.border_rects[node] else {
+            self.border_rects[node] = Some(second);
+            if let Some(parts) = self.inline_fragments.remove(&other) { self.inline_fragments.insert(node, parts); }
+            return;
+        };
+        let mut parts = Vec::new();
+        for (node, rect) in [(node, first), (other, second)] {
+            let own = self.inline_fragments.remove(&node).unwrap_or_else(|| vec![[0, 0, rect.width, rect.height]]);
+            parts.extend(own.into_iter().map(|[x, y, width, height]| [x + rect.x, y + rect.y, width, height]));
+        }
+        let Some([x, y, width, height]) = united(&parts) else { return };
+        self.border_rects[node] = Some(BorderRect { x, y, width, height, fixed: first.fixed });
+        self.inline_fragments.insert(node, parts.into_iter().map(|[left, top, width, height]| [left - x, top - y, width, height]).collect());
+        if self.visual_border_rects.is_empty() { return; }
+        if let (Some(one), Some(two)) = (self.visual_border_rects[node], self.visual_border_rects[other]) {
+            let (x, y) = (one.x.min(two.x), one.y.min(two.y));
+            let (right, bottom) = ((one.x + one.width).max(two.x + two.width), (one.y + one.height).max(two.y + two.height));
+            self.visual_border_rects[node] = Some(VisualBorderRect { x, y, width: right - x, height: bottom - y, fixed: one.fixed });
+        }
+        if self.visual_unavailable.get(other) == Some(&true) { self.visual_unavailable[node] = true; }
+    }
+
     /// Keep what is known about the first nodes.
     pub(super) fn keep_nodes(&mut self, nodes: usize) {
         self.client_boxes.truncate(nodes);

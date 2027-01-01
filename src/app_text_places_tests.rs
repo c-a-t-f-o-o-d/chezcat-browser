@@ -649,3 +649,14 @@ fn arrow_keys_move_the_caret_in_vertical_fields() {
         }
     }
 }
+
+#[test]
+fn first_lines_are_drawn_marked_and_selected_where_they_stand() {
+    for zoom in [0.75, 1., 1.5] {
+        for line in ["color:red;font-size:170%", "text-transform:uppercase;letter-spacing:2px", "font-weight:bold;line-height:60px;background:lime"] {
+            for (style, fonts) in [("", true), ("", false), ("direction:rtl", true), ("text-align:justify", true), ("white-space:pre-wrap", true), ("writing-mode:vertical-rl;height:330px", true)] {
+                page_agrees(&format!("<style>div::first-line{{{line}}}</style><div style='width:330px;font-size:20px;line-height:25px;{style}'>Once upon <b>a time there was a wide</b> browser window.</div>"), zoom, fonts);
+            }
+        }
+    }
+}

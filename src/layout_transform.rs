@@ -13,6 +13,12 @@ use std::collections::HashSet;
 pub(super) struct Changed { source: Vec<char>, letters: Vec<(char, usize)> }
 
 impl Changed {
+    /// The letters of the document.
+    pub(super) fn source(&self) -> &[char] { &self.source }
+
+    /// The place among them of a shown letter, or the end.
+    pub(super) fn place(&self, at: usize) -> usize { self.letters.get(at).map_or(self.source.len(), |letter| letter.1) }
+
     /// The letters of a laid text that stand for the same one as the letter
     /// before them. Letters in one room can have signs between them there.
     pub(super) fn inner(&self, laid: &str) -> Vec<usize> {
