@@ -15,7 +15,7 @@ use crate::wire::{check, Pick};
 
 wire!(struct NativePageFrame {
     frame_number, alternate_document_scroll, fragment_scroll, find_matches, find_index, media_controls, media_work, inline_images, inline_notice,
-    motion_due, background_pending, svg_files, pictures, page_fonts, stylesheet_labels, inspection, script_report, notes, next_turn, document_epoch, revision,
+    motion_due, background_pending, svg_files, pictures, page_fonts, stylesheet_labels, inspection, script_report, notes, input_notes, next_turn, document_epoch, revision,
     dom_generation, input_focus, native_focus, input_control, hand_controls, picker, visible_password_controls, password_fill_target,
     title, ready, script_errors, start_failure, last_console, shown, #[cfg(test)] viewport, canvas, held, paint_refused, scroll, scroll_x, inspected,
 });

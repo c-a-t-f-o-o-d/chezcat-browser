@@ -619,20 +619,11 @@ HTTP, the TLS 1.3/1.2 HTTPS subset, gzip/deflate decoding, images, layout, contr
     #[cfg(target_os = "windows")]
     if !headless { return platform::run(browser, address, views); }
     let wait = std::time::Duration::from_millis(wait_ms as u64);
-    let (Some(script), Some(output)) = (input_script, input_output) else {
-        if !headless {
-            return Err("The desktop window currently targets Windows. Use --render output.ppm to exercise the same engine here.".to_owned());
-        }
-        return headless::run(browser, address, views, headless::Outputs { picture: render, activity: activity_report, source: save_source, wait });
-    };
-    // This mode still looks into the page itself, so the page runs here.
-    match address {
-        Some(address) => browser.open_argument(&address),
-        None => browser.open_startup_home(),
+    if !headless {
+        return Err("The desktop window currently targets Windows. Use --render output.ppm to exercise the same engine here.".to_owned());
     }
-    browser.wait_for_load();
-    browser.wait_for_script_timers(wait);
-    browser.run_input_script(&script, &output)
+    let script = input_script.zip(input_output);
+    headless::run(browser, address, views, headless::Outputs { picture: render, activity: activity_report, source: save_source, script, wait })
 }
 
 fn number(value: Option<std::ffi::OsString>, name: &str) -> Result<i32, String> {

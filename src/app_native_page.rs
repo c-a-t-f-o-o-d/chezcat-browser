@@ -710,6 +710,7 @@ impl App {
                 if !continued || self.native_page.frame.as_ref().is_some_and(|(_, frame)| frame.ready != view.value.page.ready) {
                     self.native_page.readiness_from = Some(view.ticket).filter(|ticket| self.native_page.last_result != Some(*ticket));
                 }
+                self.observe_frame_layout(&view.value.page);
                 self.native_page.frame = Some((view.ticket, view.value.page));
                 if let Some(views) = &self.native_page.views { views.arrived(); }
                 if !continued { self.show_start_failure(); }

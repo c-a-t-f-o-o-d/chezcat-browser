@@ -12,6 +12,8 @@ struct Hit { layout: LayoutStamp, document: u64, dom: Option<u64>, x: i32, y: i3
 
 pub(super) struct Data {
     layout: LayoutStamp,
+    /// Counts the layouts of the pages elsewhere that the window has shown.
+    frame_layouts: u64,
     canvas_generation: Cell<Option<u64>>,
     canvas: Cell<Option<CanvasStamp>>,
     hit: Option<Hit>,
@@ -120,7 +122,7 @@ impl Data {
     pub(super) fn new() -> Self {
         // App::new has just built this bundled document's real initial layout.
         Self { layout: LayoutStamp { generation: Some(1), document: 0, dom: None, page_view: true },
-            canvas_generation: Cell::new(Some(0)), canvas: Cell::new(None), hit: None }
+            frame_layouts: 0, canvas_generation: Cell::new(Some(0)), canvas: Cell::new(None), hit: None }
     }
 }
 fn number<T: std::fmt::Display>(value: Option<T>) -> String {
@@ -142,11 +144,24 @@ impl App {
             document: self.script_epoch, dom: self.observed_dom(), page_view: self.alternate.is_none(),
         };
     }
+    /// A page elsewhere can send the same layout again, for example after a
+    /// scroll. Only another one gets a new number.
+    pub(super) fn observe_frame_layout(&mut self, frame: &super::page_presentation::NativePageFrame) {
+        if !self.script_report_requested { return; }
+        let same = self.native_page_frame().is_some_and(|last| {
+            let (old, new) = (&last.shown, &frame.shown);
+            last.document_epoch == frame.document_epoch && last.dom_generation == frame.dom_generation
+                && (old.height, old.scroll_width) == (new.height, new.scroll_width) && old.texts == new.texts && old.parts == new.parts
+                && old.controls == new.controls && old.aims.links == new.aims.links && old.aims.regions == new.aims.regions
+        });
+        if !same { self.observations.frame_layouts = self.observations.frame_layouts.saturating_add(1); }
+    }
+
     /// The layout that the window shows. A page elsewhere has made its own.
     fn shown_layout(&self) -> LayoutStamp {
         if !self.native_page_active() { return self.observations.layout; }
         let frame = self.native_page_frame();
-        LayoutStamp { generation: frame.map(|frame| frame.revision), document: self.script_epoch,
+        LayoutStamp { generation: frame.map(|_| self.observations.frame_layouts), document: self.script_epoch,
             dom: frame.and_then(|frame| frame.dom_generation), page_view: self.view == View::Page }
     }
     pub(super) fn observe_canvas(&self, canvas: &Canvas) {

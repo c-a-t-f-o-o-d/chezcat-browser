@@ -29,9 +29,9 @@ if(ChildC===C||ChildP===P||Object.getPrototypeOf(ChildC)!==childWindow.UIEvent||
 var modifierNames=['Alt','Control','Meta','Shift','AltGraph','CapsLock','Fn','FnLock','Hyper','NumLock','ScrollLock','Super','Symbol','SymbolLock'];
 var extraNames=['AltGraph','CapsLock','Fn','FnLock','Hyper','NumLock','ScrollLock','Super','Symbol','SymbolLock'];
 button.onclick=function(input){
- if(!input.isTrusted||!input.composed||!(input instanceof Event)||input instanceof C||input.target!==button||input.currentTarget!==button)throw Error('Actual trusted base Event button input');
+ if(!input.isTrusted||!input.composed||!(input instanceof C)||input.target!==button||input.currentTarget!==button)throw Error('Actual trusted MouseEvent button input');
  nativeClicks++;turns++;order='';
- var rejected=false;try{getClient.call(input);}catch(error){rejected=error.name==='TypeError';}if(!rejected)throw Error('Native mouse payload remains deferred');nativeBrands++;
+ var box=button.getBoundingClientRect(),place=getClient.call(input);if(!(place>=box.left&&place<box.right&&input.clientY>=box.top&&input.clientY<box.bottom)||input.button!==0||input.detail!==1&&input.detail!==2)throw Error('Trusted click names its place on the button');nativeBrands++;
  var options={bubbles:true,cancelable:true,composed:true,view:window,
   detail:{valueOf:function(){order+='D';return 2;}},
   button:{valueOf:function(){order+='B';return 65537;}},buttons:{valueOf:function(){order+='U';return 65541;}},

@@ -22,6 +22,16 @@ pub(crate) struct OpacityNotes {
     pub(super) refused: bool,
 }
 
+/// What an input script aims at, beside the places in the shown page.
+pub(crate) struct InputNotes {
+    /// For each text its node, its link, and whether a pointer in its middle
+    /// meets an element around it.
+    pub(super) texts: Vec<(usize, Option<String>, bool)>,
+    /// Each drawn control with its name and its value.
+    pub(super) controls: Vec<(usize, Option<String>, Option<String>)>,
+}
+
+wire!(struct InputNotes { texts, controls });
 wire!(struct PageNotes { sheets, opacity, link_regions });
 wire!(struct OpacityNotes { root, unsupported, refused });
 
@@ -31,6 +41,20 @@ impl OpacityNotes {
             root: page.opacity_root_background_unsupported,
             unsupported: page.opacity_unsupported,
             refused: refused || page.opacity_unavailable,
+        }
+    }
+}
+
+impl InputNotes {
+    pub(super) fn of(page: &ViewportLayout, document: &crate::html::Document, forms: &crate::forms::Forms) -> Self {
+        let links: Vec<&str> = page.link_targets().collect();
+        Self {
+            texts: page.runs.iter().map(|run| {
+                let hit = page.element_node_at(run.x + (run.width() / 2).max(1), run.y + (run.height() / 2).max(1));
+                (run.node, run.link.and_then(|index| links.get(index)).map(|link| (*link).to_owned()), hit.is_some_and(|hit| document.nodes.ancestors(run.node).any(|node| node == hit)))
+            }).collect(),
+            controls: page.controls.iter().map(|place| (place.node, document.attr(place.node, "name").map(str::to_owned),
+                forms.controls.get(&place.node).map(|control| control.value.text()))).collect(),
         }
     }
 }
@@ -57,6 +81,14 @@ impl App {
     pub(crate) fn rest_page_timers(&mut self, rest: bool) {
         self.timers_rest = rest;
         self.settle_page_leave();
+    }
+
+    /// The timers run for so long, or until none is left, and rest again.
+    pub(crate) fn run_page_timers(&mut self, time: std::time::Duration) {
+        if time.is_zero() { return; }
+        self.rest_page_timers(false);
+        self.wait_for_script_timers(time);
+        self.rest_page_timers(true);
     }
 
     /// A script can start a timer without a change of the picture. So the page

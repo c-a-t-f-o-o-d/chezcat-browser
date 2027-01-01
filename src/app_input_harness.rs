@@ -1,6 +1,8 @@
 //! Local development input driver, using the same App paths as the native shell.
 //! No JavaScript evaluation, direct form mutation or direct link navigation.
 use super::{App, Focus, PlatformAction};
+use super::page_presentation::shown_page::{self, ShownContent};
+use super::page_report::InputNotes;
 use crate::scripting::KeyboardInput;
 use crate::scripting::AnchorMouseInput;
 use super::anchor::{AnchorDefault,AnchorTrigger};
@@ -45,11 +47,84 @@ impl InputSnapshot {
     }
 }
 
+/// A text or a control that a script can aim at, wherever the page runs.
+struct InputTarget {
+    node: usize,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+struct InputText { place: InputTarget, text: String, link: Option<String>, reached: bool }
+struct InputControl { place: InputTarget, name: Option<String>, value: Option<String> }
+
+impl InputTarget {
+    fn middle(&self) -> (i32, i32) { (self.x + (self.width / 2).max(1), self.y + (self.height / 2).max(1)) }
+}
+
 impl App {
+    fn input_page<T>(&self, read: impl FnOnce(&dyn ShownContent, &InputNotes) -> T) -> Option<T> {
+        if self.native_page_active() {
+            let frame = self.native_page_frame()?;
+            return Some(read(&frame.shown, frame.input_notes.as_ref()?));
+        }
+        Some(read(&*self.page, &InputNotes::of(&self.page, &self.document, &self.forms)))
+    }
+
+    fn input_texts(&self) -> Vec<InputText> {
+        self.input_page(|page, notes| {
+            shown_page::texts(page).zip(&notes.texts).map(|((_, text), (node, link, reached))| InputText {
+                place: InputTarget { node: *node, x: text.x(), y: text.y(), width: text.width(), height: text.height() },
+                text: text.text().to_owned(), link: link.clone(), reached: *reached,
+            }).collect()
+        }).unwrap_or_default()
+    }
+
+    fn input_controls(&self) -> Vec<InputControl> {
+        self.input_page(|page, notes| notes.controls.iter().filter_map(|(node, name, value)| {
+            let place = page.control(*node)?;
+            Some(InputControl {
+                place: InputTarget { node: *node, x: place.x, y: place.y, width: place.width, height: place.height },
+                name: name.clone(), value: value.clone(),
+            })
+        }).collect()).unwrap_or_default()
+    }
+
+    fn input_focus(&self) -> Option<usize> {
+        if self.native_page_active() { return self.native_page_frame()?.native_focus; }
+        if let Focus::Control(node) = self.focus { Some(node) } else { None }
+    }
+
+    /// Scrolls so that the target is well inside of the view, and waits until
+    /// the page has painted that.
+    fn input_reveal(&mut self, y: i32) {
+        self.scroll_by(y - self.scroll - self.viewport_height() / 3);
+        self.wait_for_load();
+    }
+
+    /// Where the middle of the target is on the screen, and what is hit there.
+    fn input_point(&self, place: &InputTarget) -> Option<(i32, i32, i32)> {
+        let (x, page_y) = place.middle();
+        let y = page_y + self.content_top() - self.scroll;
+        (x >= 0 && x < self.width && y >= self.content_top() && y < self.content_bottom()).then_some((x, y, page_y))
+    }
+
+    /// The page answers a click on a link when its scripts have run.
+    fn input_link_answer(&mut self, ticket: super::page_input::InputId) -> Result<Option<AnchorDefault>, String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        loop {
+            if let Some(default) = self.take_native_anchor_default(ticket) { return Ok(default); }
+            if self.failed { return Err(self.status.clone()); }
+            if std::time::Instant::now() > deadline { return Err("The page did not answer the click on its link.".into()); }
+            if !(self.poll_load() | self.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+        }
+    }
+
     fn input_access_blocked(&self) -> bool {
         let status_denied = self.network.snapshot().rows.iter().any(|row|
             row.kind == "document" && matches!(row.status, Some(401 | 403 | 429)));
-        let rendered = self.page.runs.iter().map(|run| run.text.as_str()).collect::<Vec<_>>().join(" ").to_lowercase();
+        let rendered = self.input_viewport().map_or_else(String::new, |page| shown_page::texts(page).map(|(_, text)| text.text()).collect::<Vec<_>>().join(" ").to_lowercase());
         status_denied || ["unusual traffic", "verify you are human", "verify that you're not a robot",
             "verify that you are not a robot", "confirm that you are not a robot", "access denied",
             "access to this page has been denied", "complete the captcha", "before you continue to google",
@@ -74,6 +149,11 @@ impl App {
         std::fs::create_dir(output).map_err(|e| format!("Input output directory must be new: {e}"))?;
         let mut log = std::fs::File::create(output.join("input.log")).map_err(|e| e.to_string())?;
         writeln!(log, "Same-engine application harness; no native desktop interaction.\nExecutable: {:?}\nJavaScript enabled: {}", std::env::current_exe(), self.scripts_enabled).map_err(|e| e.to_string())?;
+        if !self.input_notes_requested && self.native_page_active() {
+            self.input_notes_requested = true;
+            self.request_native_presentation();
+            self.wait_for_load();
+        }
         self.input_snapshot(output, "00-initial")?;
         for (index, line) in lines.iter().enumerate() {
             writeln!(log, "{}: {}", index + 1, line).map_err(|e| e.to_string())?;
@@ -154,8 +234,10 @@ impl App {
                                 else if ch.is_ascii_digit() || ch == ' ' { ch as u32 } else { 0 };
                             self.input_key(&key, &code, key_code, false, false, Some(ch))?;
                         }
-                        let Focus::Control(node) = self.focus else { return Err("Control lost focus while typing.".into()) };
-                        let actual = self.forms.controls.get(&node).ok_or("Focused control disappeared")?.value.text();
+                        self.wait_for_load();
+                        let node = self.input_focus().ok_or("Control lost focus while typing.")?;
+                        let actual = self.input_controls().into_iter().find(|control| control.place.node == node).and_then(|control| control.value)
+                            .ok_or("Focused control disappeared")?;
                         writeln!(log, "Typed control value: {actual:?}").map_err(|e| e.to_string())?;
                         if actual != *text { return Err("Actual input value differs from requested text.".into()); }
                         Ok(())
@@ -172,11 +254,13 @@ impl App {
                         if millis > 10000 { return Err("Wait exceeds 10000 milliseconds.".into()); }
                         // Explicit input-script waits honor wall time even when
                         // the page has no queued timers (e.g. paused video).
+                        self.rest_page_timers(false);
                         let deadline=std::time::Instant::now()+Duration::from_millis(millis);
                         while std::time::Instant::now()<deadline {
                             self.poll_load();self.poll_page_timer();
                             std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()).min(Duration::from_millis(10)));
                         }
+                        self.rest_page_timers(true);
                         Ok(())
                     }
                     _ => Err("Unknown/invalid development input action.".into()),
@@ -189,7 +273,7 @@ impl App {
                 return Err(error);
             }
             self.wait_for_load();
-            self.wait_for_script_timers(Duration::from_millis(250));
+            self.run_page_timers(Duration::from_millis(250));
             if self.failed {
                 self.input_snapshot(output, "navigation-failed")?;
                 return Err(self.status.clone());
@@ -209,10 +293,9 @@ impl App {
             return Err("A current unobstructed authored video page is required.".into());
         }
         let node=self.media.as_ref().ok_or("No actual video player is installed.")?.node;
-        let (x,y,width,height)=self.page.items.iter().find_map(|item|match item {
-            crate::layout::PaintItem::Image {node:owner,x,y,width,height,..} if *owner==node=>Some((*x,*y,*width,*height)),
-            _=>None,
-        }).ok_or("The actual video has no rendered image box.")?;
+        let page=self.input_viewport().ok_or("The page has no picture yet.")?;
+        let area=page.parts().find(|part|part.kind==shown_page::PartKind::Image(node)).ok_or("The actual video has no rendered image box.")?.area;
+        let (x,y,width,height)=(area.left,area.top,area.right-area.left,area.bottom-area.top);
         if width<200||height<44 {return Err("The actual video box is too small for this control probe.".into());}
         let px=i64::from(x)+if bar {40}else{i64::from(width)/2};
         let py=i64::from(y)+if bar {i64::from(height)-28}else{i64::from(height)/2};
@@ -223,7 +306,7 @@ impl App {
         let x=i32::try_from(px).map_err(|_|"Video probe coordinate overflow.")?;
         let page_y=i32::try_from(py).map_err(|_|"Video probe coordinate overflow.")?;
         let y=i32::try_from(screen_y).map_err(|_|"Video probe coordinate overflow.")?;
-        if !self.page.image_topmost_at(node,x,page_y) {
+        if page.element_node_at(x,page_y)!=Some(node) {
             return Err("The actual video probe point is not a visible image hit target.".into());
         }
         Ok((x,y))
@@ -241,70 +324,52 @@ impl App {
     }
 
     fn input_click_control(&mut self, name: &str, require_focus: bool, log: &mut impl Write) -> Result<(), String> {
-        let node = self.page.controls.iter().find(|rect| self.document.attr(rect.node, "name") == Some(name))
-            .ok_or_else(|| format!("No rendered control named {name:?}"))?.node;
-        let y = self.page.controls.iter().find(|rect| rect.node == node).unwrap().y;
-        self.scroll_by(y - self.scroll - self.viewport_height() / 3);
-        let rect = self.page.controls.iter().find(|rect| rect.node == node).ok_or("Control disappeared while scrolling")?;
-        let (x, page_y) = (rect.x + (rect.width / 2).max(1), rect.y + (rect.height / 2).max(1));
-        let y = page_y + self.content_top() - self.scroll;
-        if x < 0 || x >= self.width || y < self.content_top() || y >= self.content_bottom()
-            || self.page.control_at(x, page_y) != Some(node) { return Err("Control is not a visible hit target.".into()); }
+        let control = self.input_controls().into_iter().find(|control| control.name.as_deref() == Some(name))
+            .ok_or_else(|| format!("No rendered control named {name:?}"))?;
+        let node = control.place.node;
+        self.input_reveal(control.place.y);
+        let control = self.input_controls().into_iter().find(|control| control.place.node == node).ok_or("Control disappeared while scrolling")?;
+        let (x, y, _) = self.input_point(&control.place)
+            .filter(|(x, _, page_y)| self.input_viewport().is_some_and(|page| page.control_at(*x, *page_y) == Some(node)))
+            .ok_or("Control is not a visible hit target.")?;
         writeln!(log, "Pointer control node={node} x={x} y={y}").map_err(|e| e.to_string())?;
         self.pointer_down(x, y, false);
         self.pointer_up(x, y);
-        if require_focus && self.focus != Focus::Control(node) { return Err("Pointer click did not focus the control.".into()); }
+        if !require_focus { return Ok(()); }
+        self.wait_for_load();
+        if self.input_focus() != Some(node) { return Err("Pointer click did not focus the control.".into()); }
         Ok(())
     }
 
     // Literal rendered text only: no DOM mutation or synthetic event shortcut.
     fn input_click_text(&mut self, text: &str, log: &mut impl Write) -> Result<(), String> {
         if text.is_empty() || text.len() > 256 { return Err("Invalid bounded text target.".into()); }
-        let mut matches = self.page.runs.iter().enumerate().filter(|(_, run)| run.text == text);
-        let index = matches.next().ok_or("No exact rendered text target.")?.0;
+        let texts = self.input_texts();
+        let mut matches = texts.iter().enumerate().filter(|(_, run)| run.text == text);
+        let (index, run) = matches.next().ok_or("No exact rendered text target.")?;
         if matches.next().is_some() { return Err("Ambiguous rendered text target.".into()); }
-        let page_y = self.page.runs[index].y;
-        self.scroll_by(page_y - self.scroll - self.viewport_height() / 3);
-        let run = self.page.runs.get(index).filter(|run| run.text == text)
+        self.input_reveal(run.place.y);
+        let run = self.input_texts().into_iter().nth(index).filter(|run| run.text == text)
             .ok_or("Text disappeared while scrolling.")?;
-        let (x, page_y) = (run.x + (run.width() / 2).max(1), run.y + (run.height() / 2).max(1));
-        let y = page_y + self.content_top() - self.scroll;
-        // Painted text hits name their nearest element, while TextRun retains
-        // its actual text node. Verify that exact text below the hit owner.
-        let hit = self.page.element_node_at(x, page_y);
-        let mut stack: Vec<_> = hit.into_iter().collect();
-        let mut seen = vec![false; self.document.nodes.len()];
-        let mut contains_text = false;
-        while let Some(node) = stack.pop() {
-            let Some(visited) = seen.get_mut(node) else { break; };
-            if *visited { continue; }
-            *visited = true;
-            if node == run.node { contains_text = true; break; }
-            stack.extend(self.document.nodes[node].children.iter().copied());
-        }
-        if x < 0 || x >= self.width || y < self.content_top() || y >= self.content_bottom()
-            || !contains_text {
-            return Err("Rendered text is not an unobstructed visible hit target.".into());
-        }
-        writeln!(log, "Pointer text={text:?} node={} x={x} y={y}", run.node).map_err(|e| e.to_string())?;
+        let (x, y, _) = self.input_point(&run.place).filter(|_| run.reached)
+            .ok_or("Rendered text is not an unobstructed visible hit target.")?;
+        writeln!(log, "Pointer text={text:?} node={} x={x} y={y}", run.place.node).map_err(|e| e.to_string())?;
         self.pointer_down(x, y, false);
         self.pointer_up(x, y);
         Ok(())
     }
 
     fn input_click_link(&mut self, needle: &str, by_target: bool, log: &mut impl Write) -> Result<(), String> {
-        let index = self.page.runs.iter().position(|run| run.link.is_some() && if by_target {
-            run.link.and_then(|index|self.page.link_targets().nth(index)).is_some_and(|target|target.contains(needle))
-        } else {run.text.contains(needle)})
+        let texts = self.input_texts();
+        let index = texts.iter().position(|run| run.link.as_ref().is_some_and(|target|
+            if by_target { target.contains(needle) } else { run.text.contains(needle) }))
             .ok_or_else(|| format!("No rendered link {} containing {needle:?}",if by_target {"target"} else {"title"}))?;
-        let y = self.page.runs[index].y;
-        self.scroll_by(y - self.scroll - self.viewport_height() / 3);
-        let run = &self.page.runs[index];
-        let (x, page_y) = (run.x + (run.width() / 2).max(1), run.y + (run.height() / 2).max(1));
-        let expected = self.page.link_targets().nth(run.link.unwrap()).ok_or("Link target absent")?.to_owned();
-        let y = page_y + self.content_top() - self.scroll;
-        if x < 0 || x >= self.width || y < self.content_top() || y >= self.content_bottom()
-            || self.page.link_at(x, page_y) != Some(expected.as_str()) { return Err("Rendered link is not a visible hit target.".into()); }
+        self.input_reveal(texts[index].place.y);
+        let run = self.input_texts().into_iter().nth(index).ok_or("Link disappeared while scrolling.")?;
+        let expected = run.link.as_deref().ok_or("Link target absent")?;
+        let (x, y, _) = self.input_point(&run.place)
+            .filter(|(x, _, page_y)| self.input_viewport().is_some_and(|page| page.link_at(*x, *page_y) == Some(expected)))
+            .ok_or("Rendered link is not a visible hit target.")?;
         writeln!(log, "Pointer link text={:?} href={expected:?} x={x} y={y}", run.text).map_err(|e| e.to_string())?;
         let(action,hit)=self.primary_anchor_down(x,y,false);
         if !matches!(action,PlatformAction::None) {
@@ -316,9 +381,15 @@ impl App {
         let input=AnchorMouseInput {screen_x:f64::from(x),screen_y:f64::from(y),..AnchorMouseInput::default()};
         writeln!(log,"Primary link input button=0 modifiers=none software_screen_x={x} software_screen_y={y}")
             .map_err(|error|{self.pointer_cancel();error.to_string()})?;
-        let(action,default)=self.release_anchor_pointer(hit,x,y,false,input);
+        let before=self.native_anchor_ticket();
+        let(action,mut default)=self.release_anchor_pointer(hit,x,y,false,input);
         if !matches!(action,PlatformAction::None) {
             return Err("The single-App link driver cannot realize this native release action.".into());
+        }
+        if let Some(ticket)=self.native_anchor_ticket().filter(|ticket|Some(*ticket)!=before) {
+            default=self.input_link_answer(ticket)?;
+            // Neither a cancelled click nor a refused address has a default.
+            if default.is_none() && !self.failed { default=Some(AnchorDefault::Cancelled); }
         }
         match default {
             Some(AnchorDefault::Cancelled)=>writeln!(log,"Primary link outcome=cancelled").map_err(|e|e.to_string()),
@@ -342,13 +413,11 @@ impl App {
         let activity = self.activity_report();
         let source = self.document_source().to_owned();
         let mut layout = String::new();
-        for run in &self.page.runs {
-            let target = run.link.and_then(|index| self.page.link_targets().nth(index));
-            layout.push_str(&format!("x={} y={} w={} h={} text={:?} href={target:?}\n", run.x, run.y, run.width(), run.height(), run.text));
+        for InputText { place, text, link, .. } in self.input_texts() {
+            layout.push_str(&format!("x={} y={} w={} h={} text={text:?} href={link:?}\n", place.x, place.y, place.width, place.height));
         }
-        for rect in &self.page.controls {
-            let value = self.forms.controls.get(&rect.node).map(|control| control.value.text());
-            layout.push_str(&format!("control={} name={:?} value={value:?} x={} y={} w={} h={}\n", rect.node, self.document.attr(rect.node, "name"), rect.x, rect.y, rect.width, rect.height));
+        for InputControl { place, name, value } in self.input_controls() {
+            layout.push_str(&format!("control={} name={name:?} value={value:?} x={} y={} w={} h={}\n", place.node, place.x, place.y, place.width, place.height));
         }
         let about = self.about_displayed_text().map(|text| (text.to_owned(), self.about_state_report()));
         InputSnapshot { canvas, activity, source, layout, about }
@@ -385,6 +454,10 @@ impl App {
     }
 
 }
+
+#[cfg(test)]
+#[path = "app_input_harness_page_tests.rs"]
+mod page_tests;
 
 #[cfg(test)]
 #[path = "app_link_driver_tests.rs"]

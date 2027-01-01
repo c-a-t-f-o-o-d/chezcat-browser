@@ -180,9 +180,12 @@ impl App {
     fn show_worker_media(&mut self) -> (bool, Option<Snapshot>) {
         self.sync_worker_media_key();
         let snapshot = self.embedded_video_snapshot();
+        // A video file that was opened itself has no element of a page.
         let displayed = snapshot
             .as_ref()
-            .and_then(|s| self.images.get(&s.node))
+            .map(|s| s.node)
+            .or_else(|| self.media.as_ref().map(|player| player.node))
+            .and_then(|node| self.images.get(&node))
             .cloned();
         let new_pixels = match (&displayed, &self.native_page.media.displayed) {
             (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
@@ -384,6 +387,26 @@ mod tests {
             wait(app, "back", &|app| shown(app, node) && app.native_page_frame().is_some_and(|frame| frame.title == "Back true 4"));
             assert!(app.media_control_rect().is_some());
             assert_eq!(app.native_page_frame().unwrap().script_errors, 0);
+        }).unwrap();
+    }
+
+    #[test]
+    fn a_video_file_that_was_opened_shows_the_frames_that_it_plays() {
+        let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
+        let window = session.window_ids().next().unwrap();
+        session.with_active(window, |app| {
+            app.resize(640, 480);
+            app.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/fixtures/scene-intra.ivf"));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let wait = |app: &mut App, what: &str, ready: &dyn Fn(&App) -> bool| while !ready(app) {
+                assert!(Instant::now() < deadline, "{what}: {}", app.media_report());
+                if !(app.poll_load() | app.poll_page_timer()) { std::thread::sleep(Duration::from_millis(1)); }
+            };
+            wait(app, "video", &|app| app.media.is_some() && !app.is_loading() && app.native_page_frame().is_some());
+            let first = app.native_page_frame().unwrap().canvas.pixels.clone();
+            // Nothing but the player says that there is another picture.
+            app.input_media_action("Play").unwrap();
+            wait(app, "frame", &|app| app.native_page_frame().is_some_and(|frame| frame.canvas.pixels != first));
         }).unwrap();
     }
 
