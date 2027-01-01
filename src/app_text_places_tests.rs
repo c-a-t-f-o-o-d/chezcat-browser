@@ -152,6 +152,17 @@ fn transformed_letters_are_drawn_marked_and_selected_where_they_stand() {
 }
 
 #[test]
+fn first_letters_are_drawn_marked_and_selected_where_they_stand() {
+    for zoom in [0.75, 1., 1.5] {
+        for letter in ["color:red;font-size:200%", "float:left;font-size:60px;line-height:50px;padding:3px 8px;background:lime", "float:right;font-size:40px", "margin-right:20px;border:3px solid"] {
+            for (style, fonts) in [("", true), ("", false), ("direction:rtl", true), ("text-align:justify", true), ("text-transform:uppercase", true), ("writing-mode:vertical-rl;height:330px", true)] {
+                page_agrees(&format!("<style>div::first-letter{{{letter}}}</style><div style='width:330px;font-size:20px;line-height:25px;{style}'>Once upon a <b>time</b> there was a wide browser window.</div>"), zoom, fonts);
+            }
+        }
+    }
+}
+
+#[test]
 fn transformed_letters_have_the_picture_of_those_that_they_show() {
     let drawn = |markup: &str, fonts: bool| app(markup, fonts).draw().pixels;
     for fonts in [true, false] {

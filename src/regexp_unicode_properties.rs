@@ -17,6 +17,11 @@ pub(crate) fn scripts() -> impl Iterator<Item = (&'static str, &'static [(u32, u
     data::SCRIPT.iter().map(|&(name, index)| (name, data::TABLES[index]))
 }
 
+/// Whether a character belongs to one of these general categories.
+pub(crate) fn in_categories(character: char, names: &[&str]) -> bool {
+    names.iter().any(|name| data::CATEGORY.binary_search_by_key(name, |entry| entry.0).is_ok_and(|at| contains(data::TABLES[data::CATEGORY[at].1], character as u32)))
+}
+
 /// Whether a letter has a dot that goes away below another mark.
 pub(crate) fn soft_dotted(character: char) -> bool {
     data::BINARY.binary_search_by_key(&"Soft_Dotted", |entry| entry.0).is_ok_and(|at| contains(data::TABLES[data::BINARY[at].1], character as u32))

@@ -156,6 +156,8 @@ mod geometry;
 mod geometry_tests;
 pub use geometry::{BorderRect, ClientBox, NodeGeometry};
 pub(crate) use geometry::VisualBorderRect;
+#[path = "layout_pseudo_tree.rs"]
+mod pseudo_tree;
 #[path = "layout_opacity.rs"]
 mod opacity;
 #[path = "layout_grid.rs"]
@@ -2044,7 +2046,18 @@ fn format_from(
 ) -> Result<Layout, String> {
     let CascadedViewport { doc, width, height, zoom, cascade, budget } = prepared;
     // The cache stays on the thread of the caller.
-    let css::CascadeOutput { styles, computed_properties, stylesheet_cache, has_hover } = cascade;
+    let css::CascadeOutput { mut styles, mut computed_properties, stylesheet_cache, has_hover } = cascade;
+    let mut budget = budget;
+    let made = pseudo_tree::PseudoTree::new(doc, &styles, &computed_properties, budget.as_deref_mut())?;
+    let (tree, homes);
+    let doc = match made {
+        None => { homes = None; doc }
+        Some(made) => {
+            let (found, boxes, computed, back) = made.parts();
+            (tree, styles, computed_properties, homes) = (found, boxes, computed, Some(back));
+            &tree
+        }
+    };
     let viewport = depth::with_room(doc, (styles, computed_properties, budget), |(styles, computed_properties, budget), room| {
         let mut again = None;
         let kept = turn::Turns::needed(&styles).then(|| styles.clone());
@@ -2054,6 +2067,7 @@ fn format_from(
             page = format_in(room, (doc, width, height, zoom), styles.clone(), page.computed_properties, budget.as_deref_mut(), start, image_sizes, fonts, interrupt, &mut again)?;
         }
         page.has_hover_styles = has_hover;
+        if let Some(homes) = &homes { homes.give_back(&mut page); }
         Ok::<_, String>(page)
     })?;
     Ok(Layout { viewport, stylesheet_cache })

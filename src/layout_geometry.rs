@@ -93,6 +93,22 @@ impl NodeGeometry {
         }
     }
 
+    /// Keep what is known about the first nodes.
+    pub(super) fn keep_nodes(&mut self, nodes: usize) {
+        self.client_boxes.truncate(nodes);
+        self.scroll_heights.truncate(nodes);
+        self.scroll_widths.truncate(nodes);
+        self.scroll_from_end.truncate(nodes);
+        self.incomplete_grid_nodes.truncate(nodes);
+        self.border_rects.truncate(nodes);
+        self.inline_fragments.retain(|&node, _| node < nodes);
+        self.visual_border_rects.truncate(nodes);
+        self.visual_unavailable.truncate(nodes);
+        self.transform_translations.truncate(nodes);
+        self.offset_unavailable.truncate(nodes);
+        self.offset_parents.truncate(nodes);
+    }
+
     /// The least and the greatest scroll offset of a box. An offset is 0 at the
     /// start of the area, and negative to the left of it or above it.
     /// https://drafts.csswg.org/cssom-view/#dom-element-scroll
