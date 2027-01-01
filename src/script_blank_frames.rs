@@ -295,6 +295,10 @@ impl Bridge<'_> {
         })
     }
 
+    pub(super) fn frame_window_connected(&self, window: u32) -> bool {
+        frame_handle(window).and_then(|(index, _)| self.state.blank_frames.get(index)).is_some_and(|frame| frame.connected)
+    }
+
     /// The origin of the document that a window shows or showed last.
     pub(super) fn window_origin(&self, window: u32) -> Option<&crate::url::Origin> {
         if window == WINDOW { return self.state.origin.as_ref(); }
@@ -659,12 +663,12 @@ impl Bridge<'_> {
                         name if super::dom_tree::node_constant(name).is_some() =>
                             Value::Number(f64::from(super::dom_tree::node_constant(name).unwrap())),
                         "defaultView" if node == 0 => {
-                            if !frame.connected { return Err("Retained child Document browsing-context teardown is not implemented.".into()); }
-                            Value::Host(window(index))
+                            // Without its browsing context a document has no window.
+                            if frame.connected { Value::Host(window(index)) } else { Value::Null }
                         },
                         "URL" | "documentURI" if node == 0 => Value::String("about:blank".into()),
                         "baseURI" => Value::String(frame.base.display()),
-                        "location" if node == 0 => Value::Host(window(index) + 2),
+                        "location" if node == 0 => if frame.connected { Value::Host(window(index) + 2) } else { Value::Null },
                         "body" if node == 0 => element("body"),
                         "head" if node == 0 => element("head"),
                         "documentElement" if node == 0 => element("html"),
@@ -2789,7 +2793,7 @@ set(anchor,value);if(reads!==1||anchor.href!=='https://example.test/ok')throw 's
         assert_eq!(page.console_eval(&mut doc,&mut forms,"if(reads!==1)throw 'denied conversion';").errors,0);
         page.set_location(&crate::navigation::address("https://example.test/parent/page", &crate::navigation::Location::home()).unwrap());
         assert_eq!(page.console_eval(&mut doc,&mut forms,"document.body.removeChild(f);").errors,0);
-        assert_eq!(page.console_eval(&mut doc,&mut forms,"md.get.call(cd);").errors,1);
+        assert_eq!(page.console_eval(&mut doc,&mut forms,"if(md.get.call(cd)!==null||sd.get.call(cd)!==null||cd.location!==null)throw 'retired location';").errors,0,"{}",page.report());
     }
 
 
@@ -2929,13 +2933,11 @@ document.title='replace-deferred-ok';
     }
 
     #[test]
-    fn retained_document_does_not_claim_completed_browsing_context_teardown() {
-        let source = format!("{CREATE}var oldDoc=f.contentDocument;document.body.removeChild(f);");
-        let (mut doc, mut forms, mut page, result) = start(&source, &crate::csp::PolicySet::default());
+    fn a_document_without_its_browsing_context_has_no_window_and_no_location() {
+        let source = format!("{CREATE}var oldDoc=f.contentDocument;if(oldDoc.defaultView!==f.contentWindow||oldDoc.location.href!=='about:blank')throw 'connected';document.body.removeChild(f);if(oldDoc.defaultView!==null||oldDoc.location!==null)throw 'disconnected';var refused='';try{{oldDoc.location='/other';}}catch(error){{refused=error.name;}}if(refused!=='TypeError')throw 'assignment '+refused;document.title='retired';");
+        let (doc, _, page, result) = start(&source, &crate::csp::PolicySet::default());
         assert_eq!(result.errors, 0, "{}", page.report());
-        let result = page.console_eval(&mut doc, &mut forms, "oldDoc.defaultView;");
-        assert_eq!(result.errors, 1, "{}", page.report());
-        assert!(page.report().contains("browsing-context teardown is not implemented"));
+        assert_eq!(doc.title, "retired");
     }
 }
 

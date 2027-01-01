@@ -14,8 +14,8 @@ fn noscript_inner_html_units_author_conversion_and_existing_native_resource_guar
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var host=document.getElementById('host'),guarded=document.getElementById('guard'),out=document.getElementById('out'),calls=0;host.innerHTML={toString:function(){calls++;out.textContent='Converted';return '\udfff\ud800&amp;';}};if(calls!==1||host.firstChild.data!=='\udfff\ud800&amp;'||out.textContent!=='Converted')throw 'single DOMString conversion';var watch=new MutationObserver(function(){});watch.observe(document.body,{childList:true,subtree:true});
 "#);p.state.rebuild(&d).unwrap();let before=format!("{:?}",d.nodes);let commits=p.state.dom_commits;
- for source in ["guarded.innerHTML='\\udfff\\ud800<img src=missing>';","out.innerHTML='\\udfff\\ud800<img src=missing>';"]{p.begin_job();assert!(!refusal(&mut d,&mut f,&mut p,source).is_empty());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(p.state.dom_commits,commits);}
- p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||guarded.firstChild.data!=='Guarded'||host.firstChild.data!=='\\udfff\\ud800&amp;'||out.textContent!=='Converted')throw 'no guarded mutation prefix';");assert!(p.take_dynamic_scripts().is_empty());assert!(p.take_dynamic_stylesheets().is_empty());
+ for source in ["guarded.innerHTML='\\udfff\\ud800<img src=missing>';"]{p.begin_job();assert!(!refusal(&mut d,&mut f,&mut p,source).is_empty());assert_eq!(format!("{:?}",d.nodes),before);assert_eq!(p.state.dom_commits,commits);}
+ p.begin_job();run(&mut d,&mut f,&mut p,"if(watch.takeRecords().length||guarded.firstChild.data!=='Guarded'||host.firstChild.data!=='\\udfff\\ud800&amp;'||out.textContent!=='Converted')throw 'no guarded mutation prefix';out.innerHTML='\\udfff\\ud800<i>x</i>';if(out.firstChild.data!=='\\udfff\\ud800'||out.lastChild.localName!=='i'||watch.takeRecords().length!==1)throw 'raw markup';");assert!(p.take_dynamic_scripts().is_empty());assert!(p.take_dynamic_stylesheets().is_empty());
 }
 #[test]
 fn noscript_inner_html_units_quota_refusal_preserves_native_prefix_then_recovers(){

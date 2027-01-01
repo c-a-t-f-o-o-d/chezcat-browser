@@ -98,6 +98,8 @@ mod doctype;
 mod details_groups;
 #[path = "html_tree_builder.rs"]
 mod tree_builder;
+#[path = "html_surrogates.rs"]
+mod surrogates;
 pub(crate) use tree_builder::{content_list, left_out};
 use tree_builder::empty_document;
 pub(crate) use tree_builder::{FragmentContext, LiveParser};
@@ -674,6 +676,22 @@ pub(crate) fn parse_inert_html(
         details: false, check: check_cancel })
 }
 
+/// The same for markup that may have unpaired surrogates. Each node may use
+/// `available` bytes for its exact text.
+pub(crate) fn parse_inert_markup(
+    input: crate::dom_string::DomStringRef<'_>, nodes: usize, available: usize, check_cancel: &dyn Fn() -> Result<(), String>,
+) -> Result<(Document, Option<usize>), String> {
+    match input {
+        crate::dom_string::DomStringRef::Scalar(input) => parse_inert_html(input, nodes, check_cancel),
+        crate::dom_string::DomStringRef::Raw(units) => {
+            let source = surrogates::StandIns::new(units)?;
+            let (mut document, doctype) = parse_inert_html(&source.text, nodes, check_cancel)?;
+            source.put_back(&mut document, available)?;
+            Ok((document, doctype))
+        }
+    }
+}
+
 /// Parse a fragment for an HTML element with this name.
 pub(crate) fn parse_fragment(input: &str, context: &str, scripting: bool) -> Result<Document, String> {
     parse_contextual_fragment(input, FragmentContext::html(context), scripting)
@@ -686,6 +704,24 @@ pub(crate) fn parse_contextual_fragment(input: &str, context: FragmentContext<'_
         nodes: MAX_NODES, strict: true, details: false, check: &|| Ok(()) })?;
     document.scripting_enabled = scripting;
     Ok(document)
+}
+
+/// The same for markup that may have unpaired surrogates. Each node may use
+/// `available` bytes for its exact text.
+pub(crate) fn parse_contextual_markup(
+    input: crate::dom_string::DomStringRef<'_>, context: FragmentContext<'_>, scripting: bool, available: usize,
+) -> Result<Document, String> {
+    match input {
+        crate::dom_string::DomStringRef::Scalar(input) => parse_contextual_fragment(input, context, scripting),
+        crate::dom_string::DomStringRef::Raw(units) if context.namespace == Namespace::Html && contextual_text_context(context.name, scripting) =>
+            parse_contextual_fragment_units(units, context.name, scripting, available),
+        crate::dom_string::DomStringRef::Raw(units) => {
+            let source = surrogates::StandIns::new(units)?;
+            let mut document = parse_contextual_fragment(&source.text, context, scripting)?;
+            source.put_back(&mut document, available)?;
+            Ok(document)
+        }
+    }
 }
 
 // Literal tokenizer contexts share the same context/scripting decision for

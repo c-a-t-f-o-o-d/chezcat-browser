@@ -48,7 +48,7 @@ same(copy.getElementById('first').textContent,'One two','lookup');same(copy.quer
 fn loaded_document_clone_shallow_copy_keeps_only_metadata() {
     run("for(var argument of [[],[false],[undefined]]){var copy=document.cloneNode.apply(document,argument);same(copy.childNodes.length,0,'no children');same(copy.documentElement,null,'no root');same(copy.doctype,null,'no doctype');\
 same(copy.body,null,'no body');same(copy.contentType,'text/html','content type');same(copy.compatMode,'CSS1Compat','mode');same(copy.characterSet,document.characterSet,'encoding');same(copy.URL,document.URL,'URL');\
-same(copy.baseURI,document.baseURI,'base');same(copy.createElement('DIV').localName,'div','HTML kind');var root=copy.createElement('html');copy.appendChild(root);same(copy.documentElement,root,'usable copy');}\
+same(copy.baseURI,document.URL,'base without the base element');same(copy.createElement('DIV').localName,'div','HTML kind');var root=copy.createElement('html');copy.appendChild(root);same(copy.documentElement,root,'usable copy');}\
 same(document.childNodes.length,2,'source kept');");
 }
 
@@ -83,16 +83,16 @@ same(one.implementation,one.implementation,'stable');same(one.implementation.cre
 }
 
 #[test]
-fn loaded_document_clone_snapshots_the_base_url() {
+fn loaded_document_clone_has_its_own_base_url() {
     let (mut doc, mut forms, mut page) = load(SOURCE);
-    run_in(&mut doc, &mut forms, &mut page, "window.at=document.baseURI;window.copy=document.cloneNode(true);window.bare=document.cloneNode(false);\
-same(copy.URL,document.URL,'document URL');same(copy.baseURI,'https://clone.test/assets/','base element in copy');same(bare.baseURI,at,'snapshot');");
+    run_in(&mut doc, &mut forms, &mut page, "window.copy=document.cloneNode(true);window.bare=document.cloneNode(false);\
+same(copy.URL,document.URL,'document URL');same(copy.baseURI,'https://clone.test/assets/','base element in copy');same(bare.baseURI,document.URL,'its own address');");
     page.set_location(&crate::navigation::address("https://moved.test/elsewhere/", &crate::navigation::Location::home()).unwrap());
     run_in(&mut doc, &mut forms, &mut page, "same(document.baseURI,'https://moved.test/elsewhere/','source base changed');\
-same(copy.baseURI,'https://clone.test/assets/','independent of source');same(bare.baseURI,at,'independent snapshot');var held=copy.getElementById('base');held.setAttribute('href','/mine/');same(copy.baseURI,'https://clone.test/mine/','current element in copy');\
-held.parentNode.removeChild(held);same(copy.baseURI,at,'fallback to snapshot');same(copy.URL,'https://clone.test/dir/page?q=1#part','URL stays separate');\
+same(copy.baseURI,'https://clone.test/assets/','independent of source');same(bare.baseURI,'https://clone.test/dir/page?q=1#part','its own address stays');var held=copy.getElementById('base');held.setAttribute('href','/mine/');same(copy.baseURI,'https://clone.test/mine/','current element in copy');\
+held.parentNode.removeChild(held);same(copy.URL,'https://clone.test/dir/page?q=1#part','URL stays separate');same(copy.baseURI,copy.URL,'its own address without the element');\
 var root=bare.createElement('html'),later=bare.createElement('base');later.setAttribute('href','https://later.test/x/');root.appendChild(later);bare.appendChild(root);same(bare.baseURI,'https://later.test/x/','later base');\
-bare.removeChild(root);same(bare.baseURI,at,'snapshot again');");
+bare.removeChild(root);same(bare.baseURI,bare.URL,'its own address again');");
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn loaded_document_clone_works_for_child_documents() {
     let (mut doc, mut forms, mut page) = load(SOURCE);
     run_in(&mut doc, &mut forms, &mut page, "var frame=document.createElement('iframe');frame.hidden=true;document.body.appendChild(frame);var child=frame.contentDocument;\
 for(var deep of [true,false]){var copy=child.cloneNode(deep);check(copy!==child&&copy!==document,'new document');same(copy.ownerDocument,null,'owner');same(copy.defaultView,null,'no browsing context');\
-same(copy.characterSet,child.characterSet,'encoding');same(copy.contentType,'text/html','content type');same(copy.URL,'about:blank','URL');same(copy.baseURI,child.baseURI,'inherited base');check(copy.implementation!==document.implementation,'implementation');\
+same(copy.characterSet,child.characterSet,'encoding');same(copy.contentType,'text/html','content type');same(copy.URL,'about:blank','URL');same(copy.baseURI,'about:blank','a copy has the base of its own address');check(copy.implementation!==document.implementation,'implementation');\
 same(copy.childNodes.length,deep?child.childNodes.length:0,'children');if(deep){same(copy.isEqualNode(child),true,'equal');same(copy.body.ownerDocument,copy,'body owner');same(copy.head.parentNode,copy.documentElement,'head');\
 copy.body.appendChild(copy.createElement('p'));same(copy.body.childNodes.length,1,'changed copy');}}same(child.body.ownerDocument,child,'source owner');\
 var saved=frame.contentWindow.Node.prototype.cloneNode;same(saved.call(document,true).title,'Loaded','saved child method');");

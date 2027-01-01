@@ -76,6 +76,11 @@ impl Bridge<'_> {
     /// in the language of its document. Scripts do not run there.
     pub(in crate::scripting) fn parse_inert_markup(&mut self, element: u32, source: DomStringRef<'_>) -> Result<Document, String> {
         if self.xml_markup(element) { return self.parse_xml_fragment(Some(element), source); }
+        self.parse_markup_in(element, source, false)
+    }
+
+    /// Parses HTML for an element, in the mode of its document.
+    pub(in crate::scripting) fn parse_markup_in(&mut self, element: u32, source: DomStringRef<'_>, scripting: bool) -> Result<Document, String> {
         let mut in_form = false;
         let mut next = Some(element);
         while let Some(at) = next {
@@ -84,26 +89,26 @@ impl Bridge<'_> {
             if class == crate::html::Namespace::Html && tag == "form" { in_form = true; break; }
             next = self.namespace_parent_element(at);
         }
-        let mode = self.inert_document_mode_for_node(element).unwrap_or(crate::html::DocumentMode::NoQuirks);
+        let mode = self.inert_document_mode_for_node(element).unwrap_or(self.doc.mode);
+        let available = self.charge_markup(source)?;
+        let node = xml_markup::held(self.doc, self.state, element)?;
+        let NodeKind::Element { tag, attrs, .. } = &node.kind else { return Err("Markup needs an element around it.".into()) };
+        let encoding = attrs.iter().find(|attr| attr.name.html_is("encoding")).map(|attr| attr.value.as_str());
+        let parsed = crate::html::parse_contextual_markup(source, FragmentContext { name: tag, namespace: node.namespace, encoding, mode, in_form }, scripting, available)?;
+        drop(node);
+        self.validate_inner_html_text(&parsed)?;
+        Ok(parsed)
+    }
+
+    /// Admits markup to the HTML parser. The result is the storage that is left.
+    pub(in crate::scripting) fn charge_markup(&mut self, source: DomStringRef<'_>) -> Result<usize, String> {
         let bytes = source.logical_bytes();
         if bytes > self.state.limits.host.string_bytes { return Err("HTML fragment source exceeds the host string limit.".into()); }
         // Text of raw characters needs at most twelve bytes for each of them.
         let scratch = if matches!(source, DomStringRef::Raw(_)) { bytes.saturating_mul(6) } else { bytes.saturating_mul(2) };
         self.state.work(scratch)?;
         self.state.copies(scratch)?;
-        let available = self.state.retained_limit.saturating_sub(self.state.retained);
-        let node = xml_markup::held(self.doc, self.state, element)?;
-        let NodeKind::Element { tag, attrs, .. } = &node.kind else { return Err("Markup needs an element around it.".into()) };
-        let parsed = match source {
-            DomStringRef::Scalar(source) => {
-                let encoding = attrs.iter().find(|attr| attr.name.html_is("encoding")).map(|attr| attr.value.as_str());
-                crate::html::parse_contextual_fragment(source, FragmentContext { name: tag, namespace: node.namespace, encoding, mode, in_form }, false)?
-            }
-            DomStringRef::Raw(units) => crate::html::parse_contextual_fragment_units(units, tag, false, available)?,
-        };
-        drop(node);
-        self.validate_inner_html_text(&parsed)?;
-        Ok(parsed)
+        Ok(self.state.retained_limit.saturating_sub(self.state.retained))
     }
 
     pub(in crate::scripting) fn set_inert_html(&mut self, element: u32, source: DomStringRef<'_>) -> Result<(), String> {
@@ -140,15 +145,13 @@ impl Bridge<'_> {
             };
             match (element, source) {
                 (Some(element), source) => self.parse_inert_markup(element, source)?,
-                (None, DomStringRef::Scalar(source)) => {
-                    if source.len() > self.state.limits.host.string_bytes { return Err("HTML fragment source exceeds the host string limit.".into()); }
-                    self.state.work(source.len())?;
-                    self.state.copies(source.len().saturating_mul(2))?;
-                    let parsed = crate::html::parse_fragment(source, "body", false)?;
+                (None, source) => {
+                    let mode = self.inert_document_mode_for_node(owner).unwrap_or(crate::html::DocumentMode::NoQuirks);
+                    let available = self.charge_markup(source)?;
+                    let parsed = crate::html::parse_contextual_markup(source, FragmentContext { mode, ..FragmentContext::html("body") }, false, available)?;
                     self.validate_inner_html_text(&parsed)?;
                     parsed
                 }
-                (None, DomStringRef::Raw(_)) => return Err("Contextual fragment raw UTF-16 markup outside supported text contexts is not implemented.".into()),
             }
         };
         let Value::Host(fragment) = self.inert_create_node(owner, "createDocumentFragment", &[])? else { unreachable!("a factory returns a node") };

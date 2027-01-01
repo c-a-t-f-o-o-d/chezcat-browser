@@ -182,16 +182,17 @@ impl Bridge<'_> {
 
     // Observation and native commit must predict the same actual parsed tree.
     pub(super) fn parse_inner_html_units(&mut self,node:usize,units:&[u16])->Result<Document,String>{
-        // Other contexts retain their existing native lifecycle guards.
-        // No lossy projection supplies source or markup authority.
-        if !self.doc.scripting_enabled||!self.movable_noscript_host(node)?{return Err("Exact UTF-16 innerHTML outside passive NOSCRIPT contexts is not implemented.".into());}
         let logical=units.len().checked_mul(2).ok_or("HTML literal source size overflow.")?;
         if logical>self.state.limits.host.string_bytes{return Err("HTML literal source exceeds the host string limit.".into());}
-        let scratch=units.len().checked_mul(7).ok_or("HTML literal temporary size overflow.")?;
+        // Literal text needs seven bytes for each unit, and any other text twelve.
+        let factor=if crate::html::contextual_text_context(tag(self.doc,node),self.doc.scripting_enabled){7}else{12};
+        let scratch=units.len().checked_mul(factor).ok_or("HTML literal temporary size overflow.")?;
         self.state.work(scratch)?;self.state.copies(scratch)?;
         let available=self.state.retained_limit.saturating_sub(self.state.retained);
         if scratch>available{return Err("HTML literal temporary storage allowance exhausted.".into());}
-        crate::html::parse_contextual_fragment_units(units,tag(self.doc,node),self.doc.scripting_enabled,available)
+        let scripting=self.doc.scripting_enabled;
+        let context=self.html_fragment_context(node)?;
+        crate::html::parse_contextual_markup(crate::dom_string::DomStringRef::Raw(units),context,scripting,available)
     }
 
     // Observation and native replacement share the real RCDATA parser.

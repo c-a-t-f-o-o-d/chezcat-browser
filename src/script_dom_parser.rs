@@ -1,6 +1,7 @@
 //! Documents that DOMParser makes, separate from the active document tree.
 //! https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#dom-parsing-and-serialization
 use super::*;
+use crate::dom_string::DomStringRef;
 #[cfg(test)]
 #[path="script_domparser_template_publication_tests.rs"]
 mod template_publication_tests;
@@ -68,7 +69,8 @@ impl Bridge<'_> {
         };
         let xml = match args.get(1) { Some(Value::String(mime)) => xml_type(mime), _ => None };
         match (args.first(), xml) {
-            (Some(Value::String(markup)), None) => self.parse_detached_html(markup, url, crate::text_codec::Encoding::UTF8),
+            (Some(Value::String(markup)), None) => self.parse_detached_markup(DomStringRef::Scalar(markup), url, crate::text_codec::Encoding::UTF8),
+            (Some(Value::StringUnits(units)), None) => self.parse_detached_markup(DomStringRef::Raw(units), url, crate::text_codec::Encoding::UTF8),
             (Some(Value::String(markup)), Some(mime)) => self.parse_detached_xml(markup, mime, url),
             (Some(Value::StringUnits(units)), Some(mime)) => {
                 // XML allows a lone surrogate as little as this character.
@@ -76,7 +78,7 @@ impl Bridge<'_> {
                 let markup = std::char::decode_utf16(units.iter().copied()).map(|ch| ch.unwrap_or('\u{FFFF}')).collect::<String>();
                 self.parse_detached_xml(&markup, mime, url)
             }
-            _ => Err("Parsing HTML requires text without unpaired UTF-16 surrogates.".into()),
+            _ => Err("Parsing a document requires converted markup.".into()),
         }
     }
 
@@ -109,11 +111,21 @@ impl Bridge<'_> {
     pub(in crate::scripting) fn parse_detached_html(
         &mut self, markup: &str, url: String, encoding: crate::text_codec::Encoding,
     ) -> Result<Value, String> {
-        if markup.len() > self.state.limits.host.string_bytes {
+        self.parse_detached_markup(DomStringRef::Scalar(markup), url, encoding)
+    }
+
+    fn parse_detached_markup(
+        &mut self, markup: DomStringRef<'_>, url: String, encoding: crate::text_codec::Encoding,
+    ) -> Result<Value, String> {
+        let bytes = markup.logical_bytes();
+        if bytes > self.state.limits.host.string_bytes {
             return Err("HTML source exceeds the inert document string limit.".into());
         }
-        self.state.work(markup.len())?;
-        self.state.copies(markup.len())?;
+        // Text of raw characters needs at most twelve bytes for each of them.
+        let scratch = if matches!(markup, DomStringRef::Raw(_)) { bytes.saturating_mul(6) } else { bytes };
+        self.state.work(scratch)?;
+        self.state.copies(scratch)?;
+        let storage = self.state.retained_limit.saturating_sub(self.state.retained);
         let available = self.inert_remaining_entries();
         if available < 5 {
             if self.state.retained >= self.state.retained_limit {
@@ -124,7 +136,7 @@ impl Bridge<'_> {
         let deadline = self.state.execution_deadline;
         let interrupt = self.state.execution_interrupt.as_ref();
         let (mut parsed, doctype_position) =
-            crate::html::parse_inert_html(markup, available - 1, &|| {
+            crate::html::parse_inert_markup(markup, available - 1, storage, &|| {
                 if interrupt.is_some_and(|signal| signal.is_cancelled()) {
                     return Err("HTML document parsing was cancelled.".into());
                 }
@@ -217,7 +229,7 @@ impl Bridge<'_> {
                 xml_interface:parsed.kind==crate::html::DocumentKind::Xml, kind:parsed.kind, mode:parsed.mode,
                 content_type:std::borrow::Cow::Borrowed(xml_type(&parsed.content_type).unwrap_or("text/html")), encoding:parsed.encoding,
                 origin:WINDOW, allow_declarative_shadow_roots:false,
-                implementation, doctype:doctype_position.map(handle), url, base_url_override:None,
+                implementation, doctype:doctype_position.map(handle), url,
                 html:html.map(handle), head:head.map(handle), body:body.map(handle),
             }), owner:document, parent:None, children:document_children,
         }));
