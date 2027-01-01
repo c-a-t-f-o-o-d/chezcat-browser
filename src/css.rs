@@ -4414,7 +4414,7 @@ pub(crate) fn declaration_priority(value: &str) -> (&str, bool) { syntax::priori
 /// allows.
 fn value_limit(name: &str, value: &str) -> usize {
     if name.starts_with("--") { return custom_properties::MAX_OUTPUT; }
-    let embeds = matches!(name, "background" | "background-image") && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
+    let embeds = matches!(name, "background" | "background-image" | "content") && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
     if embeds || matches!(name, "d" | "clip-path" | "src" | "unicode-range") { StylesheetLimits::default().sheet_bytes } else { 2_048 }
 }
 

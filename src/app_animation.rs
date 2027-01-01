@@ -185,8 +185,19 @@ impl App {
                 .map(|size| asset.animation.as_ref().map_or(size, |animation| animation.natural(size))),
             fault: asset.retained_bytes().err(),
         })).collect();
-        let natural = super::inline_svg::page_sizes(&self.images, &self.image_densities, &HashMap::new(), &self.animations);
+        let natural = self.picture_sizes(&HashMap::new());
         (ImageBudget { stills, motions, natural }, new)
+    }
+
+    /// The natural sizes of the pictures that take part in the layout: those of
+    /// elements, and those that style sheets put into boxes.
+    pub(super) fn picture_sizes(&self, drawings: &HashMap<usize, super::inline_svg::Source>) -> HashMap<usize, (usize, usize)> {
+        let mut sizes = super::inline_svg::page_sizes(&self.images, &self.image_densities, drawings, &self.animations);
+        for (&number, bitmap) in self.backgrounds.iter().filter(|(&number, _)| crate::css::generated_content::shown(number)) {
+            let size = (bitmap.width, bitmap.height);
+            sizes.insert(number, self.background_animations.get(&number).map_or(size, |(animation, _)| animation.natural(size)));
+        }
+        sizes
     }
 
     fn fit_picture(&self, node: usize, background: bool, density: f64, asset: &mut crate::image::DecodedImage) -> Result<(), String> {

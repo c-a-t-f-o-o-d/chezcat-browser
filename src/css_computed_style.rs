@@ -355,7 +355,7 @@ impl ComputedProperties {
     /// `lines` are those that are left for the layouts of parts of the document.
     pub(crate) fn with_boxes(&self, mut opacities: Vec<Option<f64>>, lines: Arc<first_line::FirstLines>) -> Self {
         if let Some(made) = &self.1 { opacities.splice(0..0, made.opacities.iter().copied()); }
-        let generated = self.0.generated.iter().flat_map(|made| std::iter::once(Some(made.style.clone())).chain((made.nodes() > 1).then_some(None))).collect();
+        let generated = self.0.generated.iter().flat_map(|made| std::iter::once(Some(made.style.clone())).chain(made.parts.iter().map(|_| None))).collect();
         Self(self.0.clone(), Some(Arc::new(Made { opacities, generated, lines })))
     }
     fn own(&self, node: usize) -> Option<&Style> { self.1.as_ref()?.generated.get(node.checked_sub(self.0.eligible.len())?)?.as_deref() }

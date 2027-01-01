@@ -252,7 +252,9 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     variables: &Variables, budget: &mut Budget, has_element_parent: bool) -> Result<bool, ()> {
     let name = declaration.name.as_str();
     let parent = has_element_parent.then_some(parent);
-    parser_storage(&declaration.value, budget)?;
+    // Pictures inside of a sheet are as long as their files.
+    if name == "content" && !custom_properties::has_var(&declaration.value) { budget.work(declaration.value.len())?; budget.copy(declaration.value.len().saturating_mul(4).saturating_add(512))?; }
+    else { parser_storage(&declaration.value, budget)?; }
     let variable = custom_properties::has_var(&declaration.value);
     let substituted;
     let source = if variable {
@@ -279,7 +281,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     }
     let accepted = if text_emphasis::property(name) { text_emphasis::literal(style, parent, name, source) }
         else if name == text_overflow::NAME { text_overflow::literal(style, parent, source) }
-        else if generated_content::property(name) { generated_content::literal(style, parent, name, source) } else { literal(style, parent, name, &value) };
+        else if generated_content::property(name) { generated_content::literal(style, parent, name, source, declaration.stylesheet) } else { literal(style, parent, name, &value) };
     if !accepted && variable {
         reset(style, parent, name);
         Ok(true)

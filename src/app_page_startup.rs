@@ -116,7 +116,7 @@ impl App {
             width: self.width - 12,
             height: self.viewport_height(),
             zoom: self.zoom,
-            natural_sizes: inline_svg::page_sizes(&self.images, &self.image_densities, &self.inline_svg_sources, &self.animations),
+            natural_sizes: self.picture_sizes(&self.inline_svg_sources),
             fonts: StartFonts::Here(&self.fonts),
             style_bases: Cow::Borrowed(&self.style_bases),
             geometry_limits: self.geometry_limits,

@@ -110,6 +110,17 @@ impl ItemOrder {
         Ok(Self { children, source, visual })
     }
 
+    /// Rank the nodes by their place in the tree, where their numbers do not
+    /// say it. Boxes that style sheets add, and nodes that scripts add, have
+    /// higher numbers than all nodes before them.
+    pub(super) fn rank(&mut self, doc: &Document, parents: &[Option<usize>], contents: &contents::Contents, start: Option<&foreign::Start>) -> Result<(), String> {
+        if self.source.is_empty() {
+            let top: Vec<_> = start.map(|start| Some(start.nodes().to_vec())).into_iter().collect();
+            self.source = preorder(doc, parents, contents, &top)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.visual.is_empty()
     }

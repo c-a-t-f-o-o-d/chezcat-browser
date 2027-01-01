@@ -217,7 +217,7 @@ impl App {
             if matches!(control.kind, Kind::Checkbox | Kind::Radio) { checked.insert(node, control.checked); }
         }
         capture.storage.charge(self.images.len().saturating_mul(2 * (std::mem::size_of::<(usize, (usize, usize))>() + 1)))?;
-        let sizes = super::inline_svg::page_sizes(&self.images, &self.image_densities, &HashMap::new(), &self.animations);
+        let sizes = self.picture_sizes(&HashMap::new());
         let fonts = self.fonts.clone();
         let key = capture.key;
         let interrupt = javascript::ExecutionInterrupt::new();

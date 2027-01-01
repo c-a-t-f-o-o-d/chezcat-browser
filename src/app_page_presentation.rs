@@ -1072,12 +1072,7 @@ impl App {
             styles: self.styles.clone(),
             style_bases: self.style_bases.clone(),
             base: self.base_location.clone(),
-            natural_sizes: inline_svg::page_sizes(
-                &self.images,
-                &self.image_densities,
-                &self.inline_svg_sources,
-                &self.animations,
-            ),
+            natural_sizes: self.picture_sizes(&self.inline_svg_sources),
             fonts: if self.view == View::Page {
                 self.fonts.sent()
             } else {

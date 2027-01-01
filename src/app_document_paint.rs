@@ -118,9 +118,10 @@ impl DocumentPainter<'_> {
 
     /// A picture for a box, drawn for it if its file is a drawing.
     fn fitted(&self, node: usize, bitmap: &Arc<Bitmap>, width: i32, height: i32, presentation: &crate::paint::ImagePresentation) -> Arc<Bitmap> {
-        self.sharp.filter(|sharp| sharp.has(node, Layer::Image)).and_then(|sharp| {
+        let layer = Layer::of_image(node);
+        self.sharp.filter(|sharp| sharp.has(node, layer)).and_then(|sharp| {
             let size = presentation.size((width, height), (bitmap.width, bitmap.height))?;
-            sharp.picture(node, Layer::Image, bitmap, size)
+            sharp.picture(node, layer, bitmap, size)
         }).unwrap_or_else(|| bitmap.clone())
     }
 
@@ -505,7 +506,11 @@ impl DocumentPainter<'_> {
                             draw_video_controls(&mut canvas, node, rect);
                             continue;
                         }
-                        if let Some(bitmap) = self.images.get(&node) {
+                        // A picture of a style sheet has no stand-in.
+                        let shown = crate::css::generated_content::shown(node);
+                        let bitmap = if shown { self.backgrounds.get(&node) } else { self.images.get(&node) };
+                        if shown && bitmap.is_none() { continue; }
+                        if let Some(bitmap) = bitmap {
                             canvas.rounded_fitted_image(
                                 crate::paint::ClipRect::new(x, y, width, height),
                                 &self.fitted(node, bitmap, width, height, &presentation),

@@ -13,6 +13,7 @@ pub(super) fn property(name: &str) -> bool { matches!(name, "content" | "quotes"
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Item {
     Text(Arc<str>),
+    Picture(BackgroundImage),
     /// The value of an attribute, or the text that stands in for it.
     Attribute { name: Arc<str>, other: Option<Arc<str>> },
     OpenQuote,
@@ -80,8 +81,11 @@ fn attribute(inside: &str) -> Option<Item> {
     Some(Item::Attribute { name: name.into(), other })
 }
 
-fn item(item: &str) -> Option<Item> {
+/// One part of a value. `sheet` is the style sheet with the declaration, which
+/// addresses are relative to.
+fn item(item: &str, sheet: Option<usize>) -> Option<Item> {
     if let Some(text) = string(item) { return Some(Item::Text(text)); }
+    if let Some(inside) = function(item, "url") { return css_address(inside).map(|url| Item::Picture(BackgroundImage { url, stylesheet: sheet })); }
     if let Some(inside) = function(item, "attr") { return attribute(inside); }
     Some(match item.to_ascii_lowercase().as_str() {
         "open-quote" => Item::OpenQuote,
@@ -96,21 +100,26 @@ fn item(item: &str) -> Option<Item> {
 /// The parts of a value with the slash as one of its own.
 fn parts(text: &str) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
-    for part in text_emphasis::items(text)? {
-        if part.starts_with(['"', '\'']) || part.ends_with(')') && !part.starts_with('/') { parts.push(part); continue; }
-        let mut rest = part;
-        while let Some(at) = rest.find('/') {
-            if at > 0 { parts.push(&rest[..at]); }
-            parts.push(&rest[at..at + 1]);
-            rest = &rest[at + 1..];
+    for (at, side) in syntax::split(text, |byte| byte == b'/')?.into_iter().enumerate() {
+        if at > 0 { parts.push("/"); }
+        for word in syntax::split(side, |byte| byte.is_ascii_whitespace())? {
+            // Strings and functions need no space between them.
+            let mut rest = word;
+            while !rest.is_empty() {
+                let end = if rest.starts_with(['"', '\'']) { syntax::string_at(rest, 0)?.1 } else {
+                    let end = rest.find(['"', '\'', '(']).unwrap_or(rest.len());
+                    if rest[end..].starts_with('(') { rest.len() - css_function(rest)?.2.len() } else { end }
+                };
+                parts.push(&rest[..end]);
+                rest = &rest[end..];
+            }
         }
-        if !rest.is_empty() { parts.push(rest); }
     }
     Some(parts)
 }
 
 /// A valid value of `content` as it is written.
-fn read_content(text: &str) -> Option<Own> {
+fn read_content(text: &str, sheet: Option<usize>) -> Option<Own> {
     if text.eq_ignore_ascii_case("normal") { return Some(None); }
     if text.eq_ignore_ascii_case("none") { return Some(Some(Arc::new(Content::None))); }
     let parts = parts(text)?;
@@ -119,8 +128,8 @@ fn read_content(text: &str) -> Option<Own> {
         None => (&parts[..], None),
     };
     if shown.is_empty() || words.is_some_and(<[_]>::is_empty) { return None; }
-    let items = shown.iter().map(|part| item(part)).collect::<Option<_>>()?;
-    let words = words.unwrap_or_default().iter().map(|part| item(part).filter(|item| matches!(item, Item::Text(_) | Item::Attribute { .. }))).collect::<Option<_>>()?;
+    let items = shown.iter().map(|part| item(part, sheet)).collect::<Option<_>>()?;
+    let words = words.unwrap_or_default().iter().map(|part| item(part, sheet).filter(|item| matches!(item, Item::Text(_) | Item::Attribute { .. }))).collect::<Option<_>>()?;
     Some(Some(Arc::new(Content::List { items, words })))
 }
 
@@ -139,7 +148,7 @@ fn read_quotes(text: &str) -> Option<Quotes> {
 }
 
 pub(super) fn valid(name: &str, text: &str) -> bool {
-    if name == "content" { read_content(text).is_some() } else { read_quotes(text).is_some() }
+    if name == "content" { read_content(text, None).is_some() } else { read_quotes(text).is_some() }
 }
 
 pub(super) fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
@@ -147,7 +156,7 @@ pub(super) fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
 }
 
 /// Set a value as it is written. The content of a string keeps its letters.
-pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, text: &str) -> bool {
+pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, text: &str, sheet: Option<usize>) -> bool {
     let text = text.trim();
     let word = |word: &str| text.eq_ignore_ascii_case(word);
     if word("initial") { reset(style, None, name); return true; }
@@ -156,7 +165,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, tex
         if name == "content" { style.content = parent.and_then(|parent| parent.content.clone()); } else { reset(style, parent, name); }
         return true;
     }
-    if name == "content" { read_content(text).map(|content| style.content = content).is_some() }
+    if name == "content" { read_content(text, sheet).map(|content| style.content = content).is_some() }
     else { read_quotes(text).map(|quotes| style.quotes = quotes).is_some() }
 }
 
@@ -173,6 +182,7 @@ pub(super) fn content_text(own: Option<&Content>) -> String {
     let Content::List { items, words } = content else { return "none".into() };
     let one = |item: &Item| match item {
         Item::Text(text) => text_emphasis::written(text),
+        Item::Picture(picture) => format!("url({})", text_emphasis::written(&picture.url)),
         Item::Attribute { name, other: None } => format!("attr({})", syntax::written_name(name)),
         Item::Attribute { name, other: Some(other) } => format!("attr({}, {})", syntax::written_name(name), text_emphasis::written(other)),
         Item::OpenQuote => "open-quote".into(),
@@ -234,26 +244,66 @@ pub(crate) struct Generated {
     pub(crate) element: usize,
     pub(crate) after: bool,
     pub(crate) style: Arc<Style>,
-    pub(crate) text: String,
+    pub(crate) parts: Vec<Part>,
 }
 
+/// What is in a box, as anonymous inline boxes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Part { Text(String), Picture(BackgroundImage) }
+
 impl Generated {
-    /// How many nodes it has: its box, and the text in it if there is one.
-    pub(crate) fn nodes(&self) -> usize { 1 + usize::from(!self.text.is_empty()) }
+    /// How many nodes it has: its box and the parts in it.
+    pub(crate) fn nodes(&self) -> usize { 1 + self.parts.len() }
+
+    /// The style of one of its nodes.
+    pub(crate) fn style_of(&self, part: Option<&Part>) -> Arc<Style> {
+        match part {
+            None => self.style.clone(),
+            Some(Part::Text(_)) => self.text_style(),
+            // An anonymous box has only what it inherits.
+            Some(Part::Picture(_)) => {
+                let style = &self.style;
+                let mut own = Style::inherited(style);
+                (own.root_font_size, own.spacing_rtl, own.writing) = (style.root_font_size, style.spacing_rtl, style.writing);
+                Arc::new(own)
+            }
+        }
+    }
+
+    /// The pictures in it, with their numbers.
+    pub(crate) fn pictures(&self) -> impl Iterator<Item = (usize, &BackgroundImage)> {
+        self.parts.iter().enumerate().filter_map(|(at, part)| match part {
+            Part::Picture(image) => Some((Self::picture(self.element, self.after, Some(at)), image)),
+            Part::Text(_) => None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        self.parts.iter().map(|part| match part { Part::Text(text) => text.clone(), Part::Picture(image) => format!("[{}]", image.url) }).collect()
+    }
 
     /// The style of its text, which does not turn or fade a second time.
-    pub(crate) fn text_style(&self) -> Arc<Style> {
+    fn text_style(&self) -> Arc<Style> {
         let style = &self.style;
         if style.transform.is_none() && style.translate.is_none() && style.opacity == 1. { return style.clone(); }
         Arc::new(Style { transform: Transform::None, translate: Transform::None, opacity: 1., ..Style::clone(style) })
     }
 
-    /// The number of its background picture. Nodes that scripts add to the
-    /// document change the places of the boxes behind them, but not this.
-    pub(crate) fn picture(element: usize, after: bool) -> usize { (1 << 40) + element * 2 + usize::from(after) }
+    /// The number of its background picture, or of that in one of its parts.
+    /// Nodes that scripts add to the document change the places of the boxes
+    /// behind them, but not this.
+    pub(crate) fn picture(element: usize, after: bool, part: Option<usize>) -> usize { ((1 + part.map_or(0, |at| at + 1)) << 40) + element * 2 + usize::from(after) }
 
     pub(crate) fn tag(&self) -> &'static str { if self.after { "::after" } else { "::before" } }
 }
+
+/// Whether a number is that of a picture in the content of a box, and not that
+/// of an element or a background.
+pub(crate) fn shown(number: usize) -> bool { number >= 2 << 40 }
+
+/// Whether there can be a picture at an address.
+fn loadable(url: &str) -> bool { !url.is_empty() && (url.len() <= 2048 || crate::image_data::is_data(url)) && !url.chars().any(char::is_control) }
 
 /// The rules for the boxes of an element, by their order with the highest
 /// specificity of their selectors.
@@ -318,12 +368,17 @@ impl Sources<'_, '_> {
             let Some(Content::List { items, .. }) = style.content.as_deref() else { continue };
             if style.display == Display::None { continue; }
             let around = self.language_around(node);
-            let mut text = String::new();
+            let (mut parts, mut text) = (Vec::new(), String::new());
             let mut anything = false;
             for item in items {
                 anything |= *item != Item::Contents;
                 match item {
                     Item::Text(part) => text.push_str(part),
+                    // An address that leads nowhere leaves nothing.
+                    Item::Picture(image) => if loadable(&image.url) {
+                        if !text.is_empty() { parts.push(Part::Text(std::mem::take(&mut text))); }
+                        parts.push(Part::Picture(image.clone()));
+                    },
                     Item::Attribute { name, other } => match self.attribute(node, name) {
                         Some(value) => { charge(value.len() / 64 + 1)?; text.push_str(value); }
                         None => text.push_str(other.as_deref().unwrap_or_default()),
@@ -336,7 +391,8 @@ impl Sources<'_, '_> {
                     Item::CloseQuote | Item::Contents => {}
                 }
             }
-            if anything { found.push(Generated { element: node, after, style, text }); }
+            if !text.is_empty() { parts.push(Part::Text(text)); }
+            if anything { found.push(Generated { element: node, after, style, parts }); }
         }
         Ok(found)
     }
@@ -353,8 +409,7 @@ impl Sources<'_, '_> {
                 Arc::new(self.box_style(&Asked { block: made.element, rules }, made.after, &parent, budget))
             } else { made.style.clone() };
             let made = Generated { style, ..made.clone() };
-            styles.push(made.style.clone());
-            if made.nodes() > 1 { styles.push(made.text_style()); }
+            styles.extend(std::iter::once(None).chain(made.parts.iter().map(Some)).map(|part| made.style_of(part)));
         }
     }
 
@@ -375,18 +430,24 @@ pub(super) struct Extended {
     pub(super) variables: Vec<custom_properties::Variables>,
 }
 
-/// Put the boxes of elements into their lists of children. Gives the element
-/// around each new node, in the order of the nodes.
-pub(crate) fn insert(nodes: &mut Vec<crate::html::Node>, generated: &[Generated], mut each: impl FnMut(&Generated, bool)) {
+/// Put the boxes of elements into their lists of children. Gives each new node
+/// in the order of the nodes: its box, and which part it is if it is not the
+/// box itself.
+pub(crate) fn insert(nodes: &mut Vec<crate::html::Node>, generated: &[Generated], mut each: impl FnMut(&Generated, Option<usize>)) {
     for made in generated {
         let own = nodes.len();
-        let text = (!made.text.is_empty()).then_some(own + 1);
-        let kind = NodeKind::Element { tag: made.tag().into(), expanded_name: Vec::new(), id: None, href: None, attrs: Vec::new() };
-        nodes.push(crate::html::Node { kind, children: text.into_iter().collect(), namespace: Namespace::Html });
-        each(made, false);
-        if text.is_some() {
-            nodes.push(crate::html::Node { kind: NodeKind::Text(made.text.as_str().into()), children: Vec::new(), namespace: Namespace::None });
-            each(made, true);
+        let element = |tag: &str, children| {
+            let kind = NodeKind::Element { tag: tag.into(), expanded_name: Vec::new(), id: None, href: None, attrs: Vec::new() };
+            crate::html::Node { kind, children, namespace: Namespace::Html }
+        };
+        nodes.push(element(made.tag(), (own + 1..own + made.nodes()).collect()));
+        each(made, None);
+        for (at, part) in made.parts.iter().enumerate() {
+            nodes.push(match part {
+                Part::Text(text) => crate::html::Node { kind: NodeKind::Text(text.as_str().into()), children: Vec::new(), namespace: Namespace::None },
+                Part::Picture(_) => element("img", Vec::new()),
+            });
+            each(made, Some(at));
         }
         let children = &mut nodes[made.element].children;
         if made.after { children.push(own); } else { children.insert(0, own); }
@@ -406,9 +467,9 @@ impl Extended {
     pub(super) fn new(doc: &Document, generated: &[Generated], parents: &[Option<usize>], styles: &[Arc<Style>], variables: &[custom_properties::Variables]) -> Result<Self, String> {
         let mut nodes = doc.nodes.iter().map(crate::scripting::copy_layout_node).collect::<Result<Vec<_>, _>>()?;
         let (mut parents, mut styles, mut variables) = (parents.to_vec(), styles.to_vec(), variables.to_vec());
-        insert(&mut nodes, generated, |made, text| {
-            parents.push(Some(if text { parents.len() - 1 } else { made.element }));
-            styles.push(if text { made.text_style() } else { made.style.clone() });
+        insert(&mut nodes, generated, |made, part| {
+            parents.push(Some(part.map_or(made.element, |at| parents.len() - 1 - at)));
+            styles.push(made.style_of(part.map(|at| &made.parts[at])));
             variables.push(variables[made.element].clone());
         });
         Ok(Self { doc: with_nodes(doc, nodes), parents, styles, variables })

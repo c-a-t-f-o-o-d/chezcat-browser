@@ -230,6 +230,15 @@ impl Worker {
         result
     }
 
+    /// As above for several nodes.
+    fn cancel_nodes(&self, nodes: &std::collections::HashSet<usize>, slot: Slot) {
+        let mut state = self.state.0.lock().unwrap();
+        for (active, active_slot, cancel) in state.active.iter().flatten() { if nodes.contains(active) && *active_slot == slot { cancel.store(true, Ordering::Relaxed); } }
+        state.queue.retain(|job| !nodes.contains(&job.request.node) || job.slot != slot);
+        state.completed.retain(|completion| !nodes.contains(&completion.request.node) || completion.slot != slot);
+        self.state.1.notify_all();
+    }
+
     pub(super) fn cancel_node(&self, node: usize, slot: Slot) {
         let mut state = self.state.0.lock().unwrap();
         for (active, active_slot, cancel) in state.active.iter().flatten() { if *active == node && *active_slot == slot { cancel.store(true, Ordering::Relaxed); } }
@@ -400,6 +409,10 @@ impl App {
 
     pub(super) fn submit_background_image(&mut self, request: DynamicImage) -> Result<(), String> {
         self.submit_image(Slot::Background, request)
+    }
+
+    pub(super) fn cancel_background_images(&self, nodes: &std::collections::HashSet<usize>) {
+        if let Some(worker) = &self.dynamic_images { worker.cancel_nodes(nodes, Slot::Background); }
     }
 
     pub(super) fn cancel_background_image(&self, node: usize) {
