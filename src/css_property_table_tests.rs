@@ -46,8 +46,8 @@ fn inherited_properties_are_those_that_a_child_takes_over() {
         let take = longhand.take.unwrap();
         take((&mut own, &mut status), (child, &Status::INITIAL));
         take((&mut initial, &mut status), (&base, &Status::INITIAL));
-        // `i` has a look of its own for this one, and lines are drawn through.
-        if matches!(longhand.name, "font-style" | "text-decoration-line") { continue; }
+        // `i` has a look of its own for this one.
+        if longhand.name == "font-style" { continue; }
         assert_eq!(format!("{own:?}") != format!("{initial:?}"), longhand.inherited, "{}", longhand.name);
     }
 }

@@ -43,7 +43,7 @@ pub(super) struct DocumentPainter<'a> {
     /// The color of the empty page.
     pub(super) backdrop: u32,
     pub(super) background_color: &'a dyn Fn(u32) -> u32,
-    pub(super) text_color: &'a dyn Fn(&layout::TextRun) -> u32,
+    pub(super) text_color: &'a dyn Fn(Option<usize>, u32) -> u32,
     /// The only part of the canvas that is wanted.
     pub(super) area: Option<ClipRect>,
 }
@@ -109,7 +109,8 @@ impl DocumentPainter<'_> {
             PaintItem::Text(index) => {
                 let run = &self.page.runs[index];
                 let y = run.y + dy;
-                let vertical = y + run.height() > top && y < bottom;
+                let reach = line_reach(run);
+                let vertical = y + run.height() + reach > top && y - reach < bottom;
                 #[cfg(test)]
                 if PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
                     return vertical;
@@ -382,14 +383,17 @@ impl DocumentPainter<'_> {
                 PaintItem::Text(index) => {
                     let run = &self.page.runs[index];
                     let y = run.y + top - self.scroll;
-                    if y + run.height() <= top || y >= bottom {
+                    let reach = line_reach(run);
+                    if y + run.height() + reach <= top || y - reach >= bottom {
                         continue;
                     }
                     let h = run.thickness();
                     if !self.fallback_text_horizontally_visible(run) {
                         continue;
                     }
-                    let color = (self.text_color)(run);
+                    let color = (self.text_color)(run.link, run.color);
+                    let line_color = |line: &crate::text::decoration::TextLine| line.color & 0xff00_0000 | (self.text_color)(line.link, line.color & 0xff_ffff);
+                    let lines = run.lines.as_deref().unwrap_or_default();
                     canvas.turned(run.quarters_at(y), |canvas| {
                     let length = run.text.chars().count();
                     let first_match = self.matches.partition_point(|found| found.end.run < index);
@@ -425,6 +429,7 @@ impl DocumentPainter<'_> {
                             0xb4d8fa,
                         );
                     }
+                    crate::text::decoration::draw(lines, run.shaped.as_ref(), canvas, [run.x, y], false, None, line_color);
                     if let Some(shape) = &run.shaped {
                         shape.draw(canvas, run.x, y, color);
                     } else {
@@ -434,9 +439,7 @@ impl DocumentPainter<'_> {
                             canvas.styled_text(run.x + 1, y, &text, run.scale, color, run.italic);
                         }
                     }
-                    if run.underline {
-                        canvas.fill_rect(run.x, y + run.ascent() + 2, run.length(), 1, color);
-                    }
+                    crate::text::decoration::draw(lines, run.shaped.as_ref(), canvas, [run.x, y], true, None, line_color);
                     // Keep search/selection readable on dark pages with light text.
                     for found in self
                         .matches
@@ -459,6 +462,11 @@ impl DocumentPainter<'_> {
         canvas.set_clip(None);
         Some(DocumentPaint { canvas, refused: paint_refused })
     }
+}
+
+/// How far the lines of a text go out of its room.
+fn line_reach(run: &layout::TextRun) -> i32 {
+    run.line_rows().map_or(0, |[above, below]| (-above).max(below - run.thickness()).max(0))
 }
 
 #[cfg(test)]

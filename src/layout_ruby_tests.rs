@@ -201,7 +201,7 @@ fn parts_can_be_empty_or_outside_of_the_flow() {
 fn underlines_of_the_text_leave_annotations_out() {
     let doc = crate::html::parse("<!doctype html><u>一<ruby>漢<rt>かん</ruby></u><ruby>漢<rt><u>かん</u></ruby>");
     let page = layout(&doc, 400);
-    let lined: Vec<(&str, bool)> = page.runs.iter().map(|run| (run.text.as_str(), run.underline)).collect();
+    let lined: Vec<(&str, bool)> = page.runs.iter().map(|run| (run.text.as_str(), run.lines.is_some())).collect();
     assert_eq!(lined, [("一", true), ("漢", true), ("かん", false), ("漢", false), ("かん", true)]);
 }
 

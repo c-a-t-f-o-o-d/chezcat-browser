@@ -381,7 +381,7 @@ enum ComputedProperty {
     Text(&'static str),
 }
 /// The names of such properties for scripts and in CSS, and what they mean.
-const TEXT_PROPERTIES: [(&str, &str, &str); 44] = [
+const TEXT_PROPERTIES: [(&str, &str, &str); 52] = [
     ("fontStyle", "font-style", "font-style"),
     ("fontWidth", "font-width", "font-width"),
     ("fontStretch", "font-stretch", "font-width"),
@@ -420,6 +420,14 @@ const TEXT_PROPERTIES: [(&str, &str, &str); 44] = [
     ("initialLetter", "initial-letter", "initial-letter"),
     ("initialLetterAlign", "initial-letter-align", "initial-letter-align"),
     ("initialLetterWrap", "initial-letter-wrap", "initial-letter-wrap"),
+    ("textDecoration", "text-decoration", "text-decoration"),
+    ("textDecorationLine", "text-decoration-line", "text-decoration-line"),
+    ("textDecorationStyle", "text-decoration-style", "text-decoration-style"),
+    ("textDecorationColor", "text-decoration-color", "text-decoration-color"),
+    ("textDecorationThickness", "text-decoration-thickness", "text-decoration-thickness"),
+    ("textDecorationSkipInk", "text-decoration-skip-ink", "text-decoration-skip-ink"),
+    ("textUnderlinePosition", "text-underline-position", "text-underline-position"),
+    ("textUnderlineOffset", "text-underline-offset", "text-underline-offset"),
     ("textTransform", "text-transform", "text-transform"),
     ("verticalAlign", "vertical-align", "vertical-align"),
     ("baselineSource", "baseline-source", "baseline-source"),

@@ -377,7 +377,7 @@ pub(super) fn border_property(name:&str)->bool {
 }
 pub(super) fn box_property(name:&str)->bool {
     layout_property(name) || box_spacing::property(name) || scroll_margin::property(name) || scroll_padding::property(name) || border_property(name) || inset_property(name) || image_placement::property(name)
-        || matches!(name,"background-color"|"background-image"|"background"|"border-spacing"|"color"|"font-size"|"list-style"|"list-style-type"|"text-decoration"|"text-decoration-line")
+        || matches!(name,"background-color"|"background-image"|"background"|"border-spacing"|"color"|"font-size"|"list-style"|"list-style-type")
 }
 fn border_value(value:&str)->bool {
     parse_border(value).is_some()
@@ -406,7 +406,6 @@ pub(super) fn valid_box(name:&str,value:&str)->bool {
     if name=="gap"{return gap_values(value).is_some();}
     if matches!(name,"row-gap"|"column-gap"){return value=="normal"||max_sizing_value(value).is_some_and(|value|value.is_some());}
     if name=="font-size" {return font_size_length(value).is_some();}
-    if matches!(name,"text-decoration"|"text-decoration-line") {return shorthand_names::line(name,value).is_some();}
     if name=="color" {return value=="currentcolor" || color(value).is_some();}
     if name=="background-color" {
         return value=="currentcolor" || background_color_value(value).is_some();
@@ -447,8 +446,6 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
     }
     if name=="color" {style.color=source.color;return;}
     if name=="font-size" {style.font_size=source.font_size;return;}
-    // Without a line of its own an element shows the one its parent draws.
-    if matches!(name,"text-decoration"|"text-decoration-line") {style.underline=parent.underline;return;}
     if matches!(name,"background-color"|"background") {
         style.background=source.background;
         style.background_current_color=source.background_current_color;

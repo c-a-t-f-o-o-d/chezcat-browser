@@ -229,12 +229,18 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "text-align-last",
     "text-combine-upright",
     "text-decoration",
+    "text-decoration-color",
     "text-decoration-line",
+    "text-decoration-skip-ink",
+    "text-decoration-style",
+    "text-decoration-thickness",
     "text-indent",
     "text-justify",
     "text-orientation",
     "text-shadow",
     "text-transform",
+    "text-underline-offset",
+    "text-underline-position",
     "text-wrap-mode",
     "top",
     "touch-action",
@@ -406,7 +412,7 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     if syntax::substituted(value) { return super::inline_custom_value(value); }
     let text = super::without_comments(value);
     let text = syntax::trim(&text);
-    if text.is_empty() || name == "text-decoration" && !lines(text) { return false; }
+    if text.is_empty() || matches!(name, "text-decoration" | "text-decoration-line") && !lines(text) { return false; }
     // Who asks pays for the length of the text.
     let (mut work, mut copies) = (usize::MAX, usize::MAX);
     let mut meter = CssBudget::new(&mut work, &mut copies);
@@ -444,10 +450,10 @@ fn replaces(name: &str, value: &str) -> bool {
     })
 }
 
-/// Whether the text gets the lines of a value. Only the one below it is drawn.
+/// Whether the text gets the lines of a value. It does not blink.
 fn lines(value: &str) -> bool {
     !value.split(|sign: char| sign.is_ascii_whitespace()).any(|item|
-        ["overline", "line-through", "blink", "spelling-error", "grammar-error", "double", "dotted", "dashed", "wavy", "from-font"].iter().any(|word| item.eq_ignore_ascii_case(word)))
+        item.eq_ignore_ascii_case("blink"))
 }
 
 /// A color, a word, or an element of the page with what to use without it.

@@ -220,6 +220,7 @@ impl Sources<'_, '_> {
         let mut line = Style::inherited(&style);
         (line.spacing_rtl, line.writing, line.visible) = (parent.spacing_rtl, parent.writing, parent.visible);
         (line.background, line.background_current_color, line.opacity) = (style.background, style.background_current_color, style.opacity);
+        line.decoration = style.decoration;
         line.background_image = style.background_image;
         line.background_repeat = style.background_repeat;
         line.background_position = style.background_position;

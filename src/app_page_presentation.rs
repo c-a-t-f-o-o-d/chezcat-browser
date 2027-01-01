@@ -243,7 +243,7 @@ impl<'a> RasterInputs<'a> {
             video_retired: retired,
             backdrop: appearance::background_color(self.dark, 0xffffff),
             background_color: &|color| appearance::background_color(self.dark, color),
-            text_color: &|run| appearance::text_color(self.dark, links, run),
+            text_color: &|link, color| appearance::text_color(self.dark, links, link, color),
             area,
         };
         let mut paint = painter.paint(

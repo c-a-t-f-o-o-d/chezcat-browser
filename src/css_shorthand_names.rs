@@ -16,7 +16,7 @@ pub(super) const FONT: &[&str] = &["font-style", "font-variant-ligatures", "font
     "font-language-override", "font-optical-sizing", "font-variation-settings"];
 
 /// CSS Text Decoration 4, section 2.6.
-pub(super) const DECORATION: &[&str] = &["text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"];
+pub(crate) const DECORATION: &[&str] = &["text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"];
 
 pub(super) fn components(name: &str) -> Option<&'static [&'static str]> {
     match name {
@@ -36,7 +36,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     match name {
         "background" => background(source),
         "font" => font_shorthand(source.trim(), 400).is_some(),
-        _ => line(name, &value).is_some(),
+        _ => text_decoration::valid(name, &value),
     }
 }
 
@@ -139,32 +139,6 @@ fn background_layer(layer: &[&str], last: bool) -> Option<()> {
         if std::mem::replace(seen, true) { return None; }
     }
     (at > 0).then_some(())
-}
-
-/// Whether a valid `text-decoration` or `text-decoration-line` in lower case
-/// underlines. Like every part, the line is reset when the shorthand omits it.
-pub(super) fn line(name: &str, value: &str) -> Option<bool> {
-    let items = items(value)?;
-    let (mut lines, mut thickness, mut style, mut paint) = (Vec::new(), false, false, false);
-    let mut closed = false;
-    for item in items {
-        if matches!(item, "none" | "underline" | "overline" | "line-through" | "blink" | "spelling-error" | "grammar-error") {
-            // The words of one part stand together, each once. Three of them
-            // stand alone.
-            let alone = |word: &str| matches!(word, "none" | "spelling-error" | "grammar-error");
-            if closed || lines.contains(&item) || !lines.is_empty() && (alone(item) || alone(lines[0])) { return None; }
-            lines.push(item);
-            continue;
-        }
-        closed = !lines.is_empty();
-        let seen = if name == "text-decoration-line" { return None; }
-            else if matches!(item, "solid" | "double" | "dotted" | "dashed" | "wavy") { &mut style }
-            else if color(item) { &mut paint }
-            else if item == "from-font" || box_spacing::length(item, true).is_some() { &mut thickness }
-            else { return None; };
-        if std::mem::replace(seen, true) { return None; }
-    }
-    Some(lines.contains(&"underline"))
 }
 
 #[cfg(test)]

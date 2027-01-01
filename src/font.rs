@@ -903,6 +903,11 @@ impl Font {
         self.metric(0, at)
     }
 
+    /// The upper side of an underline, above the baseline. Zero says nothing.
+    pub(crate) fn underline_position(&self) -> Option<f64> {
+        self.metric(1, 8).filter(|place| *place != 0.0)
+    }
+
     pub(crate) fn underline_thickness(&self) -> Option<f64> {
         self.metric(1, 10)
     }

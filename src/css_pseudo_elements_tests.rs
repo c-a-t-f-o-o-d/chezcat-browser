@@ -154,9 +154,9 @@ fn what_is_on_a_first_line_inherits_from_it() {
     let found = output.computed_properties.first_lines().unwrap();
     let style = |text: &str| {
         let node = doc.nodes.iter().position(|node| matches!(&node.kind, NodeKind::Text(own) if &**own == text)).unwrap();
-        found.styles.get(&node).map(|style| (style.color, style.font_size, style.underline, style.opacity))
+        found.styles.get(&node).map(|style| (style.color, style.font_size, style.decoration.is_some(), style.opacity))
     };
-    for (text, wanted) in [("a", Some((0xff0000, 30., true, 1.))), ("b", Some((0xff0000, 60., true, 1.))), ("c", Some((0xff0000, 60., true, 1.))), ("d", Some((0x0000ff, 30., true, 1.))),
+    for (text, wanted) in [("a", Some((0xff0000, 30., false, 1.))), ("b", Some((0xff0000, 60., false, 1.))), ("c", Some((0xff0000, 60., false, 1.))), ("d", Some((0x0000ff, 30., false, 1.))),
         // A float is not on the line, and the block ends it.
         ("e", None), ("h", None), ("i", None)] { assert_eq!(style(text), wanted, "{text}"); }
     assert_eq!(style("f").map(|style| (style.0, style.1)), Some((0xff0000, 30.)));

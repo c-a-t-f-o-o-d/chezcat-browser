@@ -4,7 +4,7 @@ use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
-        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name)
+        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name) || text_decoration::property(name)
 }
 
 /// The parts of a value of `white-space`. Those that are missing have their
@@ -134,6 +134,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
         HANGING_PUNCTUATION => HangingPunctuation::read(&value).is_some(),
         name if ruby::property(name) => ruby::Ruby::default().set(name, &value),
         name if initial_letter::property(name) => initial_letter::InitialLetter::default().set(name, &value),
+        name if text_decoration::property(name) => text_decoration::valid(name, &value),
         "unicode-bidi" => DirectionScope::named(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
         "white-space-collapse" => collapse(WhiteSpace::Normal, &value).is_some(),
@@ -151,6 +152,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
         // Only the lines are not inherited, and `inherit` has its own branch.
         "initial-letter" => style.initial.lines = None,
         name if initial_letter::property(name) => style.initial.take(name, &parent.map(|parent| parent.initial.clone()).unwrap_or_default()),
+        name if text_decoration::property(name) => text_decoration::reset(style, parent, name, false),
         HANGING_PUNCTUATION => style.hanging = parent.map_or(HangingPunctuation::NONE, |parent| parent.hanging),
         "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
         "white-space" => {
@@ -185,6 +187,10 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
         vertical_align::reset(style, parent, name);
         return true;
     }
+    if value == "inherit" && text_decoration::property(name) {
+        text_decoration::reset(style, parent, name, true);
+        return true;
+    }
     if matches!(value, "inherit" | "initial" | "unset") {
         reset(style, if value == "initial" { None } else { parent }, name);
         if value == "inherit" && matches!(name, "white-space" | "white-space-trim") {
@@ -196,6 +202,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
         name if text_align::property(name) => text_align::literal(style, parent, name, value),
         name if ruby::property(name) => style.ruby.set(name, value),
         name if initial_letter::property(name) => style.initial.set(name, value),
+        name if text_decoration::property(name) => text_decoration::literal(style, name, value),
         HANGING_PUNCTUATION => HangingPunctuation::read(value).is_some_and(|hanging| { style.hanging = hanging; true }),
         "unicode-bidi" => DirectionScope::named(value).is_some_and(|scope| {
             style.direction_scope = scope;

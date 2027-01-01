@@ -13,7 +13,8 @@ pub(in crate::css) const VALUES: &[(&str, &str, &str)] = &[
     ("font-variant-east-asian", "ruby", "jis78"), ("font-variant-position", "sub", "super"), ("font-kerning", "none", "none"),
     ("line-height", "2", "30px"), ("letter-spacing", "1px", "2px"), ("word-spacing", "1px", "2px"),
     ("text-align-all", "center", "justify"), ("text-align-last", "center", "justify"), ("text-justify", "none", "inter-word"), ("hanging-punctuation", "first", "allow-end last"), ("ruby-position", "over", "under"), ("ruby-align", "start", "center"), ("ruby-merge", "merge", "auto"), ("ruby-overhang", "none", "none"), ("initial-letter", "3 2", "2"), ("initial-letter-align", "border-box hanging", "leading"), ("initial-letter-wrap", "first", "5px"), ("text-indent", "10px", "20px"), ("text-transform", "uppercase full-width", "math-auto"),
-    ("text-decoration-line", "underline", "underline"), ("white-space-collapse", "preserve", "break-spaces"),
+    ("text-decoration-line", "underline", "overline line-through"), ("text-decoration-style", "dotted", "wavy"), ("text-decoration-color", "red", "blue"), ("text-decoration-thickness", "3px", "from-font"),
+    ("text-decoration-skip-ink", "none", "all"), ("text-underline-position", "under", "from-font left"), ("text-underline-offset", "3px", "4px"), ("white-space-collapse", "preserve", "break-spaces"),
     ("white-space-trim", "discard-inner", "discard-before discard-after"), ("text-wrap-mode", "nowrap", "nowrap"),
     ("baseline-source", "first", "last"), ("alignment-baseline", "middle", "text-top"), ("baseline-shift", "3px", "bottom"), ("dominant-baseline", "middle", "hanging"), ("tab-size", "3", "10px"), ("overflow-wrap", "anywhere", "break-word"),
     ("word-break", "break-all", "keep-all"), ("line-break", "anywhere", "loose"), ("hyphens", "none", "auto"),
@@ -128,8 +129,6 @@ fn initial_values_do_not_depend_on_the_parent() {
             format!("{own:?}")
         };
         let initial = read(&format!("#p{{{name}:{two}}}#t{{{name}:{one};{name}:initial}}"));
-        // Without a line of its own an element shows the one its parent draws.
-        if *name == "text-decoration-line" { continue; }
         found.push(difference(name, &initial, &format!("{:?}", Style::default())));
     }
     none(found);
@@ -377,7 +376,7 @@ fn a_shorthand_acts_like_all_of_its_parts_at_once() {
     let mut found = Vec::new();
     for (name, values) in SHORT {
         let parts: Vec<&str> = property_table::places(name, false).into_iter().map(|at| LONGHANDS[at].name).collect();
-        assert!(parts.len() > 1 || matches!(*name, "list-style" | "text-decoration"), "{name}");
+        assert!(parts.len() > 1 || *name == "list-style", "{name}");
         let others: Vec<_> = VALUES.iter().filter(|(own, ..)| parts.contains(own)).collect();
         assert_eq!(others.len(), parts.len(), "{name}");
         let all = |end: &str| others.iter().map(|(part, one, _)| format!("{part}:{one}{end};")).collect::<String>();
