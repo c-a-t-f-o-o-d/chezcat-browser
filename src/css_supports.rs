@@ -418,7 +418,9 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     // https://www.w3.org/TR/css-variables-1/#using-variables
     if syntax::substituted(value) { return super::inline_custom_value(value); }
     let text = super::without_comments(value);
-    let text = syntax::trim(&text);
+    // Words have the same meaning with and without escapes.
+    let text = syntax::plain(syntax::trim(&text));
+    let text = &*text;
     if text.is_empty() || matches!(name, "text-decoration" | "text-decoration-line") && !lines(text) { return false; }
     // Who asks pays for the length of the text.
     let (mut work, mut copies) = (usize::MAX, usize::MAX);
