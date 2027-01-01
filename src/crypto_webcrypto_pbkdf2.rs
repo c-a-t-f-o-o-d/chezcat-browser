@@ -40,6 +40,11 @@ pub(crate) fn import_pbkdf2_key(
     }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
 }
 
+/// PBKDF2 has no fixed output size for the generic derived-key path.
+pub(crate) fn get_pbkdf2_key_length() -> Option<u32> {
+    None
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Pbkdf2Error {
     NotSupported,
@@ -95,6 +100,16 @@ pub(crate) fn derive_pbkdf2_bits(
 mod tests {
     use super::*;
     use crate::crypto_x25519::key_authority::KeyType;
+
+    #[test]
+    fn native_pbkdf2_get_key_length_is_null_without_a_default() {
+        let length: Option<u32> = get_pbkdf2_key_length();
+        assert_eq!(length, None);
+        let key = import_pbkdf2_key("raw", b"password", false,
+                                    &[KeyUsage::DeriveKey]).unwrap();
+        assert_eq!(key.algorithm_view().length, None);
+        assert_eq!(get_pbkdf2_key_length(), None);
+    }
 
     #[test]
     fn native_pbkdf2_import_retains_exact_password_and_allows_derivation() {
