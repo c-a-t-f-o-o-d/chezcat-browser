@@ -102,18 +102,18 @@ impl RuleCandidates {
             if let Some(meter) = meter.as_deref_mut() { meter.work(KEY_WORDS * 64)?; }
             Some([0u16; KEY_WORDS * 64])
         } else { None };
-        let after = rules.iter().any(float::clears_after);
+        let filled = [SelectorTarget::Before, SelectorTarget::After].map(|target| generated_content::filled(rules, target));
         for (order, rule) in rules.iter().enumerate() {
             let bit = 1u64 << (order % 64);
             let word = order / 64;
             let mut alternatives = 0;
             'list: for selector in &rule.selectors {
                 if let Some(meter) = meter.as_deref_mut() { meter.work(1)?; }
-                // Generated ::before boxes are matched against their originating
-                // element during the layout cascade, and ::after boxes if some of
-                // them clear floats. They have no other consumer yet.
+                // Boxes before and behind an element are matched against the
+                // element itself during the cascade. If no rule gives them
+                // content, only quotations have some, which ask every rule.
+                if matches!((selector.target, filled), (SelectorTarget::Before, [false, _]) | (SelectorTarget::After, [_, false])) { continue; }
                 // A positive :is/:where in the subject still matches the host.
-                if selector.target == SelectorTarget::After && !after { continue; }
                 let group = selector.parts.last().and_then(|part| part.groups.first())
                     .filter(|_| selector_key(selector).is_none());
                 if let (Some(group), Some(meter)) = (group, meter.as_deref_mut()) {
