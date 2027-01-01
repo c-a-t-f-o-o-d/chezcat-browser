@@ -4,6 +4,7 @@ use super::*;
 use super::white_space::hangs;
 use crate::text_breaks::{self, SEPARATORS};
 use crate::text_joining::Place;
+use super::first_line::Mark;
 
 impl Engine<'_> {
     pub(super) fn inline_block(&mut self, index: usize, style: &Style, link: Option<usize>, depth: usize) {
@@ -143,10 +144,17 @@ impl Engine<'_> {
         }
         (self.flow.apart, self.flow.raise) = (stand.apart, stand.raise);
         let available = (self.flow.right - self.flow.left).max(1);
-        let padding = self.edges(style.padding.clone(), available, style, false);
-        let margin = self.edges(style.margin.clone(), available, style, true);
-        let border = self.border(style, available);
-        let counts = !self.without_struts() || [padding[1], padding[3], border[1], border[3]].iter().any(|edge| *edge != 0);
+        let mut padding = self.edges(style.padding.clone(), available, style, false);
+        let mut margin = self.edges(style.margin.clone(), available, style, true);
+        let mut border = self.border(style, available);
+        let mark = self.lines.of(index);
+        if let Some(Mark::First | Mark::Second(_)) = mark {
+            // The element goes on behind a first line, without an edge there.
+            let side = if matches!(mark, Some(Mark::First)) != self.begins_right(index) { 1 } else { 3 };
+            (padding[side], margin[side], border[side]) = (0, 0, 0);
+        }
+        if let Some(Mark::Line(line)) = mark { self.begin_first_line(line, style); }
+        let counts = !matches!(mark, Some(Mark::Line(_) | Mark::Around)) && !self.without_struts() || [padding[1], padding[3], border[1], border[3]].iter().any(|edge| *edge != 0);
         if counts && !style.skip_contents && !self.closed_details.contains_key(&index) {
             let (ascent, descent) = self.line_metrics(style);
             let (ascent, descent) = (ascent.saturating_add(stand.raise), descent.saturating_sub(stand.raise));
@@ -192,6 +200,7 @@ impl Engine<'_> {
                 break;
             }
         }
+        if let Some(Mark::Line(line)) = mark { self.end_first_line(line); }
         // Newly emitted atoms on the same unsaturated line also retain the
         // enclosing inline's first-font strut. With a zero block minimum,
         // exact unforced outcomes exclude invisible zero-height line breaks.
@@ -255,6 +264,12 @@ impl Engine<'_> {
             });
         }
         if decorated {
+            // Both parts of an element are painted together, unless each is a
+            // group of its own.
+            let (before, depth) = match mark {
+                Some(Mark::Second(own)) if style.opacity == 1. => self.decorations.iter().rev().find(|part| part.node == own).map_or((before, depth), |part| (part.before, part.depth)),
+                _ => (before, depth),
+            };
             self.decorations.push(Decoration {
                 node: index,
                 radius: 0.0,

@@ -221,6 +221,12 @@ impl Engine<'_> {
     /// The room on the left or right side of an inline element.
     fn edge_width(&self, node: usize, side: usize) -> i32 {
         let style = &self.styles[node];
+        // An element that goes over the end of a first line has no edge there.
+        match self.lines.of(node) {
+            Some(first_line::Mark::First) if (side == 1) != self.begins_right(node) => return 0,
+            Some(first_line::Mark::Second(_)) if (side == 3) != self.begins_right(node) => return 0,
+            _ => {}
+        }
         let available = (self.flow.right - self.flow.left).max(1);
         self.edges(style.margin.clone(), available, style, true)[side].saturating_add(self.edges(style.padding.clone(), available, style, false)[side])
             .saturating_add(self.border(style, available)[side])

@@ -158,6 +158,8 @@ pub use geometry::{BorderRect, ClientBox, NodeGeometry};
 pub(crate) use geometry::VisualBorderRect;
 #[path = "layout_pseudo_tree.rs"]
 mod pseudo_tree;
+#[path = "layout_first_line.rs"]
+mod first_line;
 #[path = "layout_opacity.rs"]
 mod opacity;
 #[path = "layout_grid.rs"]
@@ -1528,6 +1530,8 @@ struct Flow {
     definite_height: Option<i32>,
     // Line completion belongs to this formatting flow, independently of inner atom serials.
     completed_lines: usize,
+    /// The first line of a block with a style of its own is being placed.
+    first_line: Option<usize>,
     first_empty_line: Option<(usize, i32)>, // Completed line identity and baseline.
     last_empty_line: Option<(usize, i32)>,
     // Optional metrics preserve negative descent at zero line-height.
@@ -1636,6 +1640,7 @@ impl Flow {
             indent_each_line: false,
             indent_first: true,
             completed_lines: 0,
+            first_line: None,
             first_empty_line: None,
             last_empty_line: None,
             inline_strut: None,
@@ -1795,6 +1800,7 @@ struct Engine<'a> {
     /// The upper side of the letters is the lower side of the lines that are
     /// being placed.
     mirrored: bool,
+    lines: first_line::Lines,
     parents: Vec<Option<usize>>,
     next_siblings: Vec<usize>,
     spans: Vec<Option<Span>>,
@@ -2046,30 +2052,34 @@ fn format_from(
 ) -> Result<Layout, String> {
     let CascadedViewport { doc, width, height, zoom, cascade, budget } = prepared;
     // The cache stays on the thread of the caller.
-    let css::CascadeOutput { mut styles, mut computed_properties, stylesheet_cache, has_hover } = cascade;
+    let css::CascadeOutput { styles, computed_properties, stylesheet_cache, has_hover } = cascade;
     let mut budget = budget;
-    let made = pseudo_tree::PseudoTree::new(doc, &styles, &computed_properties, budget.as_deref_mut())?;
-    let (tree, homes);
-    let doc = match made {
-        None => { homes = None; doc }
-        Some(made) => {
-            let (found, boxes, computed, back) = made.parts();
-            (tree, styles, computed_properties, homes) = (found, boxes, computed, Some(back));
-            &tree
+    let lay_out = |doc: &Document, styles: Vec<std::sync::Arc<Style>>, computed_properties: css::ComputedProperties, budget: Option<&mut css::CssBudget<'_>>, lines: &mut first_line::Lines| {
+        depth::with_room(doc, (styles, computed_properties, budget, lines), |(styles, computed_properties, mut budget, lines), room| {
+            let mut again = None;
+            let kept = turn::Turns::needed(&styles).then(|| styles.clone());
+            let mut page = format_in(room, (doc, width, height, zoom), styles, computed_properties, budget.as_deref_mut(), start, image_sizes, fonts, interrupt, &mut again, lines)?;
+            while let (true, Some(styles)) = (again.is_some(), &kept) {
+                page = format_in(room, (doc, width, height, zoom), styles.clone(), page.computed_properties, budget.as_deref_mut(), start, image_sizes, fonts, interrupt, &mut again, lines)?;
+            }
+            page.has_hover_styles = has_hover;
+            Ok::<_, String>(page)
+        })
+    };
+    let made = pseudo_tree::PseudoTree::new(doc, &styles, &computed_properties, start, budget.as_deref_mut())?;
+    let viewport = match made {
+        None => lay_out(doc, styles, computed_properties, budget, &mut first_line::Lines::default())?,
+        Some(mut made) => {
+            let mut lines = made.lines();
+            loop {
+                let (tree, styles, computed_properties, homes) = made.with(&mut lines)?;
+                let mut page = lay_out(&tree, styles, computed_properties, budget.as_deref_mut(), &mut lines)?;
+                if !lines.done() { continue; }
+                homes.give_back(&mut page);
+                break page;
+            }
         }
     };
-    let viewport = depth::with_room(doc, (styles, computed_properties, budget), |(styles, computed_properties, budget), room| {
-        let mut again = None;
-        let kept = turn::Turns::needed(&styles).then(|| styles.clone());
-        let mut budget = budget;
-        let mut page = format_in(room, (doc, width, height, zoom), styles, computed_properties, budget.as_deref_mut(), start, image_sizes, fonts, interrupt, &mut again)?;
-        while let (true, Some(styles)) = (again.is_some(), &kept) {
-            page = format_in(room, (doc, width, height, zoom), styles.clone(), page.computed_properties, budget.as_deref_mut(), start, image_sizes, fonts, interrupt, &mut again)?;
-        }
-        page.has_hover_styles = has_hover;
-        if let Some(homes) = &homes { homes.give_back(&mut page); }
-        Ok::<_, String>(page)
-    })?;
     Ok(Layout { viewport, stylesheet_cache })
 }
 
@@ -2080,6 +2090,7 @@ fn format_in(
     interrupt: Option<&crate::javascript::ExecutionInterrupt>,
     // The heights that the layout before found, and those for another one.
     stretches: &mut Option<turn::Stretches>,
+    lines: &mut first_line::Lines,
 ) -> Result<ViewportLayout, String> {
     let check = || {
         if interrupt.is_some_and(crate::javascript::ExecutionInterrupt::is_cancelled) {
@@ -2350,6 +2361,7 @@ fn format_in(
         next_siblings,
         spans: vec![None; doc.nodes.len()],
         pending: Vec::new(),
+        lines: std::mem::take(lines),
         positioning: None,
         relatives: Vec::new(),
         relative_cursor: 0,
@@ -2363,6 +2375,8 @@ fn format_in(
         opacity_items: Vec::new(),
         opacity_contexts: Vec::new(),
     };
+    engine.lines.begin();
+    engine.join_labels();
     engine.find_surroundings();
     engine.find_spaces();
     engine.find_transformed();
@@ -2376,7 +2390,8 @@ fn format_in(
     engine.apply_relative();
     engine.place_positioned();
     *stretches = engine.turns.again();
-    if stretches.is_some() { return Ok(engine.layout); }
+    *lines = std::mem::take(&mut engine.lines);
+    if stretches.is_some() || !lines.settle() { return Ok(engine.layout); }
     engine.turn_styles_back();
     engine.give_letters_back();
     #[cfg(test)]
@@ -3537,6 +3552,7 @@ impl<'a> Engine<'a> {
             NodeKind::Text(_) | NodeKind::Cdata(_) => {
                 let Some(text) = self.laid_text(index) else { return };
                 self.last_inline_unforced = self.text(&text, &style, link).map(|strut_only| (index, strut_only));
+                if let Some(first_line::Mark::Ends(line)) = self.lines.of(index) { self.end_first_line(line); }
             },
             NodeKind::Element { tag, .. } => {
                 if style.display == Display::None

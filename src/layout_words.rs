@@ -292,7 +292,7 @@ impl Engine<'_> {
                 node = next;
                 enter = true;
             } else {
-                let Some(parent) = self.parents[node] else { return Some(width); };
+                let Some(parent) = self.parents[node].filter(|&parent| !self.lines.closes(parent)) else { return Some(width); };
                 if self.styles[parent].display.block_level() || self.styles[parent].display.atomic_inline() {
                     return Some(width);
                 }

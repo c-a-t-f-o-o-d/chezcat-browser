@@ -89,6 +89,8 @@ mod text_values;
 mod text_align;
 #[path = "css_pseudo_elements.rs"]
 pub(crate) mod pseudo_elements;
+#[path = "css_first_line.rs"]
+pub(crate) mod first_line;
 #[path = "css_hanging_punctuation.rs"]
 mod hanging_punctuation;
 #[path = "css_text_transform.rs"]
@@ -1082,7 +1084,7 @@ enum Relation {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SelectorTarget { Element, Before, After, FirstLetter }
+enum SelectorTarget { Element, Before, After, FirstLetter, FirstLine }
 
 #[derive(Debug)]
 struct Selector {
@@ -1378,10 +1380,26 @@ fn compute_cascade(
     external: &HashMap<usize, String>,
     checked: Option<&dyn control_states::Controls>,
     surroundings: glyph_units::Surroundings<'_>,
+    meter: Option<&mut CssBudget<'_>>,
+    transform_meter: Option<&mut CssBudget<'_>>,
+    previous_sheets: Option<&StylesheetCache>,
+    retain_sheets: bool,
+) -> Result<CascadeOutput, String> {
+    cascade_pass(doc, external, checked, surroundings, meter, transform_meter, previous_sheets, retain_sheets, None)
+}
+
+/// Compute the styles of all nodes, or of those on first lines alone.
+#[allow(clippy::too_many_arguments)]
+fn cascade_pass(
+    doc: &Document,
+    external: &HashMap<usize, String>,
+    checked: Option<&dyn control_states::Controls>,
+    surroundings: glyph_units::Surroundings<'_>,
     mut meter: Option<&mut CssBudget<'_>>,
     mut transform_meter: Option<&mut CssBudget<'_>>,
     previous_sheets: Option<&StylesheetCache>,
     retain_sheets: bool,
+    on_lines: Option<&first_line::Pass<'_>>,
 ) -> Result<CascadeOutput, String> {
     let environment = surroundings.window;
     if let Some(meter) = meter.as_deref_mut() {
@@ -1451,8 +1469,13 @@ fn compute_cascade(
                 };
         }
     }
-    let prepared = stylesheet_cache::prepare(doc,external,environment,previous_sheets,retain_sheets,
-        meter.as_deref_mut(),transform_meter.as_deref_mut())?;
+    if let Some(pass) = on_lines { order.retain(|&node| pass.wanted[node]); }
+    let parsed;
+    let prepared = if let Some(pass) = on_lines { parsed = None; pass.sheets } else {
+        parsed = Some(stylesheet_cache::prepare(doc,external,environment,previous_sheets,retain_sheets,
+            meter.as_deref_mut(),transform_meter.as_deref_mut())?);
+        parsed.as_ref().expect("sheets of this pass")
+    };
     let rules = prepared.rules();
     let has_transform_rules = prepared.has_transform;
 
@@ -1471,6 +1494,8 @@ fn compute_cascade(
     let after_clears = rules.iter().any(float::clears_after);
     let has_letters = rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == SelectorTarget::FirstLetter));
     let mut first_letters: Vec<pseudo_elements::Asked> = Vec::new();
+    let has_lines = on_lines.is_none() && rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == SelectorTarget::FirstLine));
+    let mut first_lines: Vec<pseudo_elements::Asked> = Vec::new();
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
     let mut eligible = vec![false; doc.nodes.len()];
     let mut complete = true;
@@ -1518,6 +1543,9 @@ fn compute_cascade(
             .or(document.as_ref().filter(|_| index == 0))
             .cloned()
             .unwrap_or_default();
+        let given = on_lines.and_then(|pass| pass.given.get(&parents[index]?));
+        let parent = given.map_or(parent, |given| given.style.clone());
+        if let (Some(given), Some(block)) = (given, parents[index]) { shared.set_apart(block, given.line); }
         let has_element_parent = parents[index].is_some_and(|parent| {
             let node = &doc.nodes[parent];
             matches!(&node.kind, NodeKind::Element { tag, .. }
@@ -1553,6 +1581,7 @@ fn compute_cascade(
         eligible[index] = true;
         matched.clear();
         let mut letter_rules = Vec::new();
+        let mut line_rules = Vec::new();
         let candidates = if let Some(indexed) = prepared.rule_candidates() {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
         } else { rule_candidates::Candidates::All(0..rules.len()) };
@@ -1589,6 +1618,10 @@ fn compute_cascade(
                 .filter(|selector| selector.target==SelectorTarget::FirstLetter)
                 .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::FirstLetter))
                 .map(|selector| selector.specificity).max() };
+            let line_specificity = if !has_lines { None } else { rule.selectors.iter()
+                .filter(|selector| selector.target==SelectorTarget::FirstLine)
+                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::FirstLine))
+                .map(|selector| selector.specificity).max() };
             let spent = before - rule_budget;
             budget -= spent;
             if let Some(meter) = meter.as_deref_mut() {
@@ -1597,10 +1630,12 @@ fn compute_cascade(
             }
             if budget == 0 { complete = false; }
             if let Some(specificity) = letter_specificity { letter_rules.push((order, specificity)); }
+            if let Some(specificity) = line_specificity { line_rules.push((order, specificity)); }
             if specificity.is_some() || before_specificity.is_some() || after_specificity.is_some() {
                 matched.push((order, specificity, [before_specificity, after_specificity]));
             }
         }
+        if !line_rules.is_empty() { first_lines.push(pseudo_elements::Asked { block: index, rules: line_rules }); }
         if !letter_rules.is_empty() { first_letters.push(pseudo_elements::Asked { block: index, rules: letter_rules }); }
         // An earlier element with the same inputs already has the result.
         let no_margins = if quirks { margin_edges.without_margins(doc, parents[index], index, tag) } else { [false; 2] };
@@ -1642,7 +1677,7 @@ fn compute_cascade(
             continue;
         }
         // The size of a font refers to the font of the parent.
-        let parent_own = parents[index].and_then(|parent| owns[parent]).unwrap_or(initial_own);
+        let parent_own = given.map(|given| fonts.own(&given.style)).or_else(|| owns[parents[index]?]).unwrap_or(initial_own);
         let parent_units = glyph_units::Units::new(environment, &fonts).of(parent_own).below(root_own);
         let mut style = Style::inherited(&parent);
         if !has_element_parent { style.image_rendering = ImageRendering::Auto; }
@@ -2479,8 +2514,26 @@ fn compute_cascade(
         computed[index] = std::sync::Arc::new(style);
         if let Some(inputs) = inputs.filter(|_| complete) { shared.offer(inputs, &matched, index); }
     }
-    let first_letters = if first_letters.is_empty() { Vec::new() } else {
+    if on_lines.is_some() {
+        return Ok(CascadeOutput { has_hover: false, styles: computed, computed_properties: ComputedProperties::new(Vec::new(), Vec::new(), complete, Vec::new(), Vec::new(), Vec::new(), false, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), HashMap::new()).with_sizes_of_fonts(fonts.asked()), stylesheet_cache: None });
+    }
+    let (mut lines, mut over, mut sized) = (first_line::FirstLines::default(), None, false);
+    if !first_lines.is_empty() {
         let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own };
+        let found = sources.lines(&first_lines, &mut variable_budget, |work| {
+            if let Some(meter) = meter.as_deref_mut() { meter.work(work) } else if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work) } else { Ok(()) }
+        })?;
+        if !found.lines.is_empty() {
+            // What stands on the lines inherits from them.
+            let pass = first_line::Pass { sheets: prepared, wanted: &found.wanted, given: &found.given };
+            let on_lines = cascade_pass(doc, external, checked, surroundings, meter.as_deref_mut(), transform_meter.as_deref_mut(), None, false, Some(&pass))?;
+            (complete, sized) = (complete && on_lines.computed_properties.is_complete(), on_lines.computed_properties.sized_by_fonts());
+            lines = found.with(&on_lines.styles);
+            if !first_letters.is_empty() { over = Some(found.over(&lines, &computed)); }
+        }
+    }
+    let first_letters = if first_letters.is_empty() { Vec::new() } else {
+        let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: over.as_deref().unwrap_or(&computed), variables: &variables, fonts: &fonts, window: environment, root: root_own };
         sources.letters(&first_letters, &mut variable_budget, |work| {
             if let Some(meter) = meter.as_deref_mut() { meter.work(work) } else if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work) } else { Ok(()) }
         })?
@@ -2518,7 +2571,7 @@ fn compute_cascade(
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
         presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
-    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked()).with_first_letters(first_letters), stylesheet_cache:prepared.cache })
+    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
 }
 
 fn user_agent(style: &mut Style, tag: &str, link: bool) {
@@ -3310,6 +3363,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before}
                             else if name.eq_ignore_ascii_case("after") {SelectorTarget::After}
                             else if name.eq_ignore_ascii_case("first-letter") {SelectorTarget::FirstLetter}
+                            else if name.eq_ignore_ascii_case("first-line") {SelectorTarget::FirstLine}
                             else {return None;};
                         // This finite slice admits only a terminal pseudo-element.
                         // It never repairs a malformed suffix or later combinator.
@@ -3321,11 +3375,11 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                     let (name,end)=syntax::name_at(source,position)?;
                     position=end;
                     let name=name.as_ref();
-                    if name.eq_ignore_ascii_case("before") || name.eq_ignore_ascii_case("after") || name.eq_ignore_ascii_case("first-letter") {
+                    if name.eq_ignore_ascii_case("before") || name.eq_ignore_ascii_case("after") || name.eq_ignore_ascii_case("first-letter") || name.eq_ignore_ascii_case("first-line") {
                         // CSS 2 legacy spelling is still used by major sites.
                         // Like ::before/::after, it is terminal and never a DOM target.
                         if state.in_has { return None; }
-                        target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else if name.eq_ignore_ascii_case("after") {SelectorTarget::After} else {SelectorTarget::FirstLetter};
+                        target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else if name.eq_ignore_ascii_case("after") {SelectorTarget::After} else if name.eq_ignore_ascii_case("first-line") {SelectorTarget::FirstLine} else {SelectorTarget::FirstLetter};
                         skip_selector_space(bytes,&mut position);
                         if position!=bytes.len() {return None;}
                         add_specificity(&mut specificity, (0, 0, 1));

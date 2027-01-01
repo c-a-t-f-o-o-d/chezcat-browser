@@ -108,3 +108,57 @@ fn a_first_letter_has_the_values_of_its_rules() {
     let style = letter("b{font-size:30px;color:lime;background:red;padding:3px}p::first-letter{font-size:200%}", "<p><b>a</b></p>");
     assert_eq!((style.font_size, style.color, style.background, style.padding[0].clone()), (60., 0x00ff00, None, Length::Px(0.)));
 }
+
+/// The elements whose lines rules style, and the boxes of each.
+fn lines(style: &str, body: &str) -> Vec<(String, Vec<Style>)> {
+    let (doc, output) = cascade(style, body);
+    output.computed_properties.first_lines().into_iter().flat_map(|found| &found.lines).map(|line| {
+        (doc.attr(line.holder, "id").unwrap_or("").to_string(), line.boxes.iter().map(|style| Style::clone(style)).collect())
+    }).collect()
+}
+
+#[test]
+fn a_first_line_belongs_to_the_innermost_block() {
+    let rule = "div::first-line{color:red}";
+    for (body, wanted) in [
+        ("<div id=a>b</div>", "a"), ("<div id=a><p id=b>c</p></div>", "b"), ("<div id=a> <!-- x --> <p id=b>c</p></div>", "b"), ("<div id=a>x<p id=b>c</p></div>", "a"), ("<div id=a><br>c</div>", "a"),
+        ("<div id=a><img>c</div>", "a"), ("<div id=a><span style=display:inline-block>x</span></div>", "a"), ("<div id=a><span style=float:left>x</span><p id=b>c</p></div>", "b"),
+        ("<div id=a><span><p id=b>c</p></span></div>", "b"), ("<div id=a style=display:inline-block>c</div>", "a"), ("<div id=a style=display:table-cell>c</div>", "a"), ("<div id=a><section style=display:contents><p id=b>c</p></section></div>", "b"),
+        ("<div id=a style=white-space:pre> </div>", "a"),
+    ] { assert_eq!(lines(rule, body).iter().map(|line| line.0.as_str()).collect::<Vec<_>>(), [wanted], "{body}"); }
+    for body in ["<div></div>", "<div> </div>", "<div><p></p>c</div>", "<div style=display:flex>c</div>", "<div style=display:grid>c</div>", "<div style=display:inline>c</div>", "<div style=display:none>c</div>",
+        "<div><p style=display:flex>c</p></div>", "<div><table><tr><td>c</table></div>", "<div><input style=display:block></div>"] { assert!(lines(rule, body).is_empty(), "{body}"); }
+}
+
+#[test]
+fn a_first_line_has_the_values_of_the_cascade() {
+    let own = |style: &str| { let mut found = lines(style, "<p class=c style='--y:7px'>abc</p>"); assert_eq!(found.len(), 1, "{style}"); found.remove(0).1.pop().unwrap() };
+    assert_eq!(own("p::first-line{color:red}.c::first-line{color:blue}p:first-line{color:lime}").color, 0x0000ff);
+    assert_eq!(own("p::first-line{color:red!important}.c::first-line{color:blue}").color, 0xff0000);
+    assert_eq!(own("@layer a{.c::first-line{color:red}}p::first-line{color:blue}").color, 0x0000ff);
+    assert_eq!(own("p{font-size:20px}p::first-line{font-size:150%;letter-spacing:.1em}").font_size, 30.);
+    assert_eq!(own("p::first-line{letter-spacing:var(--y)}").letter_spacing, Length::Px(7.));
+    // A line has no edges and no place of its own, and keeps its direction.
+    for style in ["margin:9px;padding:9px;border:9px solid;float:left;position:absolute;display:block;width:9px;direction:rtl;writing-mode:vertical-rl;text-align:right;text-indent:9px;visibility:hidden", "all:initial", "all:unset", "all:inherit"] {
+        let line = own(&format!("p{{margin:3px;padding:3px;border:3px solid;position:relative;width:99px}}p::first-line{{{style}}}"));
+        assert!(line.margin.iter().chain(&line.padding).all(|edge| *edge == Length::Px(0.)) && !line.border_solid.contains(&true), "{style}");
+        assert_eq!((line.display, line.position, line.float, line.width == Length::Auto, line.spacing_rtl, line.writing.mode.vertical(), line.visible), (Display::Inline, Position::Static, FloatSide::None, true, false, false, true), "{style}");
+        assert_eq!((line.align, line.text_indent.length.clone()), (Align::Left, Length::Px(0.)), "{style}");
+    }
+}
+
+#[test]
+fn what_is_on_a_first_line_inherits_from_it() {
+    let (doc, output) = cascade("div::first-line{color:red;font-size:30px;background:lime;text-decoration:underline}b{font-size:2em;--z:1}i{color:inherit;opacity:inherit}a{color:blue}em{float:left}",
+        "<div>a<b>b<i>c</i></b><a>d</a><em>e</em><span style=display:inline-block>f<u>g</u></span><p>h</p>i</div>");
+    let found = output.computed_properties.first_lines().unwrap();
+    let style = |text: &str| {
+        let node = doc.nodes.iter().position(|node| matches!(&node.kind, NodeKind::Text(own) if &**own == text)).unwrap();
+        found.styles.get(&node).map(|style| (style.color, style.font_size, style.underline, style.opacity))
+    };
+    for (text, wanted) in [("a", Some((0xff0000, 30., true, 1.))), ("b", Some((0xff0000, 60., true, 1.))), ("c", Some((0xff0000, 60., true, 1.))), ("d", Some((0x0000ff, 30., true, 1.))),
+        // A float is not on the line, and the block ends it.
+        ("e", None), ("h", None), ("i", None)] { assert_eq!(style(text), wanted, "{text}"); }
+    assert_eq!(style("f").map(|style| (style.0, style.1)), Some((0xff0000, 30.)));
+    assert_eq!(output.styles.iter().filter(|style| style.color == 0xff0000).count(), 0);
+}

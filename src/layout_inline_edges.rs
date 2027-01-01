@@ -50,6 +50,7 @@ impl Engine<'_> {
     /// End the line because the next content does not fit. The edges of the
     /// elements that begin with this content go to the next line with it.
     pub(super) fn wrap_line(&mut self) {
+        if let Some(line) = self.flow.first_line.take() { self.note_first_line(line); }
         self.flow.soft = true;
         let lead = std::mem::take(&mut self.flow.lead);
         if lead == 0 { return self.finish_line(false, 0); }

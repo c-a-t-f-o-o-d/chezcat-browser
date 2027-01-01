@@ -1,34 +1,75 @@
 //! Parts of elements that have a box of their own without being elements: the
-//! first letters of blocks. A page that has some is laid out with a tree of its
-//! own, where each is an element behind all nodes of the document. Everything
-//! that leaves the layout names the nodes of the document again.
+//! first letters and the first lines of blocks. A page that has some is laid
+//! out with a tree of its own, where each is an element behind all nodes of the
+//! document. Everything that leaves the layout names the nodes of the document
+//! again.
 //! https://www.w3.org/TR/css-pseudo-4/#first-letter-pseudo
 use super::*;
+use super::first_line::{Cut, Lines, Mark};
 use crate::html::{Namespace, Node};
+use crate::text_breaks;
 use std::sync::Arc;
 
-/// No parser gives this name to an element.
+/// No parser gives these names to an element.
 pub(super) const FIRST_LETTER: &str = "::first-letter";
+const FIRST_LINE: &str = "::first-line";
 
-pub(super) struct PseudoTree {
-    pub(super) doc: Document,
-    pub(super) styles: Vec<Arc<Style>>,
-    pub(super) computed: css::ComputedProperties,
+pub(super) struct PseudoTree<'a> {
+    source: &'a Document,
+    nodes: Vec<Node>,
+    styles: Vec<Arc<Style>>,
+    opacities: Vec<Option<f64>>,
     homes: Homes,
+    lines: Vec<FirstLine>,
+    /// The styles of nodes on first lines.
+    on_line: HashMap<usize, Arc<Style>>,
+    /// The lines in drawings, whose blocks are laid out on their own.
+    later: Arc<css::first_line::FirstLines>,
+    parents: Vec<Option<usize>>,
 }
 
-/// The text that each added node belongs to, and the element that holds it.
-pub(super) struct Homes { nodes: usize, added: Vec<(usize, usize)>, computed: css::ComputedProperties }
+/// What a layout needs.
+type Parts = (Document, Vec<Arc<Style>>, css::ComputedProperties, Homes);
 
-impl PseudoTree {
-    /// The tree with the boxes, or nothing if the page has none.
+struct FirstLine {
+    holder: usize,
+    boxes: Vec<Arc<Style>>,
+    /// Where the line ends at the latest, whatever fits in it.
+    stop: Option<Stop>,
+}
+
+#[derive(Clone, Copy)]
+enum Stop { Before(Cut), Behind(usize) }
+
+/// The text that each added node belongs to, and the element that holds it.
+#[derive(Clone)]
+pub(super) struct Homes {
+    nodes: usize,
+    added: Vec<(usize, usize)>,
+    /// The parts of elements behind the end of a first line, and those before.
+    halves: Vec<(usize, usize)>,
+    computed: css::ComputedProperties,
+}
+
+impl<'a> PseudoTree<'a> {
+    /// The tree with the boxes, or nothing if the page has none. `start` is the
+    /// part of the document to lay out, if not all of it.
     #[inline(never)]
-    pub(super) fn new(doc: &Document, styles: &[Arc<Style>], computed: &css::ComputedProperties, meter: Option<&mut css::CssBudget<'_>>) -> Result<Option<Self>, String> {
+    pub(super) fn new(doc: &'a Document, styles: &[Arc<Style>], computed: &css::ComputedProperties, start: Option<&super::foreign::Start>, meter: Option<&mut css::CssBudget<'_>>) -> Result<Option<Self>, String> {
         let letters = computed.first_letters();
-        if letters.is_empty() { return Ok(None); }
+        let found = computed.first_lines();
+        let (mut lines, mut later) = (Vec::new(), css::first_line::FirstLines::default());
+        for line in found.iter().flat_map(|found| &found.lines) {
+            if start.is_some_and(|start| !start.holds(doc, line.holder)) { continue; }
+            // The blocks in a drawing are laid out on their own.
+            let drawn = doc.nodes.ancestors(line.holder).take_while(|&node| start.map_or(true, |start| start.node() != node)).any(|node| doc.nodes[node].namespace == Namespace::Svg);
+            if drawn { later.lines.push(line.clone()); } else { lines.push(FirstLine { holder: line.holder, boxes: line.boxes.clone(), stop: None }); }
+        }
+        if letters.is_empty() && lines.is_empty() { return Ok(None); }
         if let Some(meter) = meter {
-            meter.work(doc.nodes.len())?;
-            meter.copies(doc.nodes.iter().fold(0usize, |sum, node| sum.saturating_add(crate::scripting::layout_node_bytes(node))))?;
+            let times = if lines.is_empty() { 1 } else { 3 };
+            meter.work(doc.nodes.len().saturating_mul(times))?;
+            meter.copies(doc.nodes.iter().fold(0usize, |sum, node| sum.saturating_add(crate::scripting::layout_node_bytes(node))).saturating_mul(times))?;
         }
         let count = doc.nodes.len();
         let mut nodes: Vec<Node> = Vec::new();
@@ -39,6 +80,7 @@ impl PseudoTree {
             nodes.push(if hidden { text_node(String::new()) } else { crate::scripting::copy_layout_node(node)? });
         }
         let mut styles = styles.to_vec();
+        let mut on_line = if lines.is_empty() && later.lines.is_empty() { HashMap::new() } else { found.map(|found| found.styles.clone()).unwrap_or_default() };
         let (mut added, mut opacities) = (Vec::new(), Vec::new());
         for letter in letters {
             let (Some(holder), Some(NodeKind::Text(text) | NodeKind::Cdata(text))) = (doc.nodes.parent(letter.text), doc.nodes.get(letter.text).map(|node| &node.kind)) else { continue };
@@ -62,6 +104,7 @@ impl PseudoTree {
             }
             let mut inserted = vec![child];
             if to < text.len() {
+                if let Some(style) = on_line.get(&letter.text).cloned() { on_line.insert(nodes.len(), style); }
                 let style = styles[letter.text].clone();
                 let mut add = |node: Node| { nodes.push(node); styles.push(style.clone()); opacities.push(None); added.push((letter.text, holder)); nodes.len() - 1 };
                 inserted.push(add(text_node(text[to..].to_string())));
@@ -69,29 +112,185 @@ impl PseudoTree {
             nodes[letter.text] = text_node(text[..from].to_string());
             nodes[holder].children.splice(place + 1..place + 1, inserted);
         }
-        if added.is_empty() { return Ok(None); }
+        if added.is_empty() && lines.is_empty() { return Ok(None); }
+        let mut parents = Vec::new();
+        if !lines.is_empty() {
+            parents.resize(nodes.len(), None);
+            for (parent, node) in nodes.iter().enumerate() { for &child in &node.children { parents[child] = Some(parent); } }
+        }
+        if !later.lines.is_empty() { later.styles = on_line.clone(); }
+        let homes = Homes { nodes: count, added, halves: Vec::new(), computed: computed.clone() };
+        let mut tree = Self { source: doc, nodes, styles, opacities, homes, lines, on_line, later: Arc::new(later), parents };
+        for line in 0..tree.lines.len() { tree.lines[line].stop = tree.stop(tree.lines[line].holder); }
+        Ok(Some(tree))
+    }
+
+    pub(super) fn lines(&self) -> Lines { Lines::with(self.lines.len()) }
+
+    /// Where the first line of a block ends, whatever fits in it.
+    fn stop(&self, holder: usize) -> Option<Stop> {
+        let mut steps: Vec<usize> = self.nodes[holder].children.iter().rev().copied().collect();
+        while let Some(node) = steps.pop() {
+            let style = self.on_line.get(&node).unwrap_or(&self.styles[node]);
+            match &self.nodes[node].kind {
+                NodeKind::Text(text) | NodeKind::Cdata(text) => {
+                    if style.display == Display::None { continue; }
+                    let keeps = css::pseudo_elements::keeps_lines(style.white_space);
+                    let ends = |character: char| keeps && matches!(character, '\n' | '\r') || text_breaks::SEPARATORS.contains(&character);
+                    let Some((at, _)) = text.char_indices().find(|&(_, character)| ends(character)) else { continue };
+                    let length = if text[at..].starts_with("\r\n") { 2 } else { 1 };
+                    let count = text[..at].chars().count() + length;
+                    return Some(if count == text.chars().count() { Stop::Behind(node) } else { Stop::Before(Cut { node, at: count }) });
+                }
+                NodeKind::Element { tag, .. } => {
+                    if style.display == Display::None { continue; }
+                    if style.display != Display::Contents {
+                        if style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
+                        if style.display.block_level() { return Some(Stop::Before(Cut { node, at: 0 })); }
+                        if tag == "br" && self.nodes[node].namespace == Namespace::Html { return Some(Stop::Behind(node)); }
+                        if style.display.atomic_inline() || style.skip_contents || node < self.source.nodes.len() && css::pseudo_elements::stands_alone(self.source, node, tag) { continue; }
+                    }
+                    steps.extend(self.nodes[node].children.iter().rev());
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The tree for a layout in which the first lines end at these places.
+    pub(super) fn with(&mut self, lines: &mut Lines) -> Result<Parts, String> {
+        let nodes = if self.lines.is_empty() { std::mem::take(&mut self.nodes) } else {
+            self.nodes.iter().map(crate::scripting::copy_layout_node).collect::<Result<_, _>>()?
+        };
+        let mut round = Round { nodes, styles: self.styles.clone(), opacities: self.opacities.clone(), homes: self.homes.clone(), parents: &self.parents, marks: HashMap::new() };
+        for (at, line) in self.lines.iter().enumerate() {
+            let cut = lines.cut(at);
+            let right = match cut.map(Stop::Before).or(line.stop) {
+                Some(stop) => round.divide(line.holder, stop)?,
+                None => Vec::new(),
+            };
+            if let Some(cut) = cut.filter(|cut| cut.at > 0) { round.marks.insert(cut.node, Mark::Ends(at)); }
+            let left = std::mem::take(&mut round.nodes[line.holder].children);
+            // What is on the line has the style that it has there.
+            let mut steps = left.clone();
+            while let Some(node) = steps.pop() {
+                if let Some(style) = self.on_line.get(&node) { round.styles[node] = style.clone(); }
+                steps.extend(&round.nodes[node].children);
+            }
+            let place = left.iter().copied().find(|&node| !round.nodes[node].kind.is_nonrendered_node()).map_or(line.holder, |node| round.homes.text(node));
+            let mut inside = left;
+            for (depth, style) in line.boxes.iter().rev().enumerate() {
+                let kind = NodeKind::Element { tag: FIRST_LINE.into(), expanded_name: Vec::new(), id: None, href: None, attrs: Vec::new() };
+                let node = round.add(Node { kind, children: inside, namespace: Namespace::Html }, style.clone(), Some(style.opacity), (place, line.holder));
+                round.marks.insert(node, if depth == 0 { Mark::Line(at) } else { Mark::Around });
+                inside = vec![node];
+            }
+            inside.extend(right);
+            round.nodes[line.holder].children = inside;
+            round.marks.insert(line.holder, Mark::Holder(at));
+        }
+        let Round { nodes, styles, opacities, homes, marks, .. } = round;
+        lines.mark(marks);
+        let doc = self.source;
         let mut tree = crate::html::parse("");
         (tree.kind, tree.mode, tree.media_environment, tree.scripting_enabled) = (doc.kind, doc.mode, doc.media_environment, doc.scripting_enabled);
         tree.title = doc.title.clone();
         tree.native_hover.set(doc.native_hover.get());
         tree.nodes = nodes.into();
-        let homes = Homes { nodes: count, added, computed: computed.clone() };
-        Ok(Some(Self { doc: tree, styles, computed: computed.with_boxes(opacities), homes }))
+        let computed = homes.computed.with_boxes(opacities, self.later.clone());
+        Ok((tree, styles, computed, homes))
+    }
+}
+
+/// A tree with boxes for the first lines.
+struct Round<'a> {
+    nodes: Vec<Node>,
+    styles: Vec<Arc<Style>>,
+    opacities: Vec<Option<f64>>,
+    homes: Homes,
+    parents: &'a [Option<usize>],
+    marks: HashMap<usize, Mark>,
+}
+
+impl Round<'_> {
+    fn add(&mut self, node: Node, style: Arc<Style>, opacity: Option<f64>, home: (usize, usize)) -> usize {
+        self.nodes.push(node);
+        self.styles.push(style);
+        self.opacities.push(opacity);
+        self.homes.added.push(home);
+        self.nodes.len() - 1
     }
 
-    /// Take the tree apart into what a layout needs.
-    pub(super) fn parts(self) -> (Document, Vec<Arc<Style>>, css::ComputedProperties, Homes) { (self.doc, self.styles, self.computed, self.homes) }
+    /// Take everything behind a place out of a block, and give it back. An
+    /// element around the place has a part on both sides.
+    fn divide(&mut self, holder: usize, stop: Stop) -> Result<Vec<usize>, String> {
+        let (mut node, mut right, mut moves) = match stop {
+            Stop::Behind(node) => (node, Vec::new(), false),
+            Stop::Before(Cut { node, at: 0 }) => (node, Vec::new(), true),
+            Stop::Before(Cut { node, at }) => {
+                let (NodeKind::Text(text) | NodeKind::Cdata(text)) = &self.nodes[node].kind else { return Ok(Vec::new()) };
+                let at = text.char_indices().nth(at).map_or(text.len(), |(at, _)| at);
+                let (before, after) = (text[..at].to_string(), text[at..].to_string());
+                self.nodes[node] = text_node(before);
+                let home = (self.homes.text(node), self.homes.element(self.parents[node].unwrap_or(holder)));
+                (node, vec![self.add(text_node(after), self.styles[node].clone(), None, home)], false)
+            }
+        };
+        while let Some(parent) = self.parents[node] {
+            let Some(place) = self.nodes[parent].children.iter().position(|&child| child == node) else { break };
+            right.extend(self.nodes[parent].children.split_off(place + usize::from(!moves)));
+            if parent == holder { break; }
+            node = parent;
+            moves = false;
+            if right.is_empty() { continue; }
+            if self.nodes[parent].children.iter().all(|&child| self.shows_nothing(child)) {
+                // Nothing of the element is before the place.
+                self.nodes[parent].children.append(&mut right);
+                moves = true;
+                continue;
+            }
+            let mut other = crate::scripting::copy_layout_node(&self.nodes[parent])?;
+            other.children = std::mem::take(&mut right);
+            if let NodeKind::Element { id, attrs, .. } = &mut other.kind {
+                // Only the first part is the target of a link.
+                *id = None;
+                attrs.retain(|attr| !matches!(attr.name.qualified.as_str(), "id" | "name"));
+            }
+            let own = self.homes.element(parent);
+            let style = self.styles[parent].clone();
+            let opacity = Some(style.opacity);
+            let other = self.add(other, style, opacity, (own, own));
+            self.homes.halves.push((other, own));
+            self.marks.insert(parent, Mark::First);
+            self.marks.insert(other, Mark::Second(parent));
+            right.push(other);
+        }
+        Ok(right)
+    }
+
+    fn shows_nothing(&self, node: usize) -> bool {
+        match &self.nodes[node].kind {
+            NodeKind::Text(text) | NodeKind::Cdata(text) => text.is_empty() || !line_breaks::keeps_spaces(self.styles[node].white_space) && text.chars().all(text_breaks::blank),
+            kind => kind.is_nonrendered_node(),
+        }
+    }
 }
 
 fn text_node(text: String) -> Node { Node { kind: NodeKind::Text(text.into()), children: Vec::new(), namespace: Namespace::None } }
 
 impl Homes {
+    /// The text or the element of the document that a node belongs to.
+    fn text(&self, node: usize) -> usize { node.checked_sub(self.nodes).and_then(|at| self.added.get(at)).map_or(node, |home| home.0) }
+
+    fn element(&self, node: usize) -> usize { node.checked_sub(self.nodes).and_then(|at| self.added.get(at)).map_or(node, |home| home.1) }
+
     /// Name the nodes of the document in a finished layout.
     #[inline(never)]
     pub(super) fn give_back(&self, page: &mut ViewportLayout) {
         page.computed_properties = self.computed.clone();
-        let text = |node: &mut usize| if let Some(home) = node.checked_sub(self.nodes).and_then(|at| self.added.get(at)) { *node = home.0; };
-        let element = |node: &mut usize| if let Some(home) = node.checked_sub(self.nodes).and_then(|at| self.added.get(at)) { *node = home.1; };
+        let text = |node: &mut usize| *node = self.text(*node);
+        let element = |node: &mut usize| *node = self.element(*node);
         for run in &mut page.runs { text(&mut run.node); }
         for item in &mut page.items {
             match item {
@@ -101,6 +300,7 @@ impl Homes {
                 PaintItem::Text(_) | PaintItem::Control(_) => {}
             }
         }
+        for node in &mut page.target_nodes { element(node); }
         for hit in page.hits.iter_mut().chain(&mut page.raw_hits) { element(&mut hit.node); }
         for (host, own, _) in &mut page.lent { text(host); text(own); }
         page.lent.retain(|lent| lent.0 != lent.1);
@@ -113,7 +313,9 @@ impl Homes {
             page.reached_limit.set(Some(ReachedLimit { node, ..reached }));
         }
         let geometry = Arc::make_mut(&mut page.geometry);
+        for &(other, own) in &self.halves { if own < self.nodes { geometry.join(own, other); } }
         geometry.keep_nodes(self.nodes);
+        for parent in &mut geometry.offset_parents { if let OffsetParent::Element(node) = parent { element(node); } }
         for content in page.foreign.values_mut().flatten() { self.give_back(&mut content.page); }
     }
 }

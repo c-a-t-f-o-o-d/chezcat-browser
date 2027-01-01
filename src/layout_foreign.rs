@@ -45,6 +45,9 @@ pub(super) struct Start {
 
 impl Start {
     pub(super) fn node(&self) -> usize { self.node[0] }
+
+    /// Whether a node is in the element.
+    pub(super) fn holds(&self, doc: &Document, node: usize) -> bool { doc.nodes.ancestors(node).any(|node| node == self.node[0]) }
     pub(super) fn nodes(&self) -> &[usize] { &self.node }
     pub(super) fn inside(&self) -> &[usize] { &self.inside }
     pub(super) fn labels(&self) -> &HashMap<usize, usize> { &self.labels }

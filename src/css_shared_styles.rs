@@ -42,6 +42,10 @@ impl<'a> Shared<'a> {
         Self { entries: HashMap::new(), origins: (0..nodes).collect(), leaves: HashMap::new() }
     }
 
+    /// The children of this node inherit from a first line, like those of no
+    /// other one.
+    pub(super) fn set_apart(&mut self, node: usize, line: usize) { self.origins[node] = self.origins.len() + line; }
+
     fn origin(&self, node: Option<usize>) -> Option<usize> {
         node.map(|node| self.origins[node])
     }
