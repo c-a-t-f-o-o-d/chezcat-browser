@@ -2585,6 +2585,8 @@ pub enum TeletexInitialCharacter {
     Delete,
     /// ISO-IR 6 graphic, after its explicit G0 designation.
     Ir6(u8),
+    /// One assigned Hiragana cell of ISO-IR 87 row 4 in two-byte G0.
+    Ir87Hiragana(u8),
     Ir102(u8),
     /// ISO-IR 102 position 5/15, associated with a following graphic.
     Ir102NonSpacingUnderline,
@@ -2674,7 +2676,9 @@ fn teletex_character_in_g0(
     g0: u8,
     g2: u8,
 ) -> Result<TeletexInitialCharacter, TeletexInitialError> {
-    if g0 == 6 && (0x21..=0x7e).contains(&byte) {
+    if g0 == 87 && (0x21..=0x7e).contains(&byte) {
+        Err(TeletexInitialError::Invalid("ISO-IR 87 graphic requires two bytes.".into()))
+    } else if g0 == 6 && (0x21..=0x7e).contains(&byte) {
         Ok(TeletexInitialCharacter::Ir6(byte))
     } else if g2 == 156 && (0xa0..=0xff).contains(&byte) {
         if ir156_spacing_graphic(byte) {
@@ -2710,6 +2714,11 @@ fn ir156_diacritic(byte: u8) -> bool {
 /// circumflex and tilde instead have primary-set single-byte forms.
 fn ir156_space_diacritic(byte: u8) -> bool {
     matches!(byte, 0xc2 | 0xc5..=0xc8 | 0xca..=0xcb | 0xcd..=0xcf)
+}
+
+/// JIS X 0208-1983 / ISO-IR 87: row 4 has 83 Hiragana cells, 4/1..4/83.
+fn ir87_hiragana_cell(byte: u8) -> bool {
+    (0x21..=0x73).contains(&byte)
 }
 
 /// An IR107 partial-line start must meet the opposite function later on the
@@ -2781,6 +2790,7 @@ fn validate_teletex_underlines(
             TeletexInitialCharacter::Ir102NonSpacingUnderline => pending = true,
             TeletexInitialCharacter::Space |
             TeletexInitialCharacter::Ir6(_) |
+            TeletexInitialCharacter::Ir87Hiragana(_) |
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir103(_) |
             TeletexInitialCharacter::Ir156(_) => pending = false,
@@ -2873,6 +2883,7 @@ pub fn encode_teletex_initial_candidate(
     for character in &value.characters {
         let needed_g0 = match character {
             TeletexInitialCharacter::Ir6(_) => Some(6),
+            TeletexInitialCharacter::Ir87Hiragana(_) => Some(87),
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir102NonSpacingUnderline => Some(102),
             _ => None,
@@ -2884,7 +2895,11 @@ pub fn encode_teletex_initial_candidate(
                 }
                 contents.try_reserve(3).map_err(|_| TeletexInitialError::Invalid(
                     "TeletexString allocation failed.".into()))?;
-                contents.extend_from_slice(&[0x1b, 0x28, if needed == 6 { 0x42 } else { 0x40 }]);
+                contents.extend_from_slice(match needed {
+                    6 => &[0x1b, 0x28, 0x42],
+                    87 => &[0x1b, 0x24, 0x42],
+                    _ => &[0x1b, 0x28, 0x40],
+                });
                 g0 = needed;
             }
         }
@@ -2906,10 +2921,23 @@ pub fn encode_teletex_initial_candidate(
                 g2 = needed;
             }
         }
+        if let TeletexInitialCharacter::Ir87Hiragana(cell) = character {
+            if !ir87_hiragana_cell(*cell) {
+                return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 87 Hiragana cell.".into()));
+            }
+            if contents.len().checked_add(2).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
+                return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
+            }
+            contents.try_reserve(2).map_err(|_| TeletexInitialError::Invalid(
+                "TeletexString allocation failed.".into()))?;
+            contents.extend_from_slice(&[0x24, *cell]);
+            continue;
+        }
         let byte = match character {
             TeletexInitialCharacter::Space => b' ',
             TeletexInitialCharacter::Delete => 0x7f,
             TeletexInitialCharacter::Ir6(byte) => *byte,
+            TeletexInitialCharacter::Ir87Hiragana(_) => unreachable!(),
             TeletexInitialCharacter::Ir102(byte) => *byte,
             TeletexInitialCharacter::Ir102NonSpacingUnderline => 0x5f,
             TeletexInitialCharacter::Ir103(byte) => *byte,
@@ -2963,6 +2991,7 @@ pub fn teletex_initial_candidate_value(
             let (register, new_set) = match sequence {
                 [0x1b, 0x28, 0x42] => (0, 6),
                 [0x1b, 0x28, 0x40] => (0, 102),
+                [0x1b, 0x24, 0x42] => (0, 87),
                 [0x1b, 0x2e, 0x52] => (2, 156),
                 [0x1b, 0x2a, 0x7e] => (2, 103),
                 _ => return Err(TeletexInitialError::UnsupportedTransfer),
@@ -2975,8 +3004,19 @@ pub fn teletex_initial_candidate_value(
             index += 3;
             continue;
         }
-        let character = teletex_character_in_g0(byte, g0, g2)?;
+        let character = if g0 == 87 && (0x21..=0x7e).contains(&byte) {
+            let cell = *tlv.value.get(index + 1).ok_or_else(||
+                TeletexInitialError::Invalid("Truncated ISO-IR 87 graphic.".into()))?;
+            if byte != 0x24 || !ir87_hiragana_cell(cell) {
+                return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 87 Hiragana cell.".into()));
+            }
+            index += 1;
+            TeletexInitialCharacter::Ir87Hiragana(cell)
+        } else {
+            teletex_character_in_g0(byte, g0, g2)?
+        };
         let g0_graphic = matches!(character, TeletexInitialCharacter::Ir6(_) |
+                                           TeletexInitialCharacter::Ir87Hiragana(_) |
                                            TeletexInitialCharacter::Ir102(_) |
                                            TeletexInitialCharacter::Ir102NonSpacingUnderline);
         let g2_graphic = matches!(character, TeletexInitialCharacter::Ir103(_) |
@@ -5101,6 +5141,51 @@ mod tests {
         for mark in [0xc9, 0xcc] {
             let frame = [0x14, 5, 0x1b, 0x2e, 0x52, mark, b'A'];
             assert!(decode_teletex_initial_candidate(&frame).is_err());
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir87_hiragana_row() {
+        // ISO-IR 87 uses ESC $ B for its two-byte G0 graphics. JIS X 0208
+        // row 4 has 83 assigned Hiragana cells, ending at cell 0x73.
+        for cell in 0x21..=0x73 {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir87Hiragana(cell),
+            ] };
+            let frame = [0x14, 5, 0x1b, 0x24, 0x42, 0x24, cell];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir87Hiragana(0x21),
+            TeletexInitialCharacter::Ir87Hiragana(0x73),
+            TeletexInitialCharacter::Ir102(b'A'),
+        ] };
+        let frame = [0x14, 11, 0x1b, 0x24, 0x42, 0x24, 0x21, 0x24, 0x73,
+                     0x1b, 0x28, 0x40, b'A'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_incomplete_ir87_graphics() {
+        for contents in [
+            vec![0x1b, 0x24, 0x42],
+            vec![0x1b, 0x24, 0x42, 0x24],
+            vec![0x1b, 0x24, 0x42, 0x24, 0x74],
+            vec![0x1b, 0x24, 0x42, 0x23, 0x21],
+            vec![0x1b, 0x24, 0x42, 0x24, 0x20],
+            vec![0x1b, 0x24, 0x42, 0x24, 0x21, 0x1b, 0x24, 0x42, 0x24, 0x22],
+        ] {
+            let mut frame = vec![0x14, contents.len() as u8];
+            frame.extend_from_slice(&contents);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(), "accepted {frame:?}");
+        }
+        for cell in [0x20, 0x74, 0x7e] {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir87Hiragana(cell),
+            ] };
+            assert!(encode_teletex_initial_candidate(&value).is_err());
         }
     }
 
