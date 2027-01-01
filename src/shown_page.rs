@@ -114,6 +114,8 @@ pub(crate) trait ShownContent {
     fn scroll_width(&self) -> i32;
     /// The page starts at its right side and goes on to the left.
     fn from_right(&self) -> bool;
+    /// Whether the user cannot scroll it sideways, and up and down.
+    fn held(&self) -> [bool; 2];
     /// Whether a part stays in its place when the page scrolls.
     fn has_fixed_paint(&self) -> bool;
     /// The element that is met where no other one is.
@@ -145,6 +147,7 @@ pub(crate) struct ShownPage {
     pub(crate) height: i32,
     pub(crate) scroll_width: i32,
     pub(crate) from_right: bool,
+    pub(crate) held: [bool; 2],
     pub(crate) fixed: bool,
     pub(crate) root: Option<usize>,
     pub(crate) limit: Option<LayoutLimit>,
@@ -311,6 +314,7 @@ impl ShownContent for ShownPage {
     fn height(&self) -> i32 { self.height }
     fn scroll_width(&self) -> i32 { self.scroll_width }
     fn from_right(&self) -> bool { self.from_right }
+    fn held(&self) -> [bool; 2] { self.held }
     fn has_fixed_paint(&self) -> bool { self.fixed }
     fn root(&self) -> Option<usize> { self.root }
     fn reached_limit(&self) -> Option<LayoutLimit> { self.limit }

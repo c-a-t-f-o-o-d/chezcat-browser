@@ -667,13 +667,12 @@ impl Geometry {
             // horizontal area for ordinary scrollable or visible boxes.
             if is_root {
                 if self.nodes.viewport_scroll_unavailable {
-                    return Err("Root scroll width requires unsupported viewport overflow propagation.".into());
+                    return Err("Root scroll width is not measured with this content.".into());
                 }
                 return Ok((f64::from(self.width.max(self.nodes.viewport_scroll_width)) / f64::from(self.zoom)).round());
             }
-            let overflow = self.computed_properties.as_ref()
-                .ok_or("Scroll width requires current computed style.")?
-                .read_overflow(node)
+            let computed = self.computed_properties.as_ref().ok_or("Scroll width requires current computed style.")?;
+            let overflow = self.nodes.used_overflow(computed, node)
                 .map_err(|_| "Scroll width requires complete computed overflow style.")?
                 .ok_or("Scroll width requires a measured scroll container.")?;
             if !overflow.x.scrollable() && overflow.x != crate::css::OverflowValue::Visible {
@@ -691,7 +690,7 @@ impl Geometry {
             return Ok((f64::from(width) / f64::from(self.zoom)).round());
         }
         if property=="scrollHeight" {
-            if is_root &&self.nodes.viewport_scroll_unavailable{return Err("Root scroll height requires unsupported viewport overflow propagation.".into());}
+            if is_root &&self.nodes.viewport_scroll_unavailable{return Err("Root scroll height is not measured with this content.".into());}
             if self.nodes.scroll_heights.get(node).copied().flatten().is_none() && self.client(node).is_some() {return Err(format!("Scroll height requires unsupported scrolling-area origin geometry. Receiver node={node}."));}
             let pixels=if is_root {self.height.max(self.nodes.viewport_scroll_height)}
                 else if let Some(height)=self.nodes.scroll_heights.get(node).copied().flatten(){height}

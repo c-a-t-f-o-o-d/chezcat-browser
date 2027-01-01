@@ -154,6 +154,8 @@ mod limit_tests;
 mod baseline_probes;
 #[path="layout_scroll.rs"]
 mod scrolling;
+#[path="layout_page_overflow.rs"]
+mod page_overflow;
 #[path = "layout_offset_parent.rs"]
 mod offset_parent;
 pub(crate) use offset_parent::{offset_parent_storage, offset_parent_work, OffsetParent};
@@ -1095,8 +1097,8 @@ impl ViewportLayout {
                     if matches!(tag.as_str(), "img" | "video" | "audio" | "canvas"
                         | "iframe" | "object" | "embed" | "option" | "optgroup"))
                 && !self.visual_unavailable.get(node).copied().unwrap_or(false)
-                && self.computed_properties.read_overflow(node).ok().flatten()
-                    .is_some_and(|overflow| (if horizontal { overflow.x } else { overflow.y }).scrollable())
+                && self.used_overflow(&self.computed_properties, node).ok().flatten()
+                    .is_some_and(|overflow| matches!(if horizontal { overflow.x } else { overflow.y }, css::OverflowValue::Auto | css::OverflowValue::Scroll))
             {
                 let measured = self.client_boxes.get(node).copied().flatten()
                     .zip((if horizontal { &self.scroll_widths } else { &self.scroll_heights })
@@ -1142,7 +1144,7 @@ impl ViewportLayout {
             if panel >= doc.nodes.len() { break; }
             ancestor = self.scroll_parents.get(panel).copied().flatten();
             if Some(panel) == self.root_hit_node { break; }
-            let Some(overflow) = self.computed_properties.read_overflow(panel).ok().flatten()
+            let Some(overflow) = self.used_overflow(&self.computed_properties, panel).ok().flatten()
                 else { continue; };
             let Some(client) = self.client_boxes.get(panel).copied().flatten()
                 else { continue; };
@@ -1203,7 +1205,7 @@ impl ViewportLayout {
         let measured = self.client_boxes.get(node).copied().flatten()
             .zip(self.visual_border_rects.get(node).copied().flatten());
         let (client, rect) = measured?;
-        let overflow = self.computed_properties.read_overflow(node).ok().flatten()?;
+        let overflow = self.used_overflow(&self.computed_properties, node).ok().flatten()?;
         let bounds = ClipRect::new(
             (rect.x.round() as i32).saturating_add(client.left),
             (rect.y.round() as i32).saturating_add(client.top),
@@ -1230,7 +1232,7 @@ impl ViewportLayout {
         if node >= doc.nodes.len() || self.border_rects.len() != doc.nodes.len() {
             return Err("Nested scroll target no longer belongs to this layout.".into());
         }
-        let Some(overflow) = self.computed_properties.read_overflow(node)
+        let Some(overflow) = self.used_overflow(&self.computed_properties, node)
             .map_err(|_| "Nested scroll requires complete overflow style.")? else {
             return Ok(false);
         };
@@ -1295,7 +1297,7 @@ impl ViewportLayout {
         // linear and refresh clips only when a nested clipping box moved.
         let moving_clip = descendants.iter().enumerate().any(|(index, &child)|
             child && self.client_boxes.get(index).copied().flatten().is_some()
-                && self.computed_properties.read_overflow(index).ok().flatten()
+                && self.used_overflow(&self.computed_properties, index).ok().flatten()
                     .is_some_and(|overflow| overflow.clips_x() || overflow.clips_y()));
         if moving_clip {
             let mut clips: Vec<Option<ClipRect>> = vec![None; doc.nodes.len()];
@@ -2304,6 +2306,7 @@ fn format_in(
     for &node in &formula_starts {
         if styles[node].display != Display::Block { std::sync::Arc::make_mut(&mut styles[node]).display = Display::Block; }
     }
+    let page_overflow = page_overflow::take(doc, &mut styles);
     let turns = turn::Turns::prepare(doc, &mut styles, &parents, |node, style| {
         let NodeKind::Element { tag, .. } = &doc.nodes[node].kind else { return false };
         let html = doc.nodes[node].namespace == crate::html::Namespace::Html;
@@ -2439,6 +2442,7 @@ fn format_in(
         engine.grid_budget.settle(meter)?;
     }
     let (fixed_boxes, positioned_groups) = engine.mark_fixed();
+    engine.geometry.page_overflow = page_overflow;
     engine.finish_offset_parents();
     engine.finish_border_rects(&fixed_boxes);
     engine.finish_scroll_heights(&fixed_boxes);

@@ -36,7 +36,7 @@ impl App {
             || self.menu || self.browser_panel.is_some() || self.downloads_open()
             || self.bookmark_popup_open() || self.select_popup.is_some()
             || x < 0 || x >= self.width || y < self.content_top() || y >= self.content_bottom()
-            || (x >= self.width - 12 && self.max_scroll() != 0)
+            || (x >= self.width - 12 && self.has_scrollbar())
             || self.scripting.as_ref().is_some_and(|page| page.has_navigation_request()) {
             return None;
         }

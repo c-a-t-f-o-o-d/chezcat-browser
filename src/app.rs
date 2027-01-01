@@ -2749,8 +2749,20 @@ impl App {
         self.user_changed_loading_position();
         self.set_scroll(position);
     }
+    /// Whether the page keeps the user from scrolling it sideways, and up and
+    /// down. https://www.w3.org/TR/css-overflow-3/#valdef-overflow-hidden
+    fn page_held(&self) -> [bool; 2] {
+        if self.view != View::Page { return [false; 2]; }
+        self.input_viewport().map_or([false; 2], |viewport| viewport.held())
+    }
+    /// Whether there is a bar at the side of the page.
+    pub(super) fn has_scrollbar(&self) -> bool { self.max_scroll() > 0 && !self.page_held()[1] }
+    /// Scrolls for a wheel, a key or the bar.
+    pub(super) fn scroll_to(&mut self, position: i32) {
+        if !self.page_held()[1] { self.scroll_for_user(position); }
+    }
     pub fn scroll_by(&mut self, delta: i32) {
-        self.scroll_for_user(self.scroll.saturating_add(delta));
+        self.scroll_to(self.scroll.saturating_add(delta));
     }
     pub fn wheel(&mut self, delta: i32, ctrl: bool) {
         self.wheel_with_target(delta, ctrl, None, false);
@@ -2827,7 +2839,7 @@ impl App {
             self.hover = None;
             self.refresh_native_hover();
         }
-        if horizontal && (remaining != 0 || !nested_changed) && self.view == View::Page {
+        if horizontal && (remaining != 0 || !nested_changed) && self.view == View::Page && !self.page_held()[0] {
             self.set_scroll_x(self.scroll_x.saturating_add(remaining));
         }
         if !horizontal && (remaining != 0 || !nested_changed) { self.scroll_by(remaining); }
@@ -3736,14 +3748,14 @@ impl App {
                 0x56 if self.editor_editable() => return PlatformAction::Paste,
                 0x24 => {
                     if !self.has_editor() {
-                        self.set_scroll(0);
+                        self.scroll_to(0);
                     } else {
                         self.editor().move_to(0, shift);
                     }
                 }
                 0x23 => {
                     if !self.has_editor() {
-                        self.set_scroll(self.max_scroll());
+                        self.scroll_to(self.max_scroll());
                     } else {
                         let n = self.editor().chars.len();
                         self.editor().move_to(n, shift);
@@ -3873,8 +3885,8 @@ impl App {
                 0x21 => self.scroll_by(-self.viewport_height() + 24),
                 0x22 => self.scroll_by(self.viewport_height() - 24),
                 0x20 => self.scroll_by((self.viewport_height() - 24) * if shift { -1 } else { 1 }),
-                0x24 => self.set_scroll(0),
-                0x23 => self.set_scroll(self.max_scroll()),
+                0x24 => self.scroll_to(0),
+                0x23 => self.scroll_to(self.max_scroll()),
                 _ => {}
             }
         }
@@ -4128,7 +4140,7 @@ impl App {
         if y < self.content_top() || y >= self.content_bottom() {
             return PlatformAction::None;
         }
-        if x >= self.width - 12 && self.max_scroll() > 0 {
+        if x >= self.width - 12 && self.has_scrollbar() {
             self.focus = Focus::Page;
             let (top, thumb, _) = self.scrollbar();
             if y < top {
@@ -4315,7 +4327,7 @@ impl App {
                 let offset = *offset;
                 let (_, thumb, track) = self.scrollbar();
                 let position = (y - offset - self.content_top()).clamp(0, (track - thumb).max(0));
-                self.scroll_for_user(
+                self.scroll_to(
                     ((i64::from(position) * i64::from(self.max_scroll()))
                         / i64::from((track - thumb).max(1))) as i32,
                 );

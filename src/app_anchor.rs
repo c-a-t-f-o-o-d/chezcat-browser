@@ -62,7 +62,7 @@ impl App {
         self.view==View::Page&&!self.menu&&self.browser_panel.is_none()
             &&!self.downloads_open()&&!self.bookmark_popup_open()&&self.select_popup.is_none()
             &&x>=0&&x<self.width&&y>=self.content_top()&&y<self.content_bottom()
-            &&(x<self.width-12||self.max_scroll()==0)
+            &&(x<self.width-12||!self.has_scrollbar())
             &&self.input_viewport().is_some_and(|view|view.control_at(x,y-self.content_top()+self.scroll).is_none())
             &&self.media_hit(x,y).is_none()
             &&!self.scripting.as_ref().is_some_and(|page|page.has_navigation_request())

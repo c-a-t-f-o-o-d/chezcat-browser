@@ -65,6 +65,7 @@ pub struct NodeGeometry {
     /// the bottom. It is empty if none does.
     pub(crate) scroll_from_end: Vec<[bool; 2]>,
     pub viewport_scroll_unavailable: bool,
+    pub(crate) page_overflow: page_overflow::PageOverflow,
     pub(crate) incomplete_grid_nodes: Vec<bool>,
     pub border_rects: Vec<Option<BorderRect>>,
     /// The parts of inline elements that consist of more than one, relative to

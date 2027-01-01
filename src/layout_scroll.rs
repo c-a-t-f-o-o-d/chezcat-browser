@@ -150,29 +150,6 @@ impl Engine<'_> {
         self.geometry.scroll_heights = areas.heights;
         self.geometry.scroll_widths = areas.widths;
         (self.geometry.viewport_scroll_width, self.geometry.viewport_scroll_height) = areas.page;
-        // Viewport overflow propagation is a distinct renderer operation.
-        // Decline that root measurement rather than aliasing a clipped extent.
-        if let Some(root) = self.doc.nodes.first().and_then(|n| {
-            n.children
-                .iter()
-                .copied()
-                .find(|node| matches!(self.doc.nodes[*node].kind, NodeKind::Element { .. }))
-        }) {
-            if self.geometry.client_boxes[root].is_some() {
-                let overflow = self.styles[root].overflow;
-                self.geometry.viewport_scroll_unavailable = overflow.clips_x() || overflow.clips_y();
-                if !self.geometry.viewport_scroll_unavailable
-                    && self.doc.nodes[root].namespace == crate::html::Namespace::Html
-                    && matches!(&self.doc.nodes[root].kind,NodeKind::Element {tag,..} if tag=="html")
-                {
-                    if let Some(body)=self.doc.nodes[root].children.iter().copied().find(|node|self.doc.nodes[*node].namespace==crate::html::Namespace::Html && matches!(&self.doc.nodes[*node].kind,NodeKind::Element {tag,..} if tag=="body")){
-                        let overflow = self.styles[body].overflow;
-                        self.geometry.viewport_scroll_unavailable = self.geometry.client_boxes[body].is_some()
-                            && (overflow.clips_x() || overflow.clips_y());
-                    }
-                }
-            }
-        }
     }
 
     fn scroll_starts(&self, node: usize) -> [bool; 2] {

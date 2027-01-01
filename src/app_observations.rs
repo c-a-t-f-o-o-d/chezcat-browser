@@ -151,7 +151,7 @@ impl App {
         let same = self.native_page_frame().is_some_and(|last| {
             let (old, new) = (&last.shown, &frame.shown);
             last.document_epoch == frame.document_epoch && last.dom_generation == frame.dom_generation
-                && (old.height, old.scroll_width) == (new.height, new.scroll_width) && old.texts == new.texts && old.parts == new.parts
+                && (old.height, old.scroll_width, old.held) == (new.height, new.scroll_width, new.held) && old.texts == new.texts && old.parts == new.parts
                 && old.controls == new.controls && old.aims.links == new.aims.links && old.aims.regions == new.aims.regions
         });
         if !same { self.observations.frame_layouts = self.observations.frame_layouts.saturating_add(1); }
