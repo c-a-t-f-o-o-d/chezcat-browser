@@ -2594,7 +2594,7 @@ pub enum TeletexInitialCharacter {
     Ir103NonSpacingDiacritic(u8),
     /// Assigned spacing graphic of ISO-IR 156 in G2.
     Ir156(u8),
-    /// ISO-IR 156 mark whose separate graphic form is followed by SPACE.
+    /// ISO-IR 156 mark associated with a permitted Latin letter or SPACE.
     Ir156NonSpacingDiacritic(u8),
     Ir106Format(TeletexFormatControl),
     Ir106Substitute,
@@ -2679,7 +2679,7 @@ fn teletex_character_in_g0(
     } else if g2 == 156 && (0xa0..=0xff).contains(&byte) {
         if ir156_spacing_graphic(byte) {
             Ok(TeletexInitialCharacter::Ir156(byte))
-        } else if ir156_space_diacritic(byte) {
+        } else if ir156_diacritic(byte) {
             Ok(TeletexInitialCharacter::Ir156NonSpacingDiacritic(byte))
         } else {
             Err(TeletexInitialError::Invalid("Unassigned or unresolved ISO-IR 156 position.".into()))
@@ -2698,6 +2698,11 @@ fn ir156_spacing_graphic(byte: u8) -> bool {
         0xd0..=0xd7 | 0xdc..=0xdf |
         0xe0..=0xe4 | 0xe6..=0xef |
         0xf0..=0xff)
+}
+
+/// ISO-IR 156 column 4 contains the thirteen registered nonspacing marks.
+fn ir156_diacritic(byte: u8) -> bool {
+    matches!(byte, 0xc1..=0xc8 | 0xca..=0xcb | 0xcd..=0xcf)
 }
 
 /// ISO/IEC 6937:1994 section 8.3(b): these ten column-12 marks have a
@@ -2792,7 +2797,8 @@ fn validate_teletex_underlines(
     Ok(())
 }
 
-/// T.61 Annex B Figure B-1 defines the combinations in the basic repertoire.
+/// T.61 Annex B Figure B-1 and ISO/IEC 6937:1994 Table 4 define these
+/// combinations in their basic Latin repertoires.
 /// The three asymmetric cells are acute g, dot-above I and cedilla G.
 fn teletex_diacritic_letter(mark: u8, letter: u8) -> bool {
     match mark {
@@ -2813,14 +2819,17 @@ fn teletex_diacritic_letter(mark: u8, letter: u8) -> bool {
     }
 }
 
-/// T.61 section 4.1.3.1(b,d) requires an immediately following basic Latin
-/// letter from Annex B or SPACE, which makes the mark a separate graphic.
+/// T.61 section 4.1.3.1(b,d) and ISO/IEC 6937:1994 sections 8.2.2 and 8.3
+/// require an immediately following permitted basic Latin letter, or SPACE
+/// for marks with a registered separate-graphic form.
 fn validate_teletex_diacritic_associations(
     characters: &[TeletexInitialCharacter],
 ) -> Result<(), TeletexInitialError> {
     for pair in characters.windows(2) {
-        if let TeletexInitialCharacter::Ir156NonSpacingDiacritic(_) = pair[0] {
-            if pair[1] != TeletexInitialCharacter::Space {
+        if let TeletexInitialCharacter::Ir156NonSpacingDiacritic(mark) = pair[0] {
+            if !(ir156_space_diacritic(mark) && pair[1] == TeletexInitialCharacter::Space)
+                && !matches!(pair[1], TeletexInitialCharacter::Ir102(letter)
+                    if teletex_diacritic_letter(mark, letter)) {
                 return Err(TeletexInitialError::Invalid(
                     "Undefined ISO-IR 156 diacritic association.".into()));
             }
@@ -5033,18 +5042,65 @@ mod tests {
                 TeletexInitialCharacter::Space,
             ] }).is_err());
         }
-        for suffix in [&[][..], &[b'A'][..], &[0xa0][..], &[0xc2, b' '][..]] {
+        for suffix in [&[][..], &[b'B'][..], &[0xa0][..], &[0xc2, b' '][..]] {
             let mut contents = vec![0x1b, 0x2e, 0x52, 0xc2];
             contents.extend_from_slice(suffix);
             let mut frame = vec![0x14, contents.len() as u8];
             frame.extend_from_slice(&contents);
             assert!(decode_teletex_initial_candidate(&frame).is_err(), "accepted {frame:?}");
         }
-        for next in [None, Some(TeletexInitialCharacter::Ir102(b'A')),
+        for next in [None, Some(TeletexInitialCharacter::Ir102(b'B')),
                      Some(TeletexInitialCharacter::Ir156(0xa0))] {
             let mut characters = vec![TeletexInitialCharacter::Ir156NonSpacingDiacritic(0xc2)];
             characters.extend(next);
             assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate { characters }).is_err());
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_pairs_ir156_marks_with_latin_letters() {
+        // ISO/IEC 6937:1994 Table 4 includes these thirteen distinct marks.
+        // The acute-g and cedilla-G cells deliberately have different cases.
+        for (mark, letter) in [
+            (0xc1, b'A'), (0xc2, b'g'), (0xc3, b'J'), (0xc4, b'N'),
+            (0xc5, b'U'), (0xc6, b'G'), (0xc7, b'I'), (0xc8, b'Y'),
+            (0xca, b'A'), (0xcb, b'G'), (0xcd, b'O'), (0xce, b'I'),
+            (0xcf, b'Z'),
+        ] {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir156NonSpacingDiacritic(mark),
+                TeletexInitialCharacter::Ir102(letter),
+            ] };
+            let frame = [0x14, 5, 0x1b, 0x2e, 0x52, mark, letter];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir156NonSpacingDiacritic(0xc2),
+            TeletexInitialCharacter::Ir102(b'e'),
+            TeletexInitialCharacter::Ir103(0xa6),
+        ] };
+        let frame = [0x14, 9, 0x1b, 0x2e, 0x52, 0xc2, b'e',
+                     0x1b, 0x2a, 0x7e, 0xa6];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unassigned_ir156_letter_pairs() {
+        for (mark, letter) in [(0xc1, b'B'), (0xc2, b'G'), (0xc7, b'i'),
+                               (0xcb, b'g'), (0xcf, b'A')] {
+            let frame = [0x14, 5, 0x1b, 0x2e, 0x52, mark, letter];
+            assert!(decode_teletex_initial_candidate(&frame).is_err());
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir156NonSpacingDiacritic(mark),
+                TeletexInitialCharacter::Ir102(letter),
+            ] };
+            assert!(encode_teletex_initial_candidate(&value).is_err());
+        }
+        for mark in [0xc9, 0xcc] {
+            let frame = [0x14, 5, 0x1b, 0x2e, 0x52, mark, b'A'];
+            assert!(decode_teletex_initial_candidate(&frame).is_err());
         }
     }
 
