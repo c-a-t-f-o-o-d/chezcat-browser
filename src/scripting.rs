@@ -785,6 +785,11 @@ impl State {
         }
     }
 
+    fn text_changed(&mut self) {
+        self.changed = true;
+        if let Some(geometry) = &mut self.geometry { geometry.text_changed(); }
+    }
+
     fn work(&mut self, count: usize) -> Result<(), String> {
         let remaining = self.host_work;
         let Some(left) = remaining.checked_sub(count) else {
@@ -4388,6 +4393,7 @@ impl Bridge<'_> {
         // their old data and identity; a nonempty replacement creates a new
         // Text, while the empty string creates no child at all.
         let detached_parent = self.state.detached_nodes.contains(&node);
+        let only_text = self.only_text_changes(node, &descendants, &text);
         let text_bytes = if text.is_empty() { 0 } else { text.capacity() };
         let scratch=script_text_replacement::bytes(&[&descendants,&captions],if text.is_empty(){text.capacity()}else{0})?;
         let count = usize::from(!text.is_empty());
@@ -4428,7 +4434,7 @@ impl Bridge<'_> {
         self.state.dom_committed();
         self.commit_followers(followers, &descendants);
         if self.doc.active(node) {
-            self.state.layout_changed();
+            if only_text { self.state.text_changed(); } else { self.state.layout_changed(); }
         }
         if resource && self.doc.nodes.connected(node) && self.supports_script_preparation(node) {
             self.queue_dynamic_script(node)?;
@@ -6340,7 +6346,6 @@ impl Host for Bridge<'_> {
         if self.output_name_member(object,property){return true;}
         if self.output_value_member(object,property){return true;}
         if matches!(property,"id"|"className")&&self.canonical_selector_receiver(object){return true;}
-        if property=="innerText"&&self.html_inner_text_receiver(object){return true;}
         if property=="className"&&self.attr_element_receiver(object)&&node_index(object).is_some_and(|node|self.html_class_element(node)){return true;}
         if property!="origin" && script_anchor_url::property(property) && self.native_anchor(object) {return true;}
         if property=="text" && self.title_receiver(object) || object==DOCUMENT && property=="title" {return true;}
@@ -6519,7 +6524,6 @@ impl Host for Bridge<'_> {
         if method == ELEMENT_INNER_HTML_SET && self.markup_receiver(object) {
             return Some("innerHTML");
         }
-        if method=="\0HTMLElement.set.innerText" && self.html_inner_text_receiver(object) {return Some("innerText");}
         if method == NODE_VALUE_SET && self.text_content_receiver(object) { return Some("nodeValue"); }
         if method == NODE_TEXT_CONTENT_SET && self.text_content_receiver(object) {return Some("textContent");}
         if let Some((name,true))=anchor_url_interface::operation(method){return self.native_anchor(object).then_some(name);}
@@ -6615,7 +6619,6 @@ impl Host for Bridge<'_> {
         // context, owner and native lifecycle admission after author code.
         if object == HISTORY && property == "scrollRestoration" { return true; }
         if property=="innerHTML"&&self.markup_receiver(object){return true;}
-        if property=="innerText"&&self.html_inner_text_receiver(object){return true;}
         if (DATASET_BASE..EVENT_BASE).contains(&object){return true;}
         if self.html_label_for_member(object,property){return true;}
         if self.time_datetime_member(object,property){return true;}
@@ -6951,6 +6954,9 @@ impl Host for Bridge<'_> {
     fn scripted_operation(&self, method: &str) -> Option<crate::javascript::ScriptedOperation> {
         script_interface_tables::operation(method)?.scripted()
     }
+    fn scripted_assignment(&self, object: u32, property: &str) -> Option<crate::javascript::ScriptedOperation> {
+        self.described_assignment(object, property)?.scripted()
+    }
     fn font_faces(&mut self) -> Result<Vec<crate::fonts::FaceState>, String> { Bridge::font_faces(self) }
     fn make_font_face(&mut self, face: crate::css::FontFace, bytes: Option<Vec<u8>>, held: &std::sync::Arc<()>) -> Result<u64, String> { Bridge::make_font_face(self, face, bytes, held) }
     fn font_face_room(&self, bytes: usize) -> Result<(), String> { self.state.page_fonts.room(bytes) }
@@ -7023,7 +7029,7 @@ impl Host for Bridge<'_> {
         }
         if self.inert_factory(object, method).is_some() { return Some(WINDOW); }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return Some(object);}
-        if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET | "\0HTMLElement.get.innerText" | "\0HTMLElement.set.innerText")
+        if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET)
             && self.event_target_interface(object) { return Some(object); }
         if crate::javascript::window_relationships::operation(method).is_some() && self.event_target_interface(object) { return Some(object); }
         if matches!(method, NODE_VALUE_GET | NODE_VALUE_SET | NODE_HAS_CHILDREN) && self.event_target_interface(object) { return Some(object); }
@@ -7295,6 +7301,7 @@ impl Host for Bridge<'_> {
     }
 
     fn null_string_setter(&self, object: u32, property: &str) -> bool {
+        if let Some(assigned) = self.described_assignment(object, property) { return assigned.null_empties(); }
         if self.font_color_member(object,property){return true;}
         if property=="style"&&self.html_element_receiver(object){return true;}
         if self.textarea_value_member(object,property) {return true;}
@@ -8348,9 +8355,6 @@ impl Host for Bridge<'_> {
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return self.content_editable_receiver(receiver);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET) {
             return self.event_target_interface(object) && self.markup_receiver(receiver);
-        }
-        if matches!(method,"\0HTMLElement.get.innerText"|"\0HTMLElement.set.innerText") {
-            return self.event_target_interface(object) && self.html_inner_text_receiver(receiver);
         }
         if crate::javascript::window_relationships::operation(method).is_some() { return self.event_target_interface(object) && self.event_target_interface(receiver); }
         if matches!(method, adjacent_interface::TEXT | adjacent_interface::ELEMENT) {return self.event_target_interface(object) && self.collection_interface_receiver(receiver)==Some(false);}
@@ -11002,7 +11006,6 @@ impl Host for Bridge<'_> {
         if method == ELEMENT_INNER_HTML_GET {
             return self.get(object, "innerHTML");
         }
-        if method=="\0HTMLElement.get.innerText" {return self.get(object,"innerText");}
         if method == HTML_SLOT_NAME_GET {
             if self.inert_node_type(object).is_some(){return self.inert_get(object,"name");}
             let node = self.dom_node(object)?;

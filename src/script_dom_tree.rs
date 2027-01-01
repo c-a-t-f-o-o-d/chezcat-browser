@@ -216,11 +216,6 @@ impl Bridge<'_> {
             && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }))
     }
 
-    pub(super) fn html_inner_text_receiver(&self, object: u32) -> bool {
-        self.attr_element_receiver(object) && node_index(object)
-            .is_some_and(|node| self.doc.nodes[node].namespace == crate::html::Namespace::Html)
-    }
-
     pub(in crate::scripting) fn element_naming_error(&self, node: usize) -> String {
         let parent = self.doc.nodes.parent(node);
         let grandparent = parent.and_then(|index| self.doc.nodes.parent(index));
@@ -435,7 +430,6 @@ impl Bridge<'_> {
 
     pub(super) fn dom_string_setter(&self, object: u32, property: &str) -> bool {
         if property == "innerHTML" { return self.attr_element_receiver(object); }
-        if property == "innerText" { return self.html_inner_text_receiver(object); }
         let Some(node) = node_index(object).filter(|&node| node < self.doc.nodes.len()) else {
             return false;
         };
@@ -595,7 +589,6 @@ impl Bridge<'_> {
     }
 
     pub(super) fn dom_has(&mut self, object: u32, property: &str) -> Result<Option<bool>, String> {
-        if property=="innerText" && self.html_inner_text_receiver(object) {self.state.work(1)?;return Ok(Some(true));}
         if self.doctype_receiver(object)&&matches!(property,"name"|"publicId"|"systemId"|"nodeValue"|"textContent"){self.state.work(1)?;return Ok(Some(true));}
         if self.fragment_receiver(object) && matches!(property,"nodeValue"|"textContent") {self.state.work(1)?;return Ok(Some(true));}
         if self.fragment_receiver(object) {self.state.work(1)?;return Ok(Some(common_node_property(property)||property=="childNodes"||self.dom_method(object,property).is_some()));}
@@ -776,9 +769,6 @@ impl Bridge<'_> {
                 }
             }));
         }
-        if property=="innerText" && self.html_inner_text_receiver(object) {
-            return self.text_content(node).map(|text|Some(Self::dom_string_owned(text)));
-        }
         if element_names::property(property)&&matches!(self.doc.nodes[node].kind,NodeKind::Element{..}){return self.element_name_get(node,property).map(Some);}
         if let NodeKind::DocumentType(data)=&self.doc.nodes[node].kind {
             let text=match property {"name"=>Some(&data.name),"publicId"=>Some(&data.public_id),"systemId"=>Some(&data.system_id),_=>None};
@@ -882,7 +872,7 @@ impl Bridge<'_> {
             return self.string(&nonce).map(Some);
         }
         if tag(self.doc, node) == "script" && matches!(property, "text" | "textContent")
-            || self.style_block(node) && property == "textContent" || self.text_resource(node) && property == "innerText" {
+            || self.style_block(node) && property == "textContent" {
             return self.script_child_text(node).map(|text| Some(Self::dom_string_owned(text)));
         }
         if self.supports_script_preparation(node) {
@@ -1604,18 +1594,6 @@ impl Bridge<'_> {
             return Ok(false);
         }
         let node = self.dom_node(object)?;
-        if property == "innerText" && self.html_inner_text_receiver(object) {
-            let text = self.dom_text(value)?;
-            if text.is_empty() && crate::html::valid_custom_element_name(tag(self.doc, node)) {
-                // Empty innerText replaces children. Reuse the checked native
-                // replacement path for custom hosts with nested components.
-                let fragment = self.create_dom_node(NodeKind::DocumentFragment)?;
-                self.parent_replace_all(node_handle(node), &[fragment])?;
-            } else {
-                self.set_text_content(node, text)?;
-            }
-            return Ok(true);
-        }
         if property=="charset" && self.resource_charset_element(node) {
             self.resource_charset_set(node,value)?;
             return Ok(true);
@@ -1656,6 +1634,7 @@ impl Bridge<'_> {
                 Some(self.prepare_followers(&change)?)
             } else { None };
             self.state.replace_storage(old_bytes, text.capacity(), text.used_bytes())?;
+            let only_text = self.doc.nodes.parent(node).is_some_and(|parent| self.only_text_changes(parent, &[node], &text));
             if let Some((offset,removed,inserted))=splice{self.state.ranges_splice_data(object,offset,removed,inserted);}else{self.state.ranges_replace_data(node);}
             self.doc.nodes.set_text(node, text).expect("character data was checked above");
             let mut ancestor = if labelled { self.doc.nodes.parent(node) } else { None };
@@ -1674,7 +1653,7 @@ impl Bridge<'_> {
             }
             if let Some(followers) = followers { self.commit_followers(followers, &[]); }
             if self.doc.nodes.connected(node) && renders_text {
-                self.state.layout_changed();
+                if only_text { self.state.text_changed(); } else { self.state.layout_changed(); }
                 if let Some(parent) =
                     self.doc.nodes.parent(node).filter(|&parent| self.supports_script_preparation(parent))
                 {

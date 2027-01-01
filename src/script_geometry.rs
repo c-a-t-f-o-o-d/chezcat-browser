@@ -55,6 +55,8 @@ pub struct Geometry {
     /// Controls with a message of `setCustomValidity()`.
     messages: std::collections::HashSet<usize>,
     computed_properties: Option<crate::css::ComputedProperties>,
+    /// The styles from before changes of text that left those of elements alone.
+    kept_styles: Option<crate::css::ComputedProperties>,
     drawing: svg::Measured,
     /// The painted text, once a script has asked for the place of a character.
     texts: Option<text::TextPlaces>,
@@ -137,6 +139,7 @@ impl Geometry {
             control_states: false,
             messages: Default::default(),
             computed_properties: None,
+            kept_styles: None,
             drawing: svg::Measured::default(),
             texts: None,
             wants_texts: false,
@@ -272,6 +275,22 @@ impl Geometry {
         self.drawing = svg::Measured::default();
         self.texts = None;
         self.computed_properties = None;
+        self.kept_styles = None;
+    }
+
+    /// Forget the layout after a change of text. The styles of the elements
+    /// hold on, for readers that take no measurements.
+    pub(super) fn text_changed(&mut self) {
+        let styles = self.computed_properties.take().filter(|styles| styles.has_presentation()).or_else(|| self.kept_styles.take());
+        self.invalidate();
+        self.kept_styles = styles;
+    }
+
+    /// The styles of the elements. Texts can be newer than these.
+    pub(super) fn element_styles(&mut self, doc: &Document, forms: &Forms, work: &mut usize, copies: &mut usize) -> Result<crate::css::ComputedProperties, String> {
+        self.follow_pointer(doc);
+        if let Some(styles) = &self.kept_styles { return Ok(styles.clone()); }
+        self.presentation_snapshot(doc, forms, work, copies).cloned()
     }
 
     /// The document keeps running while a resource/source report is visible.

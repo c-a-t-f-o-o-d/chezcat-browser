@@ -74,7 +74,8 @@ fn missing(interface: &Interface<Handles>, member: &Member<Handles>) -> Option<&
             (0..=signature.arguments.len()).any(|count| !member.conversions(count).iter().all(known)).then_some("this conversion"),
         Kind::Operation { .. } => Some("overloads and variadic arguments"),
         Kind::Attribute { set: Assignment::Replace | Assignment::Forward(_), .. } => Some("this assignment"),
-        Kind::Attribute { .. } => member.assignment().is_some_and(|value| !known(&value) || number(&value) || value.nullable && !text(&value)).then_some("this conversion"),
+        // An assignment can take null as the empty string.
+        Kind::Attribute { .. } => member.assignment().is_some_and(|value| value.step != Step::String(Type::DomStringNullEmpty) && !known(&value) || number(&value) || value.nullable && !text(&value)).then_some("this conversion"),
     }
 }
 
@@ -233,7 +234,12 @@ impl Described {
 pub(super) struct Assigned { described: &'static Described, readonly: bool, value: Option<Conversion> }
 
 impl Assigned {
-    pub(super) fn text(&self) -> bool { self.value.is_some_and(|value| value.step == Step::String(Type::DomString)) }
+    pub(super) fn text(&self) -> bool { self.value.is_some_and(|value| matches!(value.step, Step::String(Type::DomString | Type::DomStringNullEmpty))) }
+
+    /// Whether null becomes the empty string.
+    pub(super) fn null_empties(&self) -> bool { self.value.is_some_and(|value| value.step == Step::String(Type::DomStringNullEmpty)) }
+
+    pub(super) fn scripted(&self) -> Option<ScriptedOperation> { self.described.scripted() }
 
     /// Whether null and undefined are assigned as null.
     pub(super) fn nullable(&self) -> bool { self.value.is_some_and(|value| value.nullable) }

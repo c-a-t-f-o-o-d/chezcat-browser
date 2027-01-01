@@ -235,3 +235,8 @@ mod relational_selector_tests;
 #[cfg(test)]
 #[path="script_html_tree_tests.rs"]
 mod html_tree_tests;
+#[path = "script_rendered_text.rs"]
+mod rendered_text;
+#[cfg(test)]
+#[path = "script_rendered_text_tests.rs"]
+mod rendered_text_tests;

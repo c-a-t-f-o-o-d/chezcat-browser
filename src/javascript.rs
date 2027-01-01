@@ -1733,6 +1733,8 @@ pub trait Host {
     fn described_operation(&self, _method: &str) -> bool { false }
     /// The described operations that the engine runs itself.
     fn scripted_operation(&self, _method: &str) -> Option<ScriptedOperation> { None }
+    /// What the engine runs to assign to a described attribute.
+    fn scripted_assignment(&self, _object: u32, _property: &str) -> Option<ScriptedOperation> { None }
     /// The faces of the page, with those that only a script has.
     fn font_faces(&mut self) -> Result<Vec<crate::fonts::FaceState>, String> { Ok(Vec::new()) }
     fn make_font_face(&mut self, _face: crate::css::FontFace, _bytes: Option<Vec<u8>>, _held: &std::sync::Arc<()>) -> Result<u64, String> { Err("The page has no fonts of its own.".into()) }
