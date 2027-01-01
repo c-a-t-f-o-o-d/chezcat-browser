@@ -2558,6 +2558,94 @@ pub fn decode_object_descriptor(input: &[u8]) -> Result<ObjectDescriptor, Object
     object_descriptor_value(decode_exact(input).map_err(ObjectDescriptorError::Invalid)?)
 }
 
+const TELETEX_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 20,
+};
+
+/// One abstract character in the initial TeletexString transfer state.
+/// SPACE and DELETE are separate from the registered G0 graphics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TeletexInitialCharacter {
+    Space,
+    Delete,
+    Ir102(u8),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TeletexInitialCandidate {
+    pub characters: Vec<TeletexInitialCharacter>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TeletexInitialError {
+    Invalid(String),
+    /// ISO-IR 102 defers these positions to conditions in T.61.
+    ConditionalCharacter(u8),
+    UnsupportedTransfer,
+}
+
+fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, TeletexInitialError> {
+    match byte {
+        b' ' => Ok(TeletexInitialCharacter::Space),
+        0x7f => Ok(TeletexInitialCharacter::Delete),
+        // ISO-IR 102, pages 3, 4 and 6: these three positions carry a
+        // T.61 qualification, so this candidate cannot establish admission.
+        0x22 | 0x24 | 0x5f => Err(TeletexInitialError::ConditionalCharacter(byte)),
+        // Six positions in the registered 94-position chart have no character.
+        0x5c | 0x5e | 0x60 | 0x7b | 0x7d | 0x7e =>
+            Err(TeletexInitialError::Invalid("Unassigned ISO-IR 102 position.".into())),
+        0x21..=0x7e => Ok(TeletexInitialCharacter::Ir102(byte)),
+        0x1b | 0x80..=0xff => Err(TeletexInitialError::UnsupportedTransfer),
+        _ => Err(TeletexInitialError::Invalid("TeletexString control byte.".into())),
+    }
+}
+
+/// Encode only source-established initial G0 graphics. The T61String alias
+/// names the same ASN.1 type; this candidate does not admit schema values.
+pub fn encode_teletex_initial_candidate(
+    value: &TeletexInitialCandidate,
+) -> Result<Vec<u8>, TeletexInitialError> {
+    if value.characters.len() > MAX_VALUE_BYTES {
+        return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
+    }
+    let mut contents = Vec::new();
+    contents.try_reserve_exact(value.characters.len())
+        .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
+    for character in &value.characters {
+        let byte = match character {
+            TeletexInitialCharacter::Space => b' ',
+            TeletexInitialCharacter::Delete => 0x7f,
+            TeletexInitialCharacter::Ir102(byte) => *byte,
+        };
+        if teletex_initial_character(byte)? != *character {
+            return Err(TeletexInitialError::Invalid("Invalid registered TeletexString identity.".into()));
+        }
+        contents.push(byte);
+    }
+    encode(TELETEX_STRING_TAG, &contents).map_err(TeletexInitialError::Invalid)
+}
+
+pub fn teletex_initial_candidate_value(
+    tlv: Tlv<'_>,
+) -> Result<TeletexInitialCandidate, TeletexInitialError> {
+    if tlv.tag != TELETEX_STRING_TAG {
+        return Err(TeletexInitialError::Invalid("Expected primitive DER TeletexString.".into()));
+    }
+    let mut characters = Vec::new();
+    characters.try_reserve_exact(tlv.value.len())
+        .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
+    for &byte in tlv.value {
+        characters.push(teletex_initial_character(byte)?);
+    }
+    Ok(TeletexInitialCandidate { characters })
+}
+
+pub fn decode_teletex_initial_candidate(
+    input: &[u8],
+) -> Result<TeletexInitialCandidate, TeletexInitialError> {
+    teletex_initial_candidate_value(decode_exact(input).map_err(TeletexInitialError::Invalid)?)
+}
+
 const UTF8_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 12,
 };
@@ -4351,6 +4439,70 @@ mod tests {
             Err(ObjectDescriptorError::UnsupportedAssociation));
         assert!(encode_object_descriptor(&ObjectDescriptor {
             graphics: vec![DescriptorGraphic::Space; MAX_VALUE_BYTES + 1] }).is_err());
+    }
+
+    #[test]
+    fn teletex_initial_candidate_keeps_registered_graphics_and_own_tag() {
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Space, TeletexInitialCharacter::Ir102(b'!'),
+            TeletexInitialCharacter::Ir102(b'A'), TeletexInitialCharacter::Ir102(b'A'),
+            TeletexInitialCharacter::Ir102(b'z'), TeletexInitialCharacter::Delete,
+        ] };
+        let frame = encode_teletex_initial_candidate(&value).unwrap();
+        assert_eq!(frame, [0x14, 6, b' ', b'!', b'A', b'A', b'z', 0x7f]);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        assert_eq!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![] }).unwrap(), [0x14, 0]);
+        for byte in 0x21..=0x7e {
+            if matches!(byte, 0x22 | 0x24 | 0x5f | 0x5c | 0x5e | 0x60 | 0x7b | 0x7d | 0x7e) {
+                continue;
+            }
+            let character = TeletexInitialCharacter::Ir102(byte);
+            let value = TeletexInitialCandidate { characters: vec![character] };
+            let frame = encode_teletex_initial_candidate(&value).unwrap();
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unresolved_and_unassigned_positions() {
+        for byte in [0x22, 0x24, 0x5f] {
+            let frame = [0x14, 1, byte];
+            assert_eq!(decode_teletex_initial_candidate(&frame),
+                Err(TeletexInitialError::ConditionalCharacter(byte)));
+            assert_eq!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+                characters: vec![TeletexInitialCharacter::Ir102(byte)] }),
+                Err(TeletexInitialError::ConditionalCharacter(byte)));
+        }
+        for byte in [0x5c, 0x5e, 0x60, 0x7b, 0x7d, 0x7e] {
+            assert!(matches!(decode_teletex_initial_candidate(&[0x14, 1, byte]),
+                Err(TeletexInitialError::Invalid(_))));
+        }
+        assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Ir102(b' ')] }).is_err());
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unsupported_transfer_and_noncanonical_frames() {
+        for byte in [0x1b, 0x80, 0xa1, 0xff] {
+            assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, byte]),
+                Err(TeletexInitialError::UnsupportedTransfer));
+        }
+        for byte in [0x00, 0x1f] {
+            assert!(matches!(decode_teletex_initial_candidate(&[0x14, 1, byte]),
+                Err(TeletexInitialError::Invalid(_))));
+        }
+        for frame in [&[][..], &[0x14][..], &[0x14, 2, b'A'][..],
+                      &[0x14, 0x81, 1, b'A'][..], &[0x34, 0][..],
+                      &[0x14, 0, 0x14, 0][..], &[0x13, 1, b'A'][..]] {
+            assert!(decode_teletex_initial_candidate(frame).is_err(), "accepted {frame:?}");
+        }
+        let value = TeletexInitialCandidate { characters: vec![TeletexInitialCharacter::Ir102(b'B'); 128] };
+        let frame = encode_teletex_initial_candidate(&value).unwrap();
+        assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Space; MAX_VALUE_BYTES + 1] }).is_err());
     }
 
     #[test]
