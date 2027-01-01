@@ -2584,6 +2584,8 @@ pub enum TeletexInitialCharacter {
     Space,
     Delete,
     Ir102(u8),
+    /// An assigned ISO-IR 103 G2 position in the initial right half.
+    Ir103(u8),
     Ir106Format(TeletexFormatControl),
     Ir106Substitute,
     Ir107PartialLine(TeletexPartialLineControl),
@@ -2624,6 +2626,12 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
         0x5c | 0x5e | 0x60 | 0x7b | 0x7d | 0x7e =>
             Err(TeletexInitialError::Invalid("Unassigned ISO-IR 102 position.".into())),
         0x21..=0x7e => Ok(TeletexInitialCharacter::Ir102(byte)),
+        // ISO-IR 103, pages 2-3: these G2 positions are assigned in the
+        // initial right half. The gaps in those columns have no character.
+        0xa1..=0xa8 | 0xab | 0xb0..=0xb8 | 0xbb..=0xbf =>
+            Ok(TeletexInitialCharacter::Ir103(byte)),
+        0xa9 | 0xaa | 0xac..=0xaf | 0xb9 | 0xba =>
+            Err(TeletexInitialError::Invalid("Unassigned ISO-IR 103 position.".into())),
         0x1b | 0x80..=0xff => Err(TeletexInitialError::UnsupportedTransfer),
         _ => Err(TeletexInitialError::Invalid("TeletexString control byte.".into())),
     }
@@ -2684,7 +2692,7 @@ fn validate_teletex_form_feeds(
     Ok(())
 }
 
-/// Encode source-established initial G0 graphics and nonshifting C0 controls.
+/// Encode source-established initial G0/G2 graphics and nonshifting controls.
 /// The T61String alias names the same ASN.1 type; this candidate
 /// does not admit schema values.
 pub fn encode_teletex_initial_candidate(
@@ -2703,6 +2711,7 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Space => b' ',
             TeletexInitialCharacter::Delete => 0x7f,
             TeletexInitialCharacter::Ir102(byte) => *byte,
+            TeletexInitialCharacter::Ir103(byte) => *byte,
             TeletexInitialCharacter::Ir106Format(control) => match control {
                 TeletexFormatControl::Backspace => 0x08,
                 TeletexFormatControl::LineFeed => 0x0a,
@@ -4600,8 +4609,47 @@ mod tests {
     }
 
     #[test]
+    fn teletex_initial_candidate_keeps_ir103_supplementary_graphics() {
+        for byte in (0xa1..=0xa8).chain([0xab]).chain(0xb0..=0xb8).chain(0xbb..=0xbf) {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir102(b'A'),
+                TeletexInitialCharacter::Ir103(byte),
+                TeletexInitialCharacter::Ir102(b'B'),
+            ] };
+            let frame = [0x14, 3, b'A', byte, b'B'];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir103(0xa6); 128
+        ] };
+        let frame = encode_teletex_initial_candidate(&value).unwrap();
+        assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_ir103_gaps_and_wrong_identity() {
+        for byte in [0xa9, 0xaa, 0xac, 0xad, 0xae, 0xaf, 0xb9, 0xba] {
+            assert!(matches!(decode_teletex_initial_candidate(&[0x14, 1, byte]),
+                Err(TeletexInitialError::Invalid(_))));
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+                characters: vec![TeletexInitialCharacter::Ir103(byte)] }).is_err());
+        }
+        for character in [TeletexInitialCharacter::Ir103(b'#'),
+                          TeletexInitialCharacter::Ir102(0xa6)] {
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+                characters: vec![character] }).is_err());
+        }
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, b'#']),
+            Err(TeletexInitialError::ConditionalCharacter(b'#')));
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, 0xa6]).unwrap().characters,
+            vec![TeletexInitialCharacter::Ir103(0xa6)]);
+    }
+
+    #[test]
     fn teletex_initial_candidate_refuses_unsupported_transfer_and_noncanonical_frames() {
-        for byte in [0x1b, 0x80, 0xa1, 0xff] {
+        for byte in [0x1b, 0x80, 0xa0, 0xff] {
             assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, byte]),
                 Err(TeletexInitialError::UnsupportedTransfer));
         }
