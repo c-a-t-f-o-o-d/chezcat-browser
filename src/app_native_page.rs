@@ -723,6 +723,11 @@ impl App {
                 if let Some(history) = view.value.history { self.observe_worker_history(view.ticket.page_key, history); }
                 self.observe_document_base(view.value.base);
                 self.document.title.clone_from(&view.value.page.title);
+                // The frame before this one names other runs.
+                let selected = self.native_page.display_area.filter(|area| area.0 == self.view)
+                    .and_then(|_| self.native_page.frame.as_ref().filter(|(ticket, _)| ticket.page_key.document == view.ticket.page_key.document))
+                    .and_then(|(_, frame)| Some((frame, self.selection?)))
+                    .and_then(|(frame, selection)| super::selection_place::Places::of(&frame.shown, selection));
                 self.native_page.display_area = Some((self.view, self.content_top(), self.content_bottom()));
                 let projected_revision = view.value.page.revision;
                 let continued = self.native_page.frame.as_ref().is_some_and(|(ticket, _)| ticket.page_key.document == view.ticket.page_key.document);
@@ -736,6 +741,7 @@ impl App {
                     || self.native_page.told_links.as_ref().is_some_and(|told| told.base != self.base_location);
                 self.observe_frame_layout(&view.value.page);
                 self.native_page.frame = Some((view.ticket, view.value.page));
+                self.selection = selected.and_then(|places| places.find(&self.native_page.frame.as_ref()?.1.shown));
                 if let Some(views) = &self.native_page.views { views.arrived(); }
                 if !continued { self.show_start_failure(); }
                 self.adopt_native_find();

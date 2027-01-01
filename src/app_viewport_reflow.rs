@@ -1,6 +1,6 @@
 //! A resize can retain the previous display list and its hit geometry while
 //! formatting the same document for a new viewport. Script geometry stays live.
-use super::{App, Drag, Selection, TextPoint, View};
+use super::{App, Drag, View};
 use crate::{css, forms::Kind, html, javascript, layout, scripting};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -149,32 +149,6 @@ impl Capture {
 
 type Output = (layout::ViewportLayout, Option<Box<css::PreparedStylesheetCache>>);
 
-// A gesture can complete on the displayed layout while the new width is being
-// formatted. Keep its two source-node offsets through ordinary line wrapping.
-fn remap_point(point: TextPoint, old: &layout::ViewportLayout, new: &layout::ViewportLayout) -> Option<TextPoint> {
-    let node = old.runs.get(point.run)?.node;
-    let mut consumed = 0usize;
-    let mut first = true;
-    for (i, run) in old.runs.iter().enumerate().filter(|(_, run)| run.node == node) {
-        if !first { consumed += run.separator_before.chars().count(); }
-        if i == point.run {
-            consumed += point.offset.min(run.text.chars().count());
-            break;
-        }
-        consumed += run.text.chars().count();
-        first = false;
-    }
-    first = true;
-    for (index, run) in new.runs.iter().enumerate().filter(|(_, run)| run.node == node) {
-        if !first { consumed = consumed.saturating_sub(run.separator_before.chars().count()); }
-        let length = run.text.chars().count();
-        if consumed <= length { return Some(TextPoint { run: index, offset: consumed }); }
-        consumed -= length;
-        first = false;
-    }
-    None
-}
-
 struct Running {
     key: Key,
     interrupt: javascript::ExecutionInterrupt,
@@ -226,7 +200,6 @@ impl App {
         self.update_script_geometry();
         self.anchor_geometry_scope = std::rc::Rc::new(());
         self.inspector.invalidate();
-        self.selection = None;
         self.viewport_reflow.wanted = Some(key);
         (self.wake)();
         true
@@ -281,13 +254,10 @@ impl App {
                 && Key::current(self) == Some(running.key) {
                 self.viewport_reflow.wanted = None;
                 if let Some((viewport, cache)) = result {
-                    let selection = self.selection.and_then(|s| Some(Selection {
-                        start: remap_point(s.start, &self.page, &viewport)?, end: remap_point(s.end, &self.page, &viewport)?,
-                    }));
-                    let runs = viewport.runs.as_ptr();
+                    // A gesture can end on the old layout while this one is made.
+                    let selected = self.places_to_keep();
                     self.page = layout::Layout::from_parts(viewport, cache.map(|c| c.into_cache()));
-                    self.finish_viewport_reflow(Instant::now(), true, false);
-                    if runs == self.page.runs.as_ptr() { self.selection = selection; }
+                    self.finish_viewport_reflow(Instant::now(), true, false, selected);
                     self.sync_editors();
                     self.follow_control_states();
                 } else { self.reflow(); }

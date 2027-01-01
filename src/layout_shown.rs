@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::app::page_presentation::shown_page::{Aims, ControlPlace, Edges, Hit, Inset, Part, PartKind, Region, ShownContent, ShownPage, ShownText, Text};
 
 impl ShownText for TextRun {
+    fn node(&self) -> usize { self.node }
     fn x(&self) -> i32 { self.x }
     fn y(&self) -> i32 { self.y }
     fn width(&self) -> i32 { self.width() }
@@ -11,6 +12,7 @@ impl ShownText for TextRun {
     fn text(&self) -> &str { &self.text }
     fn separator(&self) -> &'static str { self.separator_before }
     fn quarters(&self) -> u8 { self.quarters }
+    fn rtl(&self) -> bool { self.shaped.as_ref().is_some_and(|shape| shape.width() != 0 && shape.x(0) != 0) }
     fn character_at(&self, x: i32) -> usize { self.character_at(x) }
     fn part(&self, start: usize, end: usize) -> (i32, i32) { self.part(start, end) }
 }
@@ -25,7 +27,7 @@ impl TextRun {
             Edges::Shaped { rtl: shape.width() != 0 && shape.x(0) != 0, along, starts }
         });
         Text {
-            x: self.x, y: self.y, width: self.width(), height: self.height(), text: self.text.clone(),
+            node: self.node, x: self.x, y: self.y, width: self.width(), height: self.height(), text: self.text.clone(),
             separator: self.separator_before, clip, edges, quarters: self.quarters,
         }
     }

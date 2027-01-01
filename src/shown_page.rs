@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 /// A text with one appearance on one line.
 pub(crate) trait ShownText {
+    /// The text of the document that it shows a part of.
+    fn node(&self) -> usize;
     fn x(&self) -> i32;
     fn y(&self) -> i32;
     fn width(&self) -> i32;
@@ -25,6 +27,8 @@ pub(crate) trait ShownText {
     fn part(&self, start: usize, end: usize) -> (i32, i32);
     /// How often the text is turned to the right, by a quarter each time.
     fn quarters(&self) -> u8;
+    /// Whether its characters follow each other to the left, before it is turned.
+    fn rtl(&self) -> bool;
     /// Whether the text runs up or down.
     fn lies(&self) -> bool { self.quarters() % 2 == 1 }
     /// The room of the text from its upper to its lower side, before it is turned.
@@ -155,6 +159,7 @@ pub(crate) struct ShownPage {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Text {
+    pub(crate) node: usize,
     pub(crate) x: i32,
     pub(crate) y: i32,
     pub(crate) width: i32,
@@ -264,6 +269,7 @@ impl Text {
 }
 
 impl ShownText for Text {
+    fn node(&self) -> usize { self.node }
     fn x(&self) -> i32 { self.x }
     fn y(&self) -> i32 { self.y }
     fn width(&self) -> i32 { self.width }
@@ -271,6 +277,7 @@ impl ShownText for Text {
     fn text(&self) -> &str { &self.text }
     fn separator(&self) -> &'static str { self.separator }
     fn quarters(&self) -> u8 { self.quarters }
+    fn rtl(&self) -> bool { matches!(self.edges, Edges::Shaped { rtl: true, .. }) }
     fn part(&self, start: usize, end: usize) -> (i32, i32) {
         let (start, end) = (self.edge(start), self.edge(end));
         (self.x.saturating_add(start.min(end)), end.saturating_sub(start).saturating_abs())

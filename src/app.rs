@@ -4,6 +4,10 @@ use crate::html::{self, Document};
 use crate::image::Bitmap;
 use crate::layout::{self, Layout, PaintItem};
 use page_presentation::shown_page::{texts, PartKind, ShownContent};
+#[path = "app_selection_place.rs"]
+mod selection_place;
+#[path = "app_selection_keys.rs"]
+mod selection_keys;
 #[path = "app_viewport_reflow.rs"]
 mod viewport_reflow;
 use crate::loader::{self, Loaded, WaitingDocument};
@@ -475,6 +479,10 @@ pub struct App {
     late_fonts: late_fonts::LateFonts,
     pending_images: HashMap<usize, u64>,
     script_epoch: u64,
+    /// The document and the view that the page was laid out for.
+    laid_out: Option<(u64, View)>,
+    /// Where the end of the selection keeps to while it moves between lines.
+    selection_aim: Option<(TextPoint, i32)>,
     script_navigation_count: usize,
     script_navigation_since: std::time::Instant,
     history: session_history::HistorySlot,
@@ -651,6 +659,8 @@ impl App {
             late_fonts: Default::default(),
             pending_images: HashMap::new(),
             script_epoch: 0,
+            laid_out: None,
+            selection_aim: None,
             script_navigation_count: 0,
             script_navigation_since: std::time::Instant::now(),
             history: session_history::HistorySlot::Local(SessionHistory::shared(HistoryEntry {
@@ -2479,6 +2489,7 @@ impl App {
             return;
         }
         self.viewport_reflow.retire();
+        let selected = self.places_to_keep();
         self.sync_native_focus_css();
         let svg_started=std::time::Instant::now();
         let environment=Some(self.css_media_environment());
@@ -2539,10 +2550,10 @@ impl App {
             }
             self.page.set_root_scroll_x(self.scroll_x, self.width - 12);
         }
-        self.finish_viewport_reflow(svg_started, svg_complete, previous_svg_error);
+        self.finish_viewport_reflow(svg_started, svg_complete, previous_svg_error, selected);
     }
 
-    fn finish_viewport_reflow(&mut self, svg_started: std::time::Instant, svg_complete: bool, previous_svg_error: bool) {
+    fn finish_viewport_reflow(&mut self, svg_started: std::time::Instant, svg_complete: bool, previous_svg_error: bool, selected: Option<selection_place::Places>) {
         if self.alternate.is_none() {
             self.stylesheet_cache = self.page.stylesheet_cache.clone();
             let viewports_complete=self.sync_inline_svg_viewports(svg_started);
@@ -2567,7 +2578,8 @@ impl App {
         } else {
             self.update_script_geometry();
         }
-        self.selection = None;
+        self.selection = selected.and_then(|places| places.find(&*self.page));
+        self.laid_out = Some((self.script_epoch, self.view));
         self.drag = Drag::None;
         if !self.apply_script_scroll() {
             self.set_scroll(self.scroll.clamp(0, self.max_scroll()));
@@ -2953,13 +2965,10 @@ impl App {
         self.reflow_preserving_drag();
     }
     pub(super) fn reflow_preserving_drag(&mut self){
-        let selection=self.selection;
-        let old_runs=selection.map(|_|std::mem::take(&mut self.page.runs));
         // CSS state changes must not discard the caret/drag committed by the
         // native press. A vanished control still cancels its old drag owner.
         let drag=std::mem::replace(&mut self.drag,Drag::None);
         self.reflow();
-        if let Some(old)=old_runs{if old.len()==self.page.runs.len()&&old.iter().zip(&self.page.runs).all(|(a,b)|a.node==b.node&&a.text==b.text){self.selection=selection;}}
         let keep=match &drag{Drag::Control{node}|Drag::SelectOption{node,..}=>self.page.controls.iter().any(|c|c.node==*node),Drag::Field=>self.focus!=Focus::Page,_=>true};
         if keep{self.drag=drag;}
     }
@@ -3682,6 +3691,7 @@ impl App {
             }
             return PlatformAction::None;
         }
+        if self.selection_key(key, ctrl, shift) { return PlatformAction::None; }
         if ctrl {
             match key {
                 0x44 => self.add_current_bookmark(),
@@ -3705,14 +3715,6 @@ impl App {
                 0x41 => {
                     if self.has_editor() {
                         self.editor().select_all();
-                    } else if let Some(last) = self.page.runs.last() {
-                        self.selection = Some(Selection {
-                            start: TextPoint { run: 0, offset: 0 },
-                            end: TextPoint {
-                                run: self.page.runs.len() - 1,
-                                offset: last.text.chars().count(),
-                            },
-                        });
                     }
                 }
                 0x43 | 0x58 => {
@@ -4047,6 +4049,9 @@ impl App {
                 previous = Some(i);
             }
         }
+        // An end right behind the space before a text has that space too.
+        let (_, end) = selection.ordered();
+        if end.offset == 0 && previous.is_some_and(|last| last < end.run) { out.push_str(page.text(end.run).map_or("", |run| run.separator())); }
         out
     }
     fn point_at(&self, x: i32, y: i32) -> Option<TextPoint> {

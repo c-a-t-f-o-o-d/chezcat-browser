@@ -3,6 +3,7 @@
 use super::document_paint::DocumentPainter;
 pub(crate) use super::inline_svg::{drawn_source, file_insets};
 use super::page_document::PageDocument;
+use super::selection_place::Marked;
 use super::*;
 use crate::javascript::ExecutionInterrupt;
 use crate::paint::ClipRect;
@@ -131,7 +132,7 @@ pub(super) struct RasterInputs<'a> {
     scroll_x: i32,
     focus: Focus,
     view: View,
-    selection: Option<Selection>,
+    selection: Option<Marked>,
     popup: Option<SelectPopup>,
     images: Cow<'a, Images>,
     backgrounds: Cow<'a, Images>,
@@ -153,7 +154,7 @@ impl<'a> RasterInputs<'a> {
             scroll_x: app.scroll_x,
             focus: app.focus,
             view: app.view,
-            selection: app.selection,
+            selection: app.selection.map(Marked::Points),
             popup: app.select_popup,
             images: Cow::Borrowed(&app.images),
             backgrounds: Cow::Borrowed(&app.backgrounds),
@@ -237,7 +238,7 @@ impl<'a> RasterInputs<'a> {
             scroll,
             focus,
             view: self.view,
-            selection: self.selection,
+            selection: self.selection.and_then(|marked| marked.points(page)),
             matches,
             match_index,
             video_retired: retired,
@@ -832,7 +833,7 @@ pub(super) struct Scroll {
     seen_frame: u64,
     place: (i32, i32),
     popup: Option<SelectPopup>,
-    selection: Option<Selection>,
+    selection: Option<Marked>,
     focus: Focus,
     page_scroll: i32,
     fragment: Option<(String, Option<IndicatedPart>)>,
@@ -1065,7 +1066,7 @@ impl App {
             revision,
             seen_frame: self.seen_native_frame(),
             inspected_node,
-            raster: Arc::new(RasterInputs::from_app(self).into_owned()),
+            raster: Arc::new(RasterInputs { selection: self.selected_places().map(Marked::Places), ..RasterInputs::from_app(self).into_owned() }),
             films: self.films(),
             svg_files: self.svg_sprites.available(),
             styles: self.styles.clone(),
@@ -1104,7 +1105,7 @@ impl App {
             seen_frame: self.seen_native_frame(),
             place: (self.scroll_x, self.scroll),
             popup: self.select_popup,
-            selection: self.selection,
+            selection: self.selected_places().map(Marked::Places),
             focus: self.focus,
             page_scroll: self.page_scroll,
             fragment: self.native_scroll_fragment().map(|(name, part)| (name.to_owned(), part)),

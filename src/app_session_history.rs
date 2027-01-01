@@ -1755,7 +1755,7 @@ window.onhashchange=function(e) {
         app.apply_loading_scroll(Some(LoadingScroll::NamedFragment("choice".into(), None)));
         assert_eq!(app.native_scroll_fragment(), Some(("choice", None)));
         let mut home = crate::app::page_input::InputResult::default();
-        home.effect = Some(crate::app::page_input::Effect::Scroll { key: 0x24, shift: false });
+        home.effect = Some(crate::app::page_input::Effect::Scroll { key: 0x24, ctrl: false, shift: false });
         app.apply_native_input_result(Ticket { page_key: owner, sequence: 0 }, home);
         assert_eq!(app.native_scroll_fragment(), None);
         settle(&mut app, &wake, |app| app.scroll == 0);
