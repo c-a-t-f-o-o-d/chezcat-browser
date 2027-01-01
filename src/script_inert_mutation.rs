@@ -14,9 +14,7 @@ impl Bridge<'_> {
         let Some(Value::Host(child))=args.first() else{return Err(("TypeError","Inert child mutation requires a genuine Node.".into()));};
         let arena=&self.state.inert_documents;
         if method!="removeChild"{
-            let mut ancestor=Some(parent);let bound=arena.entries.len().saturating_add(arena.adopted.len()).saturating_add(self.doc.nodes.len()).saturating_add(1);
-            for _ in 0..bound{let Some(handle)=ancestor else{break;};if handle==*child{return Err(("HierarchyRequestError","Inert insertion would create an ancestor cycle.".into()));}ancestor=arena.node(handle).and_then(|node|node.parent.or_else(||if let Kind::Fragment{template}=node.kind{template}else{None}));}
-            if ancestor.is_some(){return Err(("NotSupportedError","Inert ancestor topology is inconsistent.".into()));}
+            if self.holds_inert_parent(*child,parent)?{return Err(("HierarchyRequestError","Inert insertion would create an ancestor cycle.".into()));}
         }
         if method=="insertBefore" {
             match args.get(1) {
@@ -31,28 +29,34 @@ impl Bridge<'_> {
             }
         }
         if method!="removeChild"&&self.doctype_receiver(*child)&&!self.inert_document_children_receiver(parent){return Err(("HierarchyRequestError","DocumentType requires a Document parent.".into()));}
-        let Some(source)=arena.node(*child) else {
-            if method=="appendChild" && self.template_fragment_receiver(parent){return self.validate_template_append(parent,args);}
-            return Err(("NotSupportedError","Inert child mutation requires a node in the same inert owner document.".into()));
-        };
         if method=="removeChild" {
-            if source.parent!=Some(parent){return Err(("NotFoundError","The Node is not a child of this inert parent.".into()));}
-        }else{
-            if !matches!(self.inert_node_type(*child),Some(1|3|4|7|8|11))&&!(self.inert_document_children_receiver(parent)&&self.inert_node_type(*child)==Some(10)) {
-                return Err(("HierarchyRequestError","This inert Node cannot be inserted as a child.".into()));
-            }
-            if source.owner!=arena.node(parent).ok_or(("TypeError","Missing inert parent.".into()))?.owner {
-                return Err(("NotSupportedError","Cross-document inert adoption is not implemented.".into()));
-            }
+            if arena.node(*child).is_none_or(|node|node.parent!=Some(parent)){return Err(("NotFoundError","The Node is not a child of this inert parent.".into()));}
+            return Ok(());
         }
-        self.validate_document_children(parent,method,args)
+        let kind=self.tree_walker_node_type(*child);
+        if !matches!(kind,Some(1|3|4|7|8|11))&&!(self.inert_document_children_receiver(parent)&&kind==Some(10)) {
+            return Err(("HierarchyRequestError","This Node cannot be inserted as a child.".into()));
+        }
+        self.validate_document_children(parent,method,args)?;
+        if self.adopted_on_insertion(parent,*child)&&!self.template_append(parent,method,args){return self.validate_adopting_insertion(parent,*child);}
+        Ok(())
+    }
+
+    /// Whether the content of a template takes this node of the page as it is.
+    fn template_append(&self,parent:u32,method:&str,args:&[Value])->bool {
+        method=="appendChild"&&matches!(args.first(),Some(Value::Host(child)) if self.state.inert_documents.node(*child).is_none())
+            &&self.template_fragment_receiver(parent)&&self.validate_template_append(parent,args).is_ok()
     }
 
     pub(in crate::scripting) fn mutate_inert_children(&mut self,parent:u32,method:&str,args:&[Value])->Result<Value,String> {
         let moving=method==parent_node_interface::MOVE;
         self.validate_inert_mutation(parent,if moving{"insertBefore"}else{method},args).map_err(|(_,message)|message)?;
         let Value::Host(child)=args[0] else{unreachable!()};
-        if self.state.inert_documents.node(child).is_none(){return self.append_template_child(parent,args);}
+        if self.template_append(parent,method,args){return self.append_template_child(parent,args);}
+        if method!="removeChild"&&self.adopted_on_insertion(parent,child){
+            self.insert_adopted(parent,child,match args.get(1){Some(Value::Host(reference)) if method!="appendChild"=>Some(*reference),_=>None})?;
+            return Ok(Value::Host(child));
+        }
         let source=self.state.inert_documents.node(child).unwrap();
         let old_parent=source.parent;
         let fragment=matches!(source.kind,Kind::Fragment{..});

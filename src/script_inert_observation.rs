@@ -131,14 +131,9 @@ impl Bridge<'_> {
         if method == "appendChild" && old_parent == Some(parent) && siblings.last() == Some(child) {
             return Ok(Vec::new());
         }
-        let donor = self.inert_node_type(*child) == Some(11) && method != "removeChild";
-        let count = if donor {
-            self.inert_children(*child)
-                .ok_or("Inert observer fragment is unavailable.")?
-                .len()
-        } else {
-            1
-        };
+        let donor = self.tree_walker_node_type(*child) == Some(11) && method != "removeChild";
+        let inserted = self.inserted_nodes(*child);
+        let count = if donor { inserted.len() } else { 1 };
         if donor && count == 0 {
             return Ok(Vec::new());
         }
@@ -157,7 +152,7 @@ impl Bridge<'_> {
             .try_reserve_exact(count)
             .map_err(|_| "Inert observer child snapshot reservation failed.")?;
         if donor {
-            added.extend_from_slice(self.inert_children(*child).unwrap());
+            added.extend_from_slice(&inserted);
             let mut removed = Vec::new();
             removed
                 .try_reserve_exact(count)
@@ -198,6 +193,8 @@ impl Bridge<'_> {
                     previous,
                     next,
                 });
+            } else if method != "removeChild" && self.adopted_on_insertion(parent, *child) {
+                records.extend(self.adoption_changes(args)?);
             }
             if method == "removeChild" {
                 return Ok(records);

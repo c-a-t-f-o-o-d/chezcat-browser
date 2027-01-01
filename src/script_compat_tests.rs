@@ -4782,7 +4782,7 @@ document.title='inert-adoption-ok';
 }
 
 #[test]
-fn template_content_append_refuses_active_and_cyclic_transfers_atomically() {
+fn template_content_append_adopts_page_nodes_and_refuses_resources_and_cycles() {
     let (mut doc, mut forms, mut page, _) = page("<html><body><div id=guard></div></body></html>", &[]);
     let result = page.console_eval(&mut doc, &mut forms, r#"
 var outer=document.createElement('template'), inner=document.createElement('template');
@@ -4790,23 +4790,24 @@ var outerFragment=outer.content, innerFragment=inner.content;
 outerFragment.appendChild(inner);
 var connected=document.createElement('div'), image=document.createElement('img'), bad=0;
 document.body.appendChild(connected);
-for(var node of [connected,image,{}]){
+for(var node of [image,{}]){
   try{innerFragment.appendChild(node);}catch(e){
     if(e.name==='TypeError'||e.name==='NotSupportedError')bad++;else throw e;
   }
 }
 var separate=document.implementation.createHTMLDocument().createElement('template').content;
-try{separate.appendChild(outer);}catch(e){if(e.name==='NotSupportedError')bad++;else throw e;}
-if(bad!==4||innerFragment.firstChild!==null||outerFragment.firstChild!==inner||
-   connected.parentNode!==document.body||image.parentNode!==null||separate.firstChild!==null)
-    throw 'rejected transfer';
+if(bad!==2||innerFragment.firstChild!==null||connected.parentNode!==document.body||image.parentNode!==null)throw 'rejected transfer';
+innerFragment.appendChild(connected);separate.appendChild(outer);
+if(connected.parentNode!==innerFragment||connected.ownerDocument!==innerFragment.ownerDocument||document.body.contains(connected)||
+   separate.firstChild!==outer||outer.ownerDocument!==separate.ownerDocument||outerFragment.firstChild!==inner)
+    throw 'adopted transfer';
 "#);
     assert_eq!(result.errors, 0, "{}", page.report());
     let retained = page.state.retained;
     let result = page.console_eval(&mut doc, &mut forms, "var cycle=false;try{innerFragment.appendChild(outer);}catch(e){cycle=e instanceof DOMException&&e.name==='HierarchyRequestError'&&e.message.indexOf('ancestor cycle')>=0;}if(!cycle)throw 'actual typed ancestor cycle refusal';");
     assert_eq!(result.errors,0,"{}",page.report());
     assert_eq!(page.state.retained, retained);
-    let result = page.console_eval(&mut doc, &mut forms, "if(outer.parentNode!==null||innerFragment.firstChild!==null||outerFragment.firstChild!==inner)throw 'cycle changed tree';");
+    let result = page.console_eval(&mut doc, &mut forms, "if(outer.parentNode!==separate||innerFragment.childNodes.length!==1||outerFragment.firstChild!==inner)throw 'cycle changed tree';");
     assert_eq!(result.errors, 0, "{}", page.report());
 }
 

@@ -44,37 +44,10 @@ impl Bridge<'_> {
             unreachable!()
         };
         let arena = &self.state.inert_documents;
-        let mut ancestor = Some(parent);
-        let bound = arena
-            .entries
-            .len()
-            .saturating_add(arena.adopted.len())
-            .saturating_add(self.doc.nodes.len())
-            .saturating_add(1);
-        for _ in 0..bound {
-            let Some(handle) = ancestor else {
-                break;
-            };
-            if handle == incoming {
-                return Err((
-                    "HierarchyRequestError",
-                    "Inert replacement would create a cycle.".into(),
-                ));
-            }
-            ancestor = arena.node(handle).and_then(|n| {
-                n.parent.or_else(|| {
-                    if let Kind::Fragment { template } = n.kind {
-                        template
-                    } else {
-                        None
-                    }
-                })
-            });
-        }
-        if ancestor.is_some() {
+        if self.holds_inert_parent(incoming, parent)? {
             return Err((
-                "NotSupportedError",
-                "Inert ancestor topology is inconsistent.".into(),
+                "HierarchyRequestError",
+                "Inert replacement would create a cycle.".into(),
             ));
         }
         if arena
@@ -95,17 +68,11 @@ impl Bridge<'_> {
                 "This Node cannot be inserted into an inert Element or fragment.".into(),
             ));
         }
-        let Some(source) = arena.node(incoming) else {
-            return Err(("NotSupportedError","Replacement requires the same represented inert owner; cross-owner adoption is unavailable.".into()));
-        };
-        let owner = arena.node(parent).unwrap().owner;
-        if source.owner != owner {
-            return Err((
-                "NotSupportedError",
-                "Cross-document inert replacement adoption is not implemented.".into(),
-            ));
+        self.validate_document_children(parent, "replaceChild", args)?;
+        if self.adopted_on_insertion(parent, incoming) {
+            return self.validate_adopting_insertion(parent, incoming);
         }
-        self.validate_document_children(parent,"replaceChild",args)
+        Ok(())
     }
     pub(in crate::scripting) fn replace_inert_child(
         &mut self,
@@ -120,6 +87,16 @@ impl Bridge<'_> {
         let Value::Host(outgoing) = args[1] else {
             unreachable!()
         };
+        if self.adopted_on_insertion(parent, incoming) {
+            let siblings = self.inert_children(parent).ok_or("Missing inert parent.")?;
+            let length = siblings.len();
+            let at = siblings.iter().position(|&node| node == outgoing);
+            let next = at.and_then(|at| siblings.get(at + 1)).copied();
+            self.state.work(length)?;
+            self.mutate_inert_children(parent, "removeChild", &[Value::Host(outgoing)])?;
+            self.insert_adopted(parent, incoming, next)?;
+            return Ok(Value::Host(outgoing));
+        }
         let source = self.state.inert_documents.node(incoming).unwrap();
         let old_parent = source.parent;
         let fragment = self.inert_node_type(incoming) == Some(11);
@@ -285,7 +262,8 @@ impl Bridge<'_> {
         };
         self.validate_inert_replace(parent, args)
             .map_err(|(_, m)| m)?;
-        let fragment = self.inert_node_type(*incoming) == Some(11);
+        let inserted = self.inserted_nodes(*incoming);
+        let fragment = self.tree_walker_node_type(*incoming) == Some(11);
         let source = self.inert_observation_parent(*incoming);
         let siblings = self
             .inert_children(parent)
@@ -300,13 +278,7 @@ impl Bridge<'_> {
         if next == Some(*incoming) {
             next = siblings.get(at + 2).copied();
         }
-        let count = if fragment {
-            self.inert_children(*incoming)
-                .ok_or("Inert replacement observer fragment is unavailable.")?
-                .len()
-        } else {
-            1
-        };
+        let count = inserted.len();
         self.state.work(
             length.saturating_add(count).saturating_add(
                 source.map_or(0, |p| self.inert_children(p).map_or(0, |c| c.len())),
@@ -323,11 +295,7 @@ impl Bridge<'_> {
         added
             .try_reserve_exact(count)
             .map_err(|_| "Cannot reserve inert replacement added nodes.")?;
-        if fragment {
-            added.extend_from_slice(self.inert_children(*incoming).unwrap());
-        } else {
-            added.push(*incoming);
-        }
+        added.extend_from_slice(&inserted);
         let mut changes = Vec::new();
         changes
             .try_reserve_exact(2)
@@ -361,6 +329,8 @@ impl Bridge<'_> {
                     previous,
                     next,
                 });
+            } else if self.adopted_on_insertion(parent, *incoming) {
+                changes.extend(self.adoption_changes(args)?);
             }
         }
         changes.push(NativeChildListChange {

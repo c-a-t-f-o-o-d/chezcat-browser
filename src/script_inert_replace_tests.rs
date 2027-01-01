@@ -57,7 +57,7 @@ document.getElementById('mount').appendChild(template.content);if(!next.isConnec
     );
 }
 #[test]
-fn inert_replace_argument_brand_error_order_structural_and_cross_owner_refusal_are_atomic() {
+fn inert_replace_argument_brand_error_order_and_structural_refusal_are_atomic_and_foreign_nodes_are_adopted() {
     let (mut d, mut f, mut p) = page();
     execute(
         &mut d,
@@ -69,8 +69,9 @@ function fails(fn,name,code){var caught=false;try{fn();}catch(e){caught=e.name==
 fails(function(){parent.replaceChild(parent,null);},'TypeError');fails(function(){parent.replaceChild(parent,other);},'HierarchyRequestError',3);fails(function(){parent.replaceChild(next,other);},'NotFoundError',8);
 fails(function(){parent.replaceChild({toString:function(){calls++;return 'fake';}},old);},'TypeError');fails(function(){parent.replaceChild(next);},'TypeError');
 fails(function(){Node.prototype.replaceChild.call(owner.createTextNode('leaf'),next,old);},'HierarchyRequestError',3);fails(function(){parent.replaceChild(owner,old);},'HierarchyRequestError',3);
-var foreign=document.implementation.createHTMLDocument('foreign').createElement('div');fails(function(){parent.replaceChild(foreign,old);},'NotSupportedError',9);
+var foreign=document.implementation.createHTMLDocument('foreign').createElement('div');fails(function(){parent.replaceChild(foreign,other);},'NotFoundError',8);
 if(calls||parent.childNodes.length!==1||parent.firstChild!==old||old.parentNode!==parent||next.parentNode!==null||foreign.parentNode!==null||owner.documentElement.localName!=='html')throw 'refusal changed topology';
+if(parent.replaceChild(foreign,old)!==old||parent.firstChild!==foreign||parent.childNodes.length!==1||foreign.ownerDocument!==owner||old.parentNode!==null)throw 'adopting replacement';
 var previous=owner.documentElement;if(owner.replaceChild(next,previous)!==previous||owner.documentElement!==next||previous.parentNode!==null||next.parentNode!==owner||owner.head!==null||owner.body!==null)throw 'genuine now-supported document replacement';
 "#,
     );

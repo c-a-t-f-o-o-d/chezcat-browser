@@ -145,7 +145,6 @@ if(document.getRootNode!==rootShadow||document.getRootNode()!=='ordinary root sh
 if(!delete document.getRootNode||document.getRootNode!==nativeRoot||document.getRootNode()!==document)throw 'Node method deletion restores canonical prototype';
 "#);
     for source in [
-        "Object.defineProperty(document,'title',{value:'fake title'});",
         "Object.defineProperty(document,'body',{value:{fake:true}});",
         "Object.defineProperty(document,'createElement',{value:function(){return null;}});",
         "document.body=null;",
@@ -155,5 +154,7 @@ if(!delete document.getRootNode||document.getRootNode!==nativeRoot||document.get
         assert_eq!(outcome.errors, 1, "{source}\n{}", page.report());
         run(&mut doc, &mut forms, &mut page, "if(document.title!=='Document native title kept'||document.body!==nativeBody||document.createElement!==nativeCreate||document.getRootNode!==nativeRoot||document.getRootNode()!==document||document.fixtureState.kept!==37)throw 'native refusal changed state';");
     }
+    // The title is an accessor of the prototype, so a page can hide it.
+    run(&mut doc, &mut forms, &mut page, "var title=Object.getOwnPropertyDescriptor(Document.prototype,'title');Object.defineProperty(document,'title',{value:'own title',configurable:true});if(document.title!=='own title'||title.get.call(document)!=='Document native title kept'||!delete document.title||document.title!=='Document native title kept')throw 'own title';");
     assert_eq!(doc.title, "Document native title kept");
 }
