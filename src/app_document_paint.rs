@@ -2,6 +2,7 @@
 //! borrowed from the same document owner for the duration of a paint.
 use super::*;
 use crate::paint::ClipRect;
+use crate::layout::line_ends::{Fade, SeenEnds, SeenMark};
 use std::sync::Arc;
 use super::svg_animation::Layer;
 
@@ -49,11 +50,49 @@ pub(super) struct DocumentPainter<'a> {
 }
 
 /// Texts that cast their shadows together.
-struct ShadowGroup {
+struct ShadowGroup<'a> {
     casts: crate::text::shadow::Casts,
     link: Option<usize>,
-    runs: Vec<usize>,
+    /// Each text with its left upper corner in the page.
+    runs: Vec<(&'a layout::TextRun, [i32; 2])>,
     clip: ClipRect,
+}
+
+/// What was below an item whose end gets transparent.
+struct Faded { fades: Vec<Fade>, area: ClipRect, before: Vec<u32> }
+
+impl Faded {
+    fn keep(canvas: &Canvas, fades: &[Fade], dy: i32) -> Option<Self> {
+        let fades: Vec<Fade> = fades.iter().map(|fade| Fade { area: fade.area.translate_y(dy), ..*fade }).collect();
+        let all = ClipRect::new(0, 0, canvas.width as i32, canvas.height as i32);
+        let area = fades.iter().map(|fade| fade.area).reduce(ClipRect::join)?.intersect(canvas.clip()).intersect(all);
+        if area.right <= area.left || area.bottom <= area.top { return None; }
+        let before = (area.top..area.bottom).flat_map(|y| {
+            let start = y as usize * canvas.width;
+            canvas.pixels[start + area.left as usize..start + area.right as usize].iter().copied()
+        }).collect();
+        Some(Self { fades, area, before })
+    }
+
+    /// Give back as much of it as the item has lost.
+    fn give_back(self, canvas: &mut Canvas) {
+        let mut before = self.before.iter();
+        for y in self.area.top..self.area.bottom {
+            for x in self.area.left..self.area.right {
+                let Some(&old) = before.next() else { return };
+                let pixel = &mut canvas.pixels[y as usize * canvas.width + x as usize];
+                if *pixel == old { continue; }
+                let left = self.fades.iter().filter(|fade| fade.area.contains(x, y)).map(|fade| fade.left(x, y)).fold(1.0f32, f32::min);
+                if left < 1.0 {
+                    let mix = |shift: u32| {
+                        let part = |color: u32| (color >> shift & 255) as f32;
+                        ((part(old) + (part(*pixel) - part(old)) * left).round() as u32) << shift
+                    };
+                    *pixel = *pixel & 0xff00_0000 | mix(16) | mix(8) | mix(0);
+                }
+            }
+        }
+    }
 }
 
 impl DocumentPainter<'_> {
@@ -153,13 +192,13 @@ impl DocumentPainter<'_> {
     /// another group or clip. Neighbors with the same shadows cast them
     /// together. Only texts whose shadows can be seen count.
     #[inline(never)]
-    fn shadow_groups(&self, first: usize, clip: ClipRect) -> (usize, Vec<ShadowGroup>) {
-        let own = self.page.paint_clip(first);
+    fn shadow_groups(&self, first: usize, clip: ClipRect, ends: &SeenEnds) -> (usize, Vec<ShadowGroup<'_>>) {
+        let own = (self.page.paint_clip(first), ends.clip(first));
         let edges = &self.page.opacity_groups;
         let mut groups: Vec<ShadowGroup> = Vec::new();
         let mut end = first;
         while let Some(item) = self.page.items.get(end) {
-            if self.page.paint_clip(end) != own || end > first && edges.iter().any(|group| group.start == end || group.end == end) { break; }
+            if (self.page.paint_clip(end), ends.clip(end)) != own || !ends.fades(end).is_empty() && end > first || end > first && edges.iter().any(|group| group.start == end || group.end == end) { break; }
             let PaintItem::Text(index) = *item else { if matches!(item, PaintItem::HitBox { .. }) { end += 1; continue } else { break } };
             end += 1;
             let run = &self.page.runs[index];
@@ -168,8 +207,8 @@ impl DocumentPainter<'_> {
             // The color of a link can differ from that of the text beside it.
             let link = run.link.filter(|_| casts.iter().any(|cast| cast.linked));
             match groups.last_mut().filter(|group| std::sync::Arc::ptr_eq(&group.casts, casts) && group.link == link) {
-                Some(group) => group.runs.push(index),
-                None => groups.push(ShadowGroup { casts: casts.clone(), link, runs: vec![index], clip }),
+                Some(group) => group.runs.push((run, [run.x, run.y])),
+                None => groups.push(ShadowGroup { casts: casts.clone(), link, runs: vec![(run, [run.x, run.y])], clip }),
             }
         }
         (end, groups)
@@ -180,19 +219,19 @@ impl DocumentPainter<'_> {
         let dy = self.top - self.scroll;
         let before = canvas.clip();
         for group in groups.iter().filter(|group| group.casts.iter().any(|cast| cast.inset == inset)) {
-            let runs = || group.runs.iter().map(|&index| &self.page.runs[index]);
-            let place = |run: &layout::TextRun| {
+            let runs = || group.runs.iter().copied();
+            let place = |(run, at): (&layout::TextRun, [i32; 2])| {
                 let ink = run.ink_bounds();
-                ClipRect { left: run.x.saturating_add(ink.left), top: run.y.saturating_add(dy).saturating_add(ink.top), right: run.x.saturating_add(ink.right), bottom: run.y.saturating_add(dy).saturating_add(ink.bottom) }
+                ClipRect { left: at[0].saturating_add(ink.left), top: at[1].saturating_add(dy).saturating_add(ink.top), right: at[0].saturating_add(ink.right), bottom: at[1].saturating_add(dy).saturating_add(ink.bottom) }
             };
             let Some(ink) = runs().map(place).reduce(ClipRect::join) else { continue };
             let source = crate::text::shadow::Source {
-                ink, origin: [0, dy], colored: runs().any(|run| run.shaped.as_ref().is_some_and(crate::text::Shape::colored)),
-                draw: &|canvas, [left, top], color| for run in runs() {
+                ink, origin: [0, dy], colored: runs().any(|(run, _)| run.shaped.as_ref().is_some_and(crate::text::Shape::colored)),
+                draw: &|canvas, [left, top], color| for (run, at) in runs() {
                     // A tall shadow is made of strips, and few texts are in each.
-                    let (own, part) = (place(run), ClipRect::new(left, top, canvas.width as i32, canvas.height as i32));
+                    let (own, part) = (place((run, at)), ClipRect::new(left, top, canvas.width as i32, canvas.height as i32));
                     if own.right <= part.left || own.left >= part.right || own.bottom <= part.top || own.top >= part.bottom { continue; }
-                    let (x, y) = (run.x.saturating_sub(left), run.y.saturating_add(dy).saturating_sub(top));
+                    let (x, y) = (at[0].saturating_sub(left), at[1].saturating_add(dy).saturating_sub(top));
                     let quarters = crate::paint::Quarters::new(ClipRect::new(x, y, run.width(), run.height()), run.quarters);
                     canvas.turned(quarters, |canvas| self.draw_letters(canvas, run, [x, y], Some(color)));
                 },
@@ -205,6 +244,27 @@ impl DocumentPainter<'_> {
             }
         }
         canvas.set_clip(Some(before));
+    }
+
+    /// Draw what stands for the hidden end of a line.
+    #[inline(never)]
+    fn paint_line_mark(&self, canvas: &mut Canvas, mark: &SeenMark, viewport: ClipRect, interrupt: Option<&crate::javascript::ExecutionInterrupt>) {
+        let dy = self.top - self.scroll;
+        let clip = self.page.paint_clip(mark.after).map_or(viewport, |clip| viewport.intersect(clip.translate_y(dy)));
+        let (run, [x, y]) = (mark.run, [mark.at[0], mark.at[1].saturating_add(dy)]);
+        canvas.set_clip(Some(clip));
+        let group = run.shadows.as_ref().map(|casts| [ShadowGroup { casts: casts.clone(), link: run.link, runs: vec![(run, mark.at)], clip }]);
+        if let Some(group) = &group { self.paint_shadows(canvas, group, false, interrupt); }
+        // It looks selected together with all that it stands for.
+        let selected = !mark.hides.is_empty() && self.selection.is_some_and(|selection| mark.hides.iter().all(|&(index, [from, to])|
+            selection.slice(index, self.page.runs[index].text.chars().count()).is_some_and(|(start, end)| start <= from && to <= end)));
+        let quarters = crate::paint::Quarters::new(ClipRect::new(x, y, run.width(), run.height()), run.quarters);
+        canvas.turned(quarters, |canvas| {
+            if selected { canvas.fill_rect(x, y - 1, run.length(), run.thickness(), 0xb4d8fa); }
+            self.draw_letters(canvas, run, [x, y], None);
+        });
+        if let Some(group) = &group { self.paint_shadows(canvas, group, true, interrupt); }
+        canvas.set_clip(Some(clip));
     }
 
     #[inline]
@@ -240,10 +300,12 @@ impl DocumentPainter<'_> {
         let viewport = self.area.map_or(viewport, |area| viewport.intersect(area));
         // Refuse document paint atomically before any authored pixels, while
         // preserving the independently allocated browser/inspector surface.
+        // Marks and transparent ends of lines that go over their block.
+        let ends = self.page.seen_line_ends([viewport.top, viewport.bottom].map(|y| y.saturating_sub(top - self.scroll)), self.selection.is_some());
         let preflight = if self.page.opacity_unavailable { Err(()) }
         else if self.page.opacity_groups.is_empty() { Ok(None) }
         else {
-            self.opacity_paint_bounds(viewport).ok_or(()).and_then(|(regions, work)| {
+            self.opacity_paint_bounds(viewport, &ends).ok_or(()).and_then(|(regions, work)| {
                 crate::paint::OpacityPainter::new(
                     &canvas, &self.page.opacity_groups, &regions, viewport, self.page.items.len(), work,
                 ).map(Some).ok_or(())
@@ -274,7 +336,13 @@ impl DocumentPainter<'_> {
         // Shadows of texts that follow each other are drawn before all of
         // them, and those in their letters after them.
         let mut shadowed = (0, Vec::new());
+        let mut marks = ends.marks.iter().peekable();
+        let mut faded: Option<Faded> = None;
         while next_index < self.page.items.len() {
+            if let Some(faded) = faded.take() { faded.give_back(&mut canvas); }
+            while let Some(mark) = marks.next_if(|mark| mark.after < next_index) {
+                if !opacity.as_ref().is_some_and(|painter| painter.hidden()) { self.paint_line_mark(&mut canvas, mark, viewport, interrupt); }
+            }
             if next_index >= shadowed.0 && !shadowed.1.is_empty() { self.paint_shadows(&mut canvas, &std::mem::take(&mut shadowed.1), true, interrupt); }
             if next_index % layout::PAINT_CHUNK_SIZE == 0 {
                 if interrupt.is_some_and(|signal| signal.is_cancelled()) {
@@ -301,8 +369,10 @@ impl DocumentPainter<'_> {
             let clip = self.page.paint_clip(item_index).map_or(viewport, |clip| {
                 viewport.intersect(clip.translate_y(top - self.scroll))
             });
+            let clip = ends.clip(item_index).map_or(clip, |left| clip.intersect(left.translate_y(top - self.scroll)));
             if self.area.is_some() && (clip.right <= clip.left || clip.bottom <= clip.top) { continue; }
             canvas.set_clip(Some(clip));
+            if !ends.fades(item_index).is_empty() { faded = Faded::keep(&canvas, ends.fades(item_index), top - self.scroll); }
             match *item {
                 PaintItem::HitBox { .. } => {}
                 PaintItem::Control(index) => {
@@ -474,7 +544,7 @@ impl DocumentPainter<'_> {
                 PaintItem::Text(index) => {
                     let run = &self.page.runs[index];
                     if run.shadows.is_some() && item_index >= shadowed.0 {
-                        let (end, groups) = self.shadow_groups(item_index, clip);
+                        let (end, groups) = self.shadow_groups(item_index, clip, &ends);
                         self.paint_shadows(&mut canvas, &groups, false, interrupt);
                         shadowed = (end, groups);
                     }
@@ -542,6 +612,10 @@ impl DocumentPainter<'_> {
             }
         }
         self.paint_shadows(&mut canvas, &shadowed.1, true, interrupt);
+        if let Some(faded) = faded { faded.give_back(&mut canvas); }
+        for mark in marks {
+            if !paint_refused && !opacity.as_ref().is_some_and(|painter| painter.hidden()) { self.paint_line_mark(&mut canvas, mark, viewport, interrupt); }
+        }
         if let Some(painter) = &mut opacity { painter.finish(&mut canvas); }
         canvas.set_clip(None);
         Some(DocumentPaint { canvas, refused: paint_refused })

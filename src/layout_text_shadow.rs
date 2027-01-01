@@ -28,16 +28,20 @@ impl Engine<'_> {
         for &index in atoms {
             let AtomKind::Text(run) = self.atoms[index].kind else { continue };
             let style = self.styles[self.leaves.runs[run].node].clone();
-            let Some(own) = &style.shadows else { continue };
-            // The styles hold the lists, so a list keeps its place.
-            let key = (Arc::as_ptr(own).cast::<TextShadow>() as usize, style.color);
-            if !self.text_shadows.known.contains_key(&key) {
-                let casts = own.iter().map(|shadow| self.cast(shadow, &style)).filter(|cast| cast.color >> 24 != 0).collect();
-                self.text_shadows.known.insert(key, casts);
-            }
-            let casts = &self.text_shadows.known[&key];
-            if !casts.is_empty() { self.leaves.runs[run].shadows = Some(casts.clone()); }
+            if let Some(casts) = self.casts(&style) { self.leaves.runs[run].shadows = Some(casts); }
         }
+    }
+
+    /// The shadows of texts with this style, if any can be seen.
+    pub(super) fn casts(&mut self, style: &Style) -> Option<Casts> {
+        let own = style.shadows.as_ref()?;
+        // The styles hold the lists, so a list keeps its place.
+        let key = (Arc::as_ptr(own).cast::<TextShadow>() as usize, style.color);
+        if !self.text_shadows.known.contains_key(&key) {
+            let casts = own.iter().map(|shadow| self.cast(shadow, style)).filter(|cast| cast.color >> 24 != 0).collect();
+            self.text_shadows.known.insert(key, casts);
+        }
+        Some(&self.text_shadows.known[&key]).filter(|casts| !casts.is_empty()).cloned()
     }
 
     fn cast(&self, shadow: &TextShadow, style: &Style) -> Cast {

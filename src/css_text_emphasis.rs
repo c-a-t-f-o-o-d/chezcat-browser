@@ -62,7 +62,7 @@ impl TextEmphasis {
 pub(crate) fn property(name: &str) -> bool { matches!(name, WHOLE | STYLE | COLOR | POSITION) }
 
 /// The items of a value. A string and a function stay whole.
-fn items(text: &str) -> Option<Vec<&str>> {
+pub(super) fn items(text: &str) -> Option<Vec<&str>> {
     let (mut items, mut at) = (Vec::new(), 0);
     while at < text.len() {
         let rest = &text[at..];
@@ -184,7 +184,7 @@ pub(super) fn computed(style: &mut Style) {
 
 /// A string as style sheets have it.
 /// https://www.w3.org/TR/cssom-1/#serialize-a-string
-fn written(text: &str) -> String {
+pub(super) fn written(text: &str) -> String {
     let mut out = String::from("\"");
     for character in text.chars() {
         match character {

@@ -241,6 +241,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "text-indent",
     "text-justify",
     "text-orientation",
+    "text-overflow",
     "text-shadow",
     "text-transform",
     "text-underline-offset",

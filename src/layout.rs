@@ -83,6 +83,8 @@ mod flex;
 mod focus;
 #[path = "layout_turn.rs"]
 mod turn;
+#[path = "layout_line_ends.rs"]
+pub(crate) mod line_ends;
 #[path = "layout_control_turn.rs"]
 mod control_turn;
 #[path = "layout_combine.rs"]
@@ -808,6 +810,7 @@ pub struct ViewportLayout {
     nested_scrolls_x: HashMap<usize, i32>,
     scroll_parents: Vec<Option<usize>>,
     clip_parents: Vec<Option<usize>>,
+    line_ends: line_ends::Lines,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2185,6 +2188,7 @@ fn format_in(
         nested_scrolls_x: HashMap::new(),
         scroll_parents: Vec::new(),
         clip_parents: Vec::new(),
+        line_ends: Default::default(),
     };
     #[cfg(test)]
     if let Some(interrupt)=interrupt {
@@ -2467,6 +2471,7 @@ fn format_in(
     engine.order_floats(budget.as_deref_mut())?;
     engine.filter_visibility_paint(budget.as_deref_mut())?;
     engine.finish_opacity();
+    engine.find_line_ends();
     #[cfg(test)]
     engine.boxes.publish();
     if engine.retain_nested_hits() {
