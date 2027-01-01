@@ -129,7 +129,8 @@ impl super::document_paint::DocumentPainter<'_> {
                     let y = run.y.saturating_add(dy);
                     // Match the existing painter's vertical admission before
                     // inspecting bounded glyph data and overhangs.
-                    if y.saturating_add(run.height()) <= top || y >= bottom {
+                    let [above, below] = run.reach();
+                    if y.saturating_add(run.height()).saturating_add(below) <= top || y.saturating_sub(above) >= bottom {
                         continue;
                     }
                     let visits = run

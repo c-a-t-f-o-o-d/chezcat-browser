@@ -64,6 +64,8 @@ mod justify;
 mod ruby;
 #[path = "layout_text_emphasis.rs"]
 mod text_emphasis;
+#[path = "layout_text_shadow.rs"]
+mod text_shadow;
 #[path = "layout_text_decoration.rs"]
 mod text_decoration;
 pub(crate) use justify::{half_rooms, joint, Group};
@@ -457,6 +459,7 @@ pub struct TextRun {
     pub(crate) lines: Option<Box<[crate::text::decoration::TextLine]>>,
     /// The marks at its characters.
     pub(crate) marks: Option<Box<crate::text::emphasis::Marks>>,
+    pub(crate) shadows: Option<crate::text::shadow::Casts>,
     /// Text-stream separation; wrapping and font changes do not create spaces.
     pub separator_before: &'static str,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -840,7 +843,8 @@ impl ViewportLayout {
                 let bounds = items.iter().map(|item| match item {
                     PaintItem::Text(index) => {
                         let run = &self.runs[*index];
-                        (run.y, run.height())
+                        let [above, below] = run.reach();
+                        (run.y.saturating_sub(above), run.height().saturating_add(above).saturating_add(below))
                     }
                     PaintItem::Control(index) => {
                         let control = &self.controls[*index];
@@ -1766,6 +1770,7 @@ struct Engine<'a> {
     ruby: ruby::Ruby,
     text_lines: text_decoration::TextLines,
     text_marks: text_emphasis::TextMarks,
+    text_shadows: text_shadow::TextShadows,
     spaces: white_space::Spaces,
     /// Where the lines of the text that is being placed can end, and how many
     /// of its characters have their place.
@@ -2323,6 +2328,7 @@ fn format_in(
         ruby: ruby::Ruby::new(lines.ruby.clone()),
         text_lines: text_decoration::TextLines::prepare(&styles),
         text_marks: text_emphasis::TextMarks::prepare(&styles),
+        text_shadows: text_shadow::TextShadows::prepare(&styles),
         spaces: white_space::Spaces::new(doc, &styles),
         text_breaks: None,
         text_at: 0,

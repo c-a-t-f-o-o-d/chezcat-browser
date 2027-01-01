@@ -257,9 +257,27 @@ impl TextRun {
         self.lines.iter().flatten().map(crate::text::decoration::TextLine::rows).chain(marks).reduce(|one, other| [one[0].min(other[0]), one[1].max(other[1])])
     }
 
+    /// How far its lines, marks and shadows go above and below its room.
+    pub(crate) fn reach(&self) -> [i32; 2] {
+        let own = self.line_rows().map_or(0, |[above, below]| (-above).max(below - self.thickness()).max(0));
+        let Some(casts) = &self.shadows else { return [own; 2] };
+        // Letters can go out of their room too.
+        let own = own.saturating_add(self.thickness());
+        let [_, above, _, below] = crate::text::shadow::reach(casts);
+        [own.saturating_add(above), own.saturating_add(below)]
+    }
+
+    /// What it can paint with its shadows, from its place.
+    pub(crate) fn opacity_paint_bounds(&self) -> ClipRect {
+        let ink = self.ink_bounds();
+        let Some(casts) = &self.shadows else { return ink };
+        let [left, top, right, bottom] = crate::text::shadow::reach(casts);
+        ClipRect { left: ink.left.saturating_sub(left), top: ink.top.saturating_sub(top), right: ink.right.saturating_add(right), bottom: ink.bottom.saturating_add(bottom) }
+    }
+
     /// Bounds relative to the run origin. Include logical highlight rectangles
     /// and underline as well as real glyph overhang, without guessing metrics.
-    pub(crate) fn opacity_paint_bounds(&self) -> ClipRect {
+    pub(crate) fn ink_bounds(&self) -> ClipRect {
         let mut bounds = ClipRect::new(
             0,
             -1,

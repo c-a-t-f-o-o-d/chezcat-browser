@@ -17,6 +17,19 @@ var no=[['text-emphasis','dot dot'],['text-emphasis-style','square'],['text-emph
 }
 
 #[test]
+fn scripts_read_and_change_shadows() {
+    run("text-shadow:1px 2px 3px red", r#"
+same(style.textShadow,'rgb(255, 0, 0) 1px 2px 3px');same(style.getPropertyValue('text-shadow'),'rgb(255, 0, 0) 1px 2px 3px');same(getComputedStyle(b).textShadow,'rgb(255, 0, 0) 1px 2px 3px');
+var high=t.getBoundingClientRect().height,wide=document.documentElement.scrollWidth;
+t.style.textShadow='1em 500px, blue 900px 0 2px';same(t.style.textShadow,'1em 500px, blue 900px 0 2px');same(style.textShadow,'rgb(1, 2, 3) 16px 500px 0px, rgb(0, 0, 255) 900px 0px 2px');
+same(t.getBoundingClientRect().height,high);same(document.documentElement.scrollWidth,wide);
+t.style.textShadow='1px';t.style.textShadow='1px 2px -3px';same(t.style.textShadow,'1em 500px, blue 900px 0 2px');
+t.style.textShadow='none';same(style.textShadow,'none');t.style.textShadow='';same(style.textShadow,'rgb(255, 0, 0) 1px 2px 3px');
+var yes=[['text-shadow','none'],['text-shadow','1px 1px'],['text-shadow','inset 0 0 2px 1px red, 1px 1px']];
+var no=[['text-shadow','1px'],['text-shadow','1px 1px 10%'],['text-shadow','1px 1px,'],['text-shadow','red']];"#);
+}
+
+#[test]
 fn scripts_read_and_change_the_lines_of_text() {
     run("text-decoration:underline", r#"
 same(style.textDecoration,'underline');same(style.textDecorationLine,'underline');same(style.textDecorationStyle,'solid');same(style.textDecorationColor,'rgb(1, 2, 3)');same(style.textDecorationThickness,'auto');

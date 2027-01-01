@@ -48,6 +48,14 @@ pub(super) struct DocumentPainter<'a> {
     pub(super) area: Option<ClipRect>,
 }
 
+/// Texts that cast their shadows together.
+struct ShadowGroup {
+    casts: crate::text::shadow::Casts,
+    link: Option<usize>,
+    runs: Vec<usize>,
+    clip: ClipRect,
+}
+
 impl DocumentPainter<'_> {
     fn paint_button_icon(&self, canvas: &mut Canvas, rect: &layout::ControlBox, y: i32) {
         let Some(icon) = self.page.button_icons.get(&rect.node) else { return };
@@ -109,8 +117,8 @@ impl DocumentPainter<'_> {
             PaintItem::Text(index) => {
                 let run = &self.page.runs[index];
                 let y = run.y + dy;
-                let reach = line_reach(run);
-                let vertical = y + run.height() + reach > top && y - reach < bottom;
+                let [above, below] = run.reach();
+                let vertical = y.saturating_add(run.height()).saturating_add(below) > top && y.saturating_sub(above) < bottom;
                 #[cfg(test)]
                 if PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed) {
                     return vertical;
@@ -118,6 +126,85 @@ impl DocumentPainter<'_> {
                 vertical && self.fallback_text_horizontally_visible(run)
             }
         }
+    }
+
+    /// Draw a text with its lines and marks, in its own colors or all in one.
+    fn draw_letters(&self, canvas: &mut Canvas, run: &layout::TextRun, at: [i32; 2], only: Option<u32>) {
+        let color = only.unwrap_or_else(|| (self.text_color)(run.link, run.color));
+        let line_color = |line: &crate::text::decoration::TextLine| line.color & 0xff00_0000 | only.unwrap_or_else(|| (self.text_color)(line.link, line.color & 0xff_ffff));
+        let lines = run.lines.as_deref().unwrap_or_default();
+        let draw_lines = |canvas: &mut Canvas, above: bool| crate::text::decoration::draw(lines, run.shaped.as_ref(), canvas, at, above, None, line_color);
+        draw_lines(canvas, false);
+        if let Some(shape) = &run.shaped {
+            shape.draw(canvas, at[0], at[1], color);
+        } else {
+            let text = run.text.replace('\u{a0}', " ");
+            canvas.styled_text(at[0], at[1], &text, run.scale, color, run.italic);
+            if run.bold { canvas.styled_text(at[0] + 1, at[1], &text, run.scale, color, run.italic); }
+        }
+        if let Some(marks) = &run.marks {
+            let own = only.unwrap_or_else(|| if marks.linked { (self.text_color)(run.link, marks.color & 0xff_ffff) } else { marks.color & 0xff_ffff });
+            marks.draw(canvas, at, marks.color & 0xff00_0000 | own);
+        }
+        draw_lines(canvas, true);
+    }
+
+    /// The texts from an item up to the next one that is none, or that is in
+    /// another group or clip. Neighbors with the same shadows cast them
+    /// together. Only texts whose shadows can be seen count.
+    #[inline(never)]
+    fn shadow_groups(&self, first: usize, clip: ClipRect) -> (usize, Vec<ShadowGroup>) {
+        let own = self.page.paint_clip(first);
+        let edges = &self.page.opacity_groups;
+        let mut groups: Vec<ShadowGroup> = Vec::new();
+        let mut end = first;
+        while let Some(item) = self.page.items.get(end) {
+            if self.page.paint_clip(end) != own || end > first && edges.iter().any(|group| group.start == end || group.end == end) { break; }
+            let PaintItem::Text(index) = *item else { if matches!(item, PaintItem::HitBox { .. }) { end += 1; continue } else { break } };
+            end += 1;
+            let run = &self.page.runs[index];
+            let Some(casts) = &run.shadows else { continue };
+            if !self.needs_paint_clip(item) { continue; }
+            // The color of a link can differ from that of the text beside it.
+            let link = run.link.filter(|_| casts.iter().any(|cast| cast.linked));
+            match groups.last_mut().filter(|group| std::sync::Arc::ptr_eq(&group.casts, casts) && group.link == link) {
+                Some(group) => group.runs.push(index),
+                None => groups.push(ShadowGroup { casts: casts.clone(), link, runs: vec![index], clip }),
+            }
+        }
+        (end, groups)
+    }
+
+    #[inline(never)]
+    fn paint_shadows(&self, canvas: &mut Canvas, groups: &[ShadowGroup], inset: bool, interrupt: Option<&crate::javascript::ExecutionInterrupt>) {
+        let dy = self.top - self.scroll;
+        let before = canvas.clip();
+        for group in groups.iter().filter(|group| group.casts.iter().any(|cast| cast.inset == inset)) {
+            let runs = || group.runs.iter().map(|&index| &self.page.runs[index]);
+            let place = |run: &layout::TextRun| {
+                let ink = run.ink_bounds();
+                ClipRect { left: run.x.saturating_add(ink.left), top: run.y.saturating_add(dy).saturating_add(ink.top), right: run.x.saturating_add(ink.right), bottom: run.y.saturating_add(dy).saturating_add(ink.bottom) }
+            };
+            let Some(ink) = runs().map(place).reduce(ClipRect::join) else { continue };
+            let source = crate::text::shadow::Source {
+                ink, origin: [0, dy], colored: runs().any(|run| run.shaped.as_ref().is_some_and(crate::text::Shape::colored)),
+                draw: &|canvas, [left, top], color| for run in runs() {
+                    // A tall shadow is made of strips, and few texts are in each.
+                    let (own, part) = (place(run), ClipRect::new(left, top, canvas.width as i32, canvas.height as i32));
+                    if own.right <= part.left || own.left >= part.right || own.bottom <= part.top || own.top >= part.bottom { continue; }
+                    let (x, y) = (run.x.saturating_sub(left), run.y.saturating_add(dy).saturating_sub(top));
+                    let quarters = crate::paint::Quarters::new(ClipRect::new(x, y, run.width(), run.height()), run.quarters);
+                    canvas.turned(quarters, |canvas| self.draw_letters(canvas, run, [x, y], Some(color)));
+                },
+                stop: &|| interrupt.is_some_and(|signal| signal.is_cancelled()),
+            };
+            canvas.set_clip(Some(group.clip));
+            for cast in group.casts.iter().rev().filter(|cast| cast.inset == inset) {
+                let color = if cast.linked { cast.color & 0xff00_0000 | (self.text_color)(group.link, cast.color & 0xff_ffff) } else { cast.color };
+                if crate::text::shadow::draw(canvas, cast, color, &source).is_none() && (source.stop)() { break; }
+            }
+        }
+        canvas.set_clip(Some(before));
     }
 
     #[inline]
@@ -128,7 +215,7 @@ impl DocumentPainter<'_> {
         }
         // Shaped glyphs can overhang their logical run bounds. The fallback
         // pixel font starts at run.x and extends only to the right.
-        run.shaped.is_some() || run.x < self.width
+        run.shaped.is_some() || run.shadows.is_some() || run.x < self.width
     }
 
     #[inline]
@@ -184,7 +271,11 @@ impl DocumentPainter<'_> {
             && !PAINT_OFFSCREEN_HORIZONTAL_TEXT_CLIP_SETUP.load(std::sync::atomic::Ordering::Relaxed)
             && !PAINT_OFFSCREEN_CHUNK_SKIP.load(std::sync::atomic::Ordering::Relaxed);
         let mut next_index = 0;
+        // Shadows of texts that follow each other are drawn before all of
+        // them, and those in their letters after them.
+        let mut shadowed = (0, Vec::new());
         while next_index < self.page.items.len() {
+            if next_index >= shadowed.0 && !shadowed.1.is_empty() { self.paint_shadows(&mut canvas, &std::mem::take(&mut shadowed.1), true, interrupt); }
             if next_index % layout::PAINT_CHUNK_SIZE == 0 {
                 if interrupt.is_some_and(|signal| signal.is_cancelled()) {
                     return None;
@@ -382,18 +473,20 @@ impl DocumentPainter<'_> {
                 }
                 PaintItem::Text(index) => {
                     let run = &self.page.runs[index];
+                    if run.shadows.is_some() && item_index >= shadowed.0 {
+                        let (end, groups) = self.shadow_groups(item_index, clip);
+                        self.paint_shadows(&mut canvas, &groups, false, interrupt);
+                        shadowed = (end, groups);
+                    }
                     let y = run.y + top - self.scroll;
-                    let reach = line_reach(run);
-                    if y + run.height() + reach <= top || y - reach >= bottom {
+                    let [above, below] = run.reach();
+                    if y.saturating_add(run.height()).saturating_add(below) <= top || y.saturating_sub(above) >= bottom {
                         continue;
                     }
                     let h = run.thickness();
                     if !self.fallback_text_horizontally_visible(run) {
                         continue;
                     }
-                    let color = (self.text_color)(run.link, run.color);
-                    let line_color = |line: &crate::text::decoration::TextLine| line.color & 0xff00_0000 | (self.text_color)(line.link, line.color & 0xff_ffff);
-                    let lines = run.lines.as_deref().unwrap_or_default();
                     canvas.turned(run.quarters_at(y), |canvas| {
                     let length = run.text.chars().count();
                     let first_match = self.matches.partition_point(|found| found.end.run < index);
@@ -429,21 +522,7 @@ impl DocumentPainter<'_> {
                             0xb4d8fa,
                         );
                     }
-                    crate::text::decoration::draw(lines, run.shaped.as_ref(), canvas, [run.x, y], false, None, line_color);
-                    if let Some(shape) = &run.shaped {
-                        shape.draw(canvas, run.x, y, color);
-                    } else {
-                        let text = run.text.replace('\u{a0}', " ");
-                        canvas.styled_text(run.x, y, &text, run.scale, color, run.italic);
-                        if run.bold {
-                            canvas.styled_text(run.x + 1, y, &text, run.scale, color, run.italic);
-                        }
-                    }
-                    if let Some(marks) = &run.marks {
-                        let color = if marks.linked { marks.color & 0xff00_0000 | (self.text_color)(run.link, marks.color & 0xff_ffff) } else { marks.color };
-                        marks.draw(canvas, [run.x, y], color);
-                    }
-                    crate::text::decoration::draw(lines, run.shaped.as_ref(), canvas, [run.x, y], true, None, line_color);
+                    self.draw_letters(canvas, run, [run.x, y], None);
                     // Keep search/selection readable on dark pages with light text.
                     for found in self
                         .matches
@@ -462,15 +541,11 @@ impl DocumentPainter<'_> {
                 }
             }
         }
+        self.paint_shadows(&mut canvas, &shadowed.1, true, interrupt);
         if let Some(painter) = &mut opacity { painter.finish(&mut canvas); }
         canvas.set_clip(None);
         Some(DocumentPaint { canvas, refused: paint_refused })
     }
-}
-
-/// How far the lines and marks of a text go out of its room.
-fn line_reach(run: &layout::TextRun) -> i32 {
-    run.line_rows().map_or(0, |[above, below]| (-above).max(below - run.thickness()).max(0))
 }
 
 #[cfg(test)]

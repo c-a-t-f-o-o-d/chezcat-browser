@@ -50,6 +50,7 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("word-spacing", &["1px"], &["1"]),
     ("text-align", &["left", "center"], &["left right", "middle"]),
     ("text-decoration", &["underline", "underline red", "wavy underline red 2px", "underline overline"], &["underline underline", "none underline", "red blue", "1px 2px"]),
+    ("text-shadow", &["1px 2px", "red 1px 2px 3px, 0 0 1px"], &["1px", "1px 2px red blue", "1px 2px,"]),
     ("text-emphasis", &["dot", "open red", "'x' blue", "red"], &["dot red open", "dot dot", "red blue"]),
     ("text-emphasis-style", &["open", "circle filled", "'x'"], &["open filled", "'x' dot"]),
     ("text-emphasis-color", &["red"], &["red blue"]),
