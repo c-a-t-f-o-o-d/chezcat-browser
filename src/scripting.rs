@@ -11941,18 +11941,17 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
         }
         return Err("Background image mutation requires one supported URL or background-image keyword.".into());
     }
-    // The names of fonts, their settings and the marks of emphasized text can
-    // be strings. The rest of the value is what the checks are about.
+    // What is in a string or behind a backslash is no part of the declaration
+    // around it. The checks that follow for each property decide which strings
+    // and names it takes.
     let outside;
-    let named = matches!(name, "font" | "font-family");
-    let checked = if value.len() <= string_limit && value.contains(['\'', '"'])
-        && (named || crate::css::font_settings::property(name) || crate::css::text_emphasis::property(name)) {
+    let checked = if value.len() <= string_limit && value.contains(['\'', '"', '\\']) {
         outside = without_strings(value).ok_or("A string must end on its line.")?;
         outside.as_str()
     } else { value };
     if value.len() > string_limit
         || value.chars().any(|ch| ch.is_control() && !ch.is_ascii_whitespace())
-        || checked.contains([';', '{', '}', '@', '!', '\'', '"']) || checked.contains('\\') && !named
+        || checked.contains([';', '{', '}', '@', '!'])
         || checked.to_ascii_lowercase().contains("url(")
     {
         return Err(
@@ -11962,11 +11961,13 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     }
     Ok(())
 }
-/// A value with nothing in its strings. None if one of them does not end.
+/// A value with nothing in its strings and with no escaped character. None if
+/// one of them does not end.
 fn without_strings(value: &str) -> Option<String> {
     let mut outside = String::with_capacity(value.len());
     let mut characters = value.chars();
     while let Some(first) = characters.next() {
+        if first == '\\' { characters.next()?; outside.push('_'); continue; }
         if !matches!(first, '\'' | '"') { outside.push(first); continue; }
         loop {
             match characters.next()? {

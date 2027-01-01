@@ -37,3 +37,7 @@ pub(super) use crate::css::supports::paint;
 #[cfg(test)]
 #[path = "script_style_values_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "script_style_strings_tests.rs"]
+mod strings_tests;
