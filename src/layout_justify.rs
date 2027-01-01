@@ -8,7 +8,7 @@ use crate::text_letter_spacing::{Letters, Side};
 /// How a character takes part.
 /// https://www.w3.org/TR/css-text-4/#script-groups
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Group {
+pub(crate) enum Group {
     /// It divides words.
     Space,
     /// Of a script whose letters are written without spaces, or as wide as one.
@@ -22,7 +22,7 @@ enum Group {
 }
 
 impl Group {
-    fn of(character: char) -> Self {
+    pub(crate) fn of(character: char) -> Self {
         if crate::text::is_word_separator(character) { return Self::Space; }
         if matches!(character, '\u{2014}' | '\u{2015}' | '\u{2025}' | '\u{2026}') { return Self::Stroke; }
         if character < '\u{e00}' { return Self::Other; }
@@ -43,6 +43,34 @@ struct Letter { group: Group, side: Side, node: usize }
 /// a character in it.
 struct Spot { atom: usize, place: Option<(usize, bool)>, first: bool }
 
+/// Whether there is a place between two letters, and if it is one of the first
+/// to be stretched.
+pub(crate) fn joint(method: TextJustify, korean: bool, one: (Group, Side), other: (Group, Side)) -> Option<bool> {
+    if !one.1.apart(other.1) || [one.0, other.0] == [Group::Stroke; 2] { return None; }
+    let has = |group: Group| one.0 == group || other.0 == group;
+    match method {
+        TextJustify::InterCharacter => Some(true),
+        TextJustify::Auto if has(Group::Space) => None,
+        // Korean has spaces between its words.
+        TextJustify::Auto if has(Group::Block) => Some(!korean),
+        TextJustify::Auto if has(Group::Clustered) => Some(false),
+        _ => None,
+    }
+}
+
+/// What each place gets of a room. The first ones take half a letter each
+/// before the others help.
+pub(crate) fn half_rooms(room: i32, firsts: &[bool], half: i32) -> Vec<i32> {
+    let first = firsts.iter().filter(|first| **first).count();
+    let own = if first > 0 && first < firsts.len() { room.min(half.saturating_mul(first.min(MAX_HEIGHT as usize) as i32)) } else { 0 };
+    let mut counted = 0;
+    firsts.iter().enumerate().map(|(at, &is_first)| {
+        let mut width = part(room - own, firsts.len(), at);
+        if is_first { width += part(own, first, counted); counted += 1; }
+        width
+    }).collect()
+}
+
 /// The part of a room for one of several places.
 fn part(room: i32, places: usize, at: usize) -> i32 {
     let upto = |at: usize| i64::from(room) * at as i64 / places.max(1) as i64;
@@ -53,23 +81,12 @@ impl Flow {
     /// How a line is aligned. The last one, and those before a forced break,
     /// can have their own way.
     pub(super) fn line_align(&self, soft: bool, rtl: bool) -> Align {
-        let side = |end: bool| if end == rtl { Align::Left } else { Align::Right };
-        let all = self.own_direction.map_or(self.align, side);
-        match self.align_last {
-            _ if soft => all,
-            LastAlign::Auto => if all == Align::Justify { side(false) } else { all },
-            LastAlign::Start => side(false),
-            LastAlign::End => side(true),
-            LastAlign::Left => Align::Left,
-            LastAlign::Right => Align::Right,
-            LastAlign::Center => Align::Center,
-            LastAlign::Justify => Align::Justify,
-        }
+        css::line_side(self.align, self.own_direction, self.align_last, soft, rtl)
     }
 
     /// The same for a line that cannot be stretched.
     pub(super) fn stiff_align(&self, rtl: bool) -> Align {
-        match self.line_align(false, rtl) { Align::Justify => Align::Center, align => align }
+        css::stiff_side(self.align, self.own_direction, self.align_last, rtl)
     }
 }
 
@@ -94,16 +111,7 @@ impl Engine<'_> {
     /// Whether there is a place between two letters, and if it is one of the
     /// first to be stretched.
     fn between(&self, one: Letter, other: Letter) -> Option<bool> {
-        if !one.side.apart(other.side) || [one.group, other.group] == [Group::Stroke; 2] { return None; }
-        let has = |group: Group| one.group == group || other.group == group;
-        match self.method(one.node, other.node) {
-            TextJustify::InterCharacter => Some(true),
-            TextJustify::Auto if has(Group::Space) => None,
-            // Korean has spaces between its words.
-            TextJustify::Auto if has(Group::Block) => Some(self.styles[other.node].language != Some(*b"KOR ")),
-            TextJustify::Auto if has(Group::Clustered) => Some(false),
-            _ => None,
-        }
+        joint(self.method(one.node, other.node), self.styles[other.node].language == Some(*b"KOR "), (one.group, one.side), (other.group, other.side))
     }
 
     fn stretchable(&self, atoms: &[usize]) -> Vec<Spot> {
@@ -174,24 +182,16 @@ impl Engine<'_> {
     pub(super) fn fill_line(&mut self, room: i32) -> bool {
         let atoms = std::mem::take(&mut self.flow.atoms);
         let spots = self.stretchable(&atoms);
-        let first = spots.iter().filter(|spot| spot.first).count();
-        let mut left = room;
-        // The first places take half a letter each before the others help.
-        let mut own = 0;
-        if first > 0 && first < spots.len() {
-            let half = (self.styles[self.current_node].font_size * self.zoom / 2.0).max(0.0) as i32;
-            own = room.min(half.saturating_mul(first.min(MAX_HEIGHT as usize) as i32));
-            left = room - own;
-        }
+        let half = (self.styles[self.current_node].font_size * self.zoom / 2.0).max(0.0) as i32;
+        let rooms = half_rooms(room, &spots.iter().map(|spot| spot.first).collect::<Vec<_>>(), half);
         let mut moved = 0i32;
         let mut steps = Vec::new();
-        let (mut spot, mut counted) = (0, 0);
+        let mut spot = 0;
         for (at, &index) in atoms.iter().enumerate() {
             if spots.is_empty() { break; }
             let mut inside: Vec<(usize, bool, i32)> = Vec::new();
             while let Some(own_spot) = spots.get(spot).filter(|spot| spot.atom == at) {
-                let mut width = part(left, spots.len(), spot);
-                if own_spot.first { width += part(own, first, counted); counted += 1; }
+                let width = rooms[spot];
                 match own_spot.place { None => moved = moved.saturating_add(width), Some((at, after)) => inside.push((at, after, width)) }
                 spot += 1;
             }

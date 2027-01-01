@@ -64,6 +64,10 @@ pub struct FontSpec {
     math_auto: bool,
     /// The letters that a whole text shows for its own.
     transform: Option<(crate::css::TextTransform, Tongue)>,
+    /// The room between the letters and between the words of such a text.
+    spacing: [i32; 2],
+    /// How a control places its lines.
+    lines: Option<Arc<crate::text_line::ControlLines>>,
     /// Whether letters may become one glyph where the font does so for looks.
     ligatures: bool,
     /// Whether all of the text is written from right to left.
@@ -227,6 +231,8 @@ impl FontSpec {
             scale: (size / 8.0).round().clamp(1.0, 16.0) as i32,
             math_auto: false,
             transform: None,
+            spacing: [0; 2],
+            lines: None,
             ligatures: true,
             rtl: false,
             split: false,
@@ -254,6 +260,20 @@ impl FontSpec {
         self.transform = (change != crate::css::TextTransform::NONE).then_some((change, tongue));
         self
     }
+
+    /// Put room between the letters and the words of lines that are shaped as
+    /// a whole.
+    pub(crate) fn with_spacing(mut self, spacing: [i32; 2]) -> Self {
+        self.spacing = spacing;
+        self
+    }
+    pub(crate) fn spacing(&self) -> [i32; 2] { self.spacing }
+
+    pub(crate) fn with_control_lines(mut self, lines: Option<crate::text_line::ControlLines>) -> Self {
+        self.lines = lines.map(Arc::new);
+        self
+    }
+    pub(crate) fn control_lines(&self) -> Option<&crate::text_line::ControlLines> { self.lines.as_deref() }
 
     pub(crate) fn with_ligatures(mut self, ligatures: bool) -> Self {
         self.ligatures = ligatures;
@@ -756,7 +776,7 @@ impl FontSpec {
     }
 
     pub fn shape(&self, text: &str) -> Shape {
-        if self.transform.is_none() { return self.shape_joined(text, [false; 2]); }
+        if self.transform.is_none() { return self.spaced(self.shape_joined(text, [false; 2])); }
         let characters: Vec<char> = text.chars().take(MAX_SHAPED_CHARACTERS).collect();
         self.shape_part(&characters, 0..characters.len(), &self.transformed(&characters))
     }
@@ -773,7 +793,12 @@ impl FontSpec {
     pub(crate) fn shape_part(&self, text: &[char], part: std::ops::Range<usize>, shown: &[(char, usize)]) -> Shape {
         let own = &shown[shown.partition_point(|own| own.1 < part.start)..shown.partition_point(|own| own.1 < part.end)];
         let places: Vec<usize> = own.iter().map(|own| own.1 - part.start).collect();
-        self.shape_joined(&own.iter().map(|own| own.0).collect::<String>(), [false; 2]).standing_for(&text[part], &places)
+        self.spaced(self.shape_joined(&own.iter().map(|own| own.0).collect::<String>(), [false; 2])).standing_for(&text[part], &places)
+    }
+
+    fn spaced(&self, shape: Shape) -> Shape {
+        let [letter, word] = self.spacing;
+        shape.with_letter_spacing(letter).with_word_spacing(word)
     }
 
     /// Shape a part of a text. `joined` tells whether letters outside join to
@@ -957,18 +982,20 @@ impl FontSpec {
             return text.to_owned();
         }
         let suffix = "...";
-        let allowance = (pixels - self.measure(suffix)).max(0);
+        // Letters that change or have room between them are measured as they stand.
+        let measure = |text: &str| if self.transform.is_some() || self.spacing != [0; 2] { self.shape(text).width() } else { self.measure(text) };
+        let allowance = (pixels - measure(suffix)).max(0);
         // No part of a character of the reader stands alone.
         let characters: Vec<char> = text.chars().collect();
         let whole = |count: usize| crate::text_graphemes::floor(&characters, count);
         let mut count = whole(shape.fitting_count(0, allowance));
-        if pixels < self.measure(suffix) {
+        if pixels < measure(suffix) {
             return characters[..whole(shape.fitting_count(0, pixels.max(0)))].iter().collect();
         }
         // Joining a prefix and an ellipsis introduces a new kerning pair.
         while count > 0 {
             let joined: String = text.chars().take(count).chain(suffix.chars()).collect();
-            if if self.transform.is_some() { self.shape(&joined).width() } else { self.measure(&joined) } <= pixels { return joined; }
+            if measure(&joined) <= pixels { return joined; }
             count = whole(count - 1);
         }
         text.chars().take(count).chain(suffix.chars()).collect()

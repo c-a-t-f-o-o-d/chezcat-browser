@@ -485,11 +485,11 @@ impl RowRules {
     }
 
     /// The rows of a paragraph. `advances` holds the room before each of its
-    /// characters and before its end.
-    pub(crate) fn rows(self, characters: &[char], advances: &[i32], available: i32, hyphen: i32) -> Vec<std::ops::Range<usize>> {
+    /// characters and before its end, and `available` the room for a row.
+    pub(crate) fn rows(self, characters: &[char], advances: &[i32], available: impl Fn(std::ops::Range<usize>) -> i32, hyphen: i32) -> Vec<std::ops::Range<usize>> {
         let count = characters.len();
         if count == 0 { return vec![0..0]; }
-        let available = if self.wraps { available } else { i32::MAX };
+        let available = |row: std::ops::Range<usize>| if self.wraps { available(row) } else { i32::MAX };
         let breaks = text_breaks::breaks(characters, &[(0, self.manner)]);
         let mut rows = Vec::new();
         // The last place where this row can end, and the last character that
@@ -501,6 +501,7 @@ impl RowRules {
             if place == Break::Never && !(self.every && characters[at - 1] == ' ') { continue; }
             loop {
                 let width = advances[solid.max(start)] - advances[start];
+                let available = available(start..at);
                 if width.saturating_add(if place == Break::Hyphen { hyphen } else { 0 }) <= available {
                     cut = Some(at);
                     break;

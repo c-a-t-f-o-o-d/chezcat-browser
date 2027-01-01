@@ -1,6 +1,11 @@
 //! Size and place of images, canvases, formulas and form controls.
 use super::*;
 use super::size_hints::DrawingSize;
+use crate::text_line::ControlLines;
+
+#[cfg(test)]
+#[path = "layout_control_lines_tests.rs"]
+mod control_lines_tests;
 
 impl Engine<'_> {
     /// The room for the text of a button or a list of options.
@@ -9,6 +14,17 @@ impl Engine<'_> {
         self.control_font(style)
             .map_or_else(|| self.text_width(&caption, style), |font| font.line(&caption, css::field_direction(self.doc, node, style)).width())
             .max(1)
+    }
+
+    /// How a control places its lines, if it is not in the usual way.
+    fn control_lines(&self, style: &Style, kind: Kind, room: i32) -> Option<ControlLines> {
+        let button = matches!(kind, Kind::Button | Kind::Submit | Kind::Reset);
+        let usual = if button { (Align::Center, None) } else { (Align::Left, Some(false)) };
+        let align = if style.align_end.is_some() { Align::Left } else { style.align };
+        let indent = self.length(style.text_indent.length.clone(), room, style).unwrap_or(0);
+        if (align, style.align_end) == usual && style.align_last == css::LastAlign::Auto && indent == 0 && style.hanging == css::HangingPunctuation::NONE { return None; }
+        Some(ControlLines { room, align, end: style.align_end, last: style.align_last, justify: style.text_justify, korean: style.language == Some(*b"KOR "),
+            half: (style.font_size * self.zoom / 2.0).max(0.0) as i32, indent, indent_hanging: style.text_indent.hanging, indent_each: style.text_indent.each_line, hanging: style.hanging })
     }
 
     pub(super) fn control(&mut self, node: usize, style: &Style, kind: Kind) {
@@ -78,7 +94,7 @@ impl Engine<'_> {
             width,
             height,
             scale,
-            text_font: self.control_font(style),
+            text_font: self.control_font(style).map(|font| font.with_control_lines(self.control_lines(style, kind, (width - horizontal - if kind == Kind::Select { 32 } else { 12 }).max(0)))),
             // Upright letters go from top to bottom in any language.
             rtl: if style.writing.upright() { Some(false) } else { css::field_direction(self.doc, node, style) },
             rows: line_breaks::RowRules::of(style),

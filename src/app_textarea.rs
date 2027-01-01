@@ -2,7 +2,7 @@
 //! authoritative; visual soft wraps never add characters to submitted values.
 use super::*;
 use crate::text_breaks::{SEPARATORS, SOFT_HYPHEN};
-use crate::text_line::TextLine;
+use crate::text_line::{Stand, TextLine};
 use std::ops::Range;
 
 pub(super) fn hint_lines(text:&str)->impl Iterator<Item=&str>{
@@ -30,18 +30,27 @@ fn room(rect: &layout::ControlBox) -> i32 { (rect.width - 12).max(1) }
 fn rows(rect: &layout::ControlBox, characters: &[char]) -> Vec<Range<usize>> {
     let hyphen = rect.text_font.as_ref().filter(|_| characters.contains(&SOFT_HYPHEN)).map_or(0, |font| font.hyphen().width());
     let (mut rows, mut start) = (Vec::new(), 0);
+    let places = rect.text_font.as_ref().and_then(|font| font.control_lines());
     for paragraph in characters.split(|&character| character == '\n') {
         let advances = rect.text_font.as_ref().map_or_else(
             || (0..=paragraph.len()).map(|at| (at.min(MAX_ROOM) as i32).saturating_mul(GLYPH_ADVANCE * rect.scale)).collect(),
-            |font| font.line(&paragraph.iter().collect::<String>(), rect.rtl).advances(),
+            |font| font.loose_line(&paragraph.iter().collect::<String>(), rect.rtl).advances(),
         );
         // Wide letters have lines end beside them as ideographs do.
         let shown = rect.text_font.as_ref().filter(|font| font.transforms()).map(|font| font.transformed(paragraph)).filter(|shown| shown.len() == paragraph.len());
         let shown = shown.map(|shown| shown.iter().zip(paragraph).map(|(shown, &own)| if own == ' ' { own } else { shown.0 }).collect::<Vec<char>>());
-        rows.extend(rect.rows.rows(shown.as_deref().unwrap_or(paragraph), &advances, room(rect), hyphen).into_iter().map(|row| start + row.start..start + row.end));
+        let available = |row: Range<usize>| room(rect) + places.map_or(0, |lines| lines.spare(&paragraph[row.clone()],
+            stand(characters, start + row.start..start + row.end), |part| advances[row.start + part.end] - advances[row.start + part.start]));
+        rows.extend(rect.rows.rows(shown.as_deref().unwrap_or(paragraph), &advances, available, hyphen).into_iter().map(|row| start + row.start..start + row.end));
         start += paragraph.len() + 1;
     }
     rows
+}
+
+/// Where a row stands in the text.
+fn stand(all: &[char], row: Range<usize>) -> Stand {
+    let forced = |at: usize| all.get(at).is_some_and(|character| *character == '\n' || SEPARATORS.contains(character));
+    Stand { first: row.start == 0, begins: row.start == 0 || forced(row.start - 1), ends: row.end == all.len() || forced(row.end) || row.end > row.start && forced(row.end - 1), closes: row.end == all.len() }
 }
 
 fn lines(rect: &layout::ControlBox, value: &Editor) -> Vec<Range<usize>> { rows(rect, &value.chars) }
@@ -67,11 +76,14 @@ fn row_line(rect: &layout::ControlBox, all: &[char], row: &Range<usize>) -> Opti
     let characters = &all[paragraph.clone()];
     let needed = crate::bidi::needed(characters);
     let rtl = rect.rtl.unwrap_or_else(|| needed && crate::bidi::begins_right_to_left(characters));
-    let shown = |line: TextLine| if rect.rows.hyphenates(&all[row.clone()], all.get(row.end)) { line.hyphenated(font) } else { line };
+    let shown = |line: TextLine| {
+        let line = if rect.rows.hyphenates(&all[row.clone()], all.get(row.end)) { line.hyphenated(font) } else { line };
+        match font.control_lines() { Some(lines) => line.placed(lines, &all[row.clone()], stand(all, row.clone()), room(rect)), None => line }
+    };
     let own = row.start - paragraph.start..row.end - paragraph.start;
     if !needed && !rtl {
         if font.transforms() { return Some(shown(font.part_line(characters, own, &vec![0; characters.len()], false))); }
-        return Some(shown(font.line(&row_text(all, row), Some(false))));
+        return Some(shown(font.loose_line(&row_text(all, row), Some(false))));
     }
     let levels = crate::bidi::levels(characters, Some(rtl));
     Some(shown(font.part_line(characters, own, &levels, rtl)))
@@ -126,7 +138,9 @@ pub(super) fn sync(rect: &layout::ControlBox, value: &mut Editor) {
     }
     // Only a row that is wider than the box moves to the side.
     let x = x_at(rect, value, &rows[current], value.cursor);
-    let side = if rect.rows.fits() { 0 } else { value.side };
+    let whole = rect.rows.fits() || rect.text_font.as_ref().is_some_and(|font| font.control_lines().is_some())
+        && row_line(rect, &value.chars, &rows[current]).is_some_and(|line| line.width() <= room(rect));
+    let side = if whole { 0 } else { value.side };
     value.side = side.clamp(x.saturating_sub(room(rect)), x);
 }
 
