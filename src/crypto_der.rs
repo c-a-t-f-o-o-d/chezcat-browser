@@ -2583,6 +2583,8 @@ pub enum TeletexPartialLineControl {
 pub enum TeletexInitialCharacter {
     Space,
     Delete,
+    /// ISO-IR 6 graphic, after its explicit G0 designation.
+    Ir6(u8),
     Ir102(u8),
     /// ISO-IR 102 position 5/15, associated with a following graphic.
     Ir102NonSpacingUnderline,
@@ -2663,6 +2665,17 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
     }
 }
 
+fn teletex_character_in_g0(
+    byte: u8,
+    g0: u8,
+) -> Result<TeletexInitialCharacter, TeletexInitialError> {
+    if g0 == 6 && (0x21..=0x7e).contains(&byte) {
+        Ok(TeletexInitialCharacter::Ir6(byte))
+    } else {
+        teletex_initial_character(byte)
+    }
+}
+
 /// An IR107 partial-line start must meet the opposite function later on the
 /// same line, without repeating the starting function in between.
 fn validate_teletex_partial_lines(
@@ -2731,6 +2744,7 @@ fn validate_teletex_underlines(
                     "Repeated TeletexString nonspacing underline.".into())),
             TeletexInitialCharacter::Ir102NonSpacingUnderline => pending = true,
             TeletexInitialCharacter::Space |
+            TeletexInitialCharacter::Ir6(_) |
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir103(_) => pending = false,
             TeletexInitialCharacter::Delete if pending =>
@@ -2789,7 +2803,8 @@ fn validate_teletex_diacritic_associations(
     Ok(())
 }
 
-/// Encode source-established initial G0/G2 graphics and nonshifting controls.
+/// Encode source-established G0/G2 graphics and nonshifting controls from the
+/// Teletex initial state, with the two registered G0 designations.
 /// The T61String alias names the same ASN.1 type; this candidate
 /// does not admit schema values.
 pub fn encode_teletex_initial_candidate(
@@ -2805,10 +2820,29 @@ pub fn encode_teletex_initial_candidate(
     let mut contents = Vec::new();
     contents.try_reserve_exact(value.characters.len())
         .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
+    let mut g0 = 102;
     for character in &value.characters {
+        let needed_g0 = match character {
+            TeletexInitialCharacter::Ir6(_) => Some(6),
+            TeletexInitialCharacter::Ir102(_) |
+            TeletexInitialCharacter::Ir102NonSpacingUnderline => Some(102),
+            _ => None,
+        };
+        if let Some(needed) = needed_g0 {
+            if needed != g0 {
+                if contents.len().checked_add(3).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
+                    return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
+                }
+                contents.try_reserve(3).map_err(|_| TeletexInitialError::Invalid(
+                    "TeletexString allocation failed.".into()))?;
+                contents.extend_from_slice(&[0x1b, 0x28, if needed == 6 { 0x42 } else { 0x40 }]);
+                g0 = needed;
+            }
+        }
         let byte = match character {
             TeletexInitialCharacter::Space => b' ',
             TeletexInitialCharacter::Delete => 0x7f,
+            TeletexInitialCharacter::Ir6(byte) => *byte,
             TeletexInitialCharacter::Ir102(byte) => *byte,
             TeletexInitialCharacter::Ir102NonSpacingUnderline => 0x5f,
             TeletexInitialCharacter::Ir103(byte) => *byte,
@@ -2825,8 +2859,11 @@ pub fn encode_teletex_initial_candidate(
                 TeletexPartialLineControl::Up => 0x8c,
             },
         };
-        if teletex_initial_character(byte)? != *character {
+        if teletex_character_in_g0(byte, g0)? != *character {
             return Err(TeletexInitialError::Invalid("Invalid registered TeletexString identity.".into()));
+        }
+        if contents.len() == MAX_VALUE_BYTES {
+            return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
         }
         contents.push(byte);
     }
@@ -2842,8 +2879,43 @@ pub fn teletex_initial_candidate_value(
     let mut characters = Vec::new();
     characters.try_reserve_exact(tlv.value.len())
         .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
-    for &byte in tlv.value {
-        characters.push(teletex_initial_character(byte)?);
+    let mut g0 = 102;
+    let mut designation_waiting_for_graphic = false;
+    let mut index = 0;
+    while index < tlv.value.len() {
+        let byte = tlv.value[index];
+        if byte == 0x1b {
+            if designation_waiting_for_graphic {
+                return Err(TeletexInitialError::Invalid("Unused TeletexString G0 designation.".into()));
+            }
+            let sequence = tlv.value.get(index..index + 3)
+                .ok_or(TeletexInitialError::UnsupportedTransfer)?;
+            let new_g0 = match sequence {
+                [0x1b, 0x28, 0x42] => 6,
+                [0x1b, 0x28, 0x40] => 102,
+                _ => return Err(TeletexInitialError::UnsupportedTransfer),
+            };
+            if new_g0 == g0 {
+                return Err(TeletexInitialError::Invalid("Redundant TeletexString G0 designation.".into()));
+            }
+            g0 = new_g0;
+            designation_waiting_for_graphic = true;
+            index += 3;
+            continue;
+        }
+        let character = teletex_character_in_g0(byte, g0)?;
+        let g0_graphic = matches!(character, TeletexInitialCharacter::Ir6(_) |
+                                           TeletexInitialCharacter::Ir102(_) |
+                                           TeletexInitialCharacter::Ir102NonSpacingUnderline);
+        if designation_waiting_for_graphic && !g0_graphic {
+            return Err(TeletexInitialError::Invalid("Unused TeletexString G0 designation.".into()));
+        }
+        designation_waiting_for_graphic = false;
+        characters.push(character);
+        index += 1;
+    }
+    if designation_waiting_for_graphic {
+        return Err(TeletexInitialError::Invalid("Unused TeletexString G0 designation.".into()));
     }
     validate_teletex_partial_lines(&characters)?;
     validate_teletex_form_feeds(&characters)?;
@@ -4734,6 +4806,67 @@ mod tests {
             let frame = [0x14, 3, b'A', byte, b'B'];
             assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
             assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_designates_ir6_g0_with_registered_identity() {
+        for byte in 0x21..=0x7e {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir6(byte),
+            ] };
+            let frame = [0x14, 4, 0x1b, 0x28, 0x42, byte];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 2, 0x5f, b'A']).unwrap().characters,
+                   vec![TeletexInitialCharacter::Ir102NonSpacingUnderline,
+                        TeletexInitialCharacter::Ir102(b'A')]);
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 4, 0x1b, 0x28, 0x42, 0x5f]).unwrap().characters,
+                   vec![TeletexInitialCharacter::Ir6(0x5f)]);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_switches_g0_only_for_distinct_graphics() {
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir102(b'A'),
+            TeletexInitialCharacter::Ir6(b'_'),
+            TeletexInitialCharacter::Ir103(0xa6),
+            TeletexInitialCharacter::Ir6(b'B'),
+            TeletexInitialCharacter::Ir102NonSpacingUnderline,
+            TeletexInitialCharacter::Ir102(b'C'),
+        ] };
+        let frame = [0x14, 12, b'A', 0x1b, 0x28, 0x42, b'_', 0xa6, b'B',
+                     0x1b, 0x28, 0x40, 0x5f, b'C'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_rejects_noncanonical_g0_designations() {
+        for contents in [
+            &[0x1b, 0x28, 0x40, b'A'][..],
+            &[0x1b, 0x28, 0x42, 0x1b, 0x28, 0x40, b'A'],
+            &[0x1b, 0x28, 0x42, b'A', 0x1b, 0x28, 0x42, b'B'],
+            &[0x1b, 0x28, 0x42, b'A', 0x1b, 0x28, 0x40],
+            &[0x1b, 0x28, 0x42, 0xa6, b'A'],
+            &[0x1b, 0x28, 0x42, 0x08, b'A'],
+        ] {
+            let mut frame = vec![0x14, contents.len() as u8];
+            frame.extend_from_slice(contents);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(), "accepted {frame:?}");
+        }
+        for contents in [&[0x1b][..], &[0x1b, 0x28], &[0x1b, 0x28, 0x43, b'A']] {
+            let mut frame = vec![0x14, contents.len() as u8];
+            frame.extend_from_slice(contents);
+            assert_eq!(decode_teletex_initial_candidate(&frame), Err(TeletexInitialError::UnsupportedTransfer));
+        }
+        for character in [TeletexInitialCharacter::Ir6(0x20),
+                          TeletexInitialCharacter::Ir6(0x7f),
+                          TeletexInitialCharacter::Ir102(0x5f)] {
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+                characters: vec![character],
+            }).is_err());
         }
     }
 
