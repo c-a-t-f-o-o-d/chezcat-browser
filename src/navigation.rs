@@ -344,19 +344,34 @@ pub fn resolve(input: &str, current: &Location) -> Result<Location, String> {
             .ok_or_else(|| "The current document has no parent folder.".to_owned())?
             .join(path)
     };
-    let canonical = canonical_file(&candidate)?;
-    if !canonical.starts_with(root) {
-        return Err(
-            "That file is outside this document's content folder. Open it explicitly to use it."
-                .to_owned(),
-        );
-    }
     Ok(Location {
-        path: Some(canonical),
+        path: Some(crate::loader::page_files::place(&candidate, root)?),
         url: None,
         fragment,
         root: Some(root.clone()),
     })
+}
+
+pub(crate) const OUTSIDE: &str = "That file is outside this document's content folder. Open it explicitly to use it.";
+
+/// The real place of a file, which has to be in this folder. Nothing tells
+/// whether there is a file anywhere else.
+pub(crate) fn file_in_folder(file: &Path, folder: &Path) -> Result<PathBuf, String> {
+    match canonical_file(file) {
+        Ok(place) if place.starts_with(folder) => Ok(place),
+        Err(error) if names_inside(file, folder) => Err(error),
+        _ => Err(OUTSIDE.to_owned()),
+    }
+}
+
+/// Whether a path leads into the folder by its names alone.
+fn names_inside(file: &Path, folder: &Path) -> bool {
+    use std::path::Component;
+    let mut names = PathBuf::new();
+    for part in file.components() {
+        match part { Component::ParentDir => { names.pop(); } Component::CurDir => {} part => names.push(part) }
+    }
+    names.starts_with(folder)
 }
 
 fn web_location((url, fragment): (HttpUrl, Option<String>)) -> Location {
@@ -447,7 +462,7 @@ pub(crate) fn open_local_file_in_root(path: &Path, root: &Path) -> Result<File, 
     let opened = normalize_canonical(opened)?;
     validate_local_path(&opened)?;
     if !opened.starts_with(root) {
-        return Err("That file is outside this document's content folder. Open it explicitly to use it.".to_owned());
+        return Err(OUTSIDE.to_owned());
     }
     Ok(file)
 }
@@ -621,7 +636,10 @@ fn is_separator(byte: u8) -> bool {
     matches!(byte, b'/' | b'\\')
 }
 
+/// The real place of a regular file. Whoever opens one comes here first, and a
+/// page process does neither.
 fn canonical_file(path: &Path) -> Result<PathBuf, String> {
+    if crate::loader::page_files::away() { return Err("A page process opens no files.".to_owned()); }
     validate_local_path(path)?;
     let canonical =
         fs::canonicalize(path).map_err(|error| format!("Cannot resolve file: {error}"))?;

@@ -1273,7 +1273,8 @@ impl Search {
     fn new(fresh: bool) -> Self {
         #[cfg(not(windows))]
         let _ = fresh;
-        Self { #[cfg(windows)] catalog: catalog::Catalog::open(fresh) }
+        // A page process asks its window.
+        Self { #[cfg(windows)] catalog: if crate::loader::page_files::away() { None } else { catalog::Catalog::open(fresh) } }
     }
 
     /// What makes the same search in another thread, without a new look at the
@@ -1305,14 +1306,20 @@ impl Search {
 
     /// The character map of a font, without the rest of its file.
     fn map(&self, family: &str, style: (u16, bool), file: &str) -> Option<crate::font::Map> {
+        if crate::loader::page_files::away() { return crate::loader::page_files::letters(listed((family, style, file))?)?.map(); }
+        self.with_parts(family, style, file, crate::font::Map::read)
+    }
+
+    /// Reads parts of the file of a font, which has this number there.
+    fn with_parts<T>(&self, family: &str, style: (u16, bool), file: &str, read: impl FnOnce(&dyn Fn(u64, usize) -> Option<Vec<u8>>, usize) -> Option<T>) -> Option<T> {
         #[cfg(windows)]
         if let Some(listed) = self.catalog.as_ref().and_then(|catalog| catalog.find(family, style.0, style.1)) {
-            return crate::font::Map::read(&|at, size| listed.part(at, size), listed.index());
+            return read(&|at, size| listed.part(at, size), listed.index());
         }
         #[cfg(not(windows))]
         let _ = (family, style);
         let file = std::cell::RefCell::new(std::fs::File::open(system_fonts()?.join(file)).ok()?);
-        crate::font::Map::read(&|at, size| {
+        read(&|at, size| {
             use std::io::{Read, Seek};
             let mut bytes = Vec::new();
             file.borrow_mut().seek(std::io::SeekFrom::Start(at)).ok()?;
@@ -1325,6 +1332,10 @@ impl Search {
     /// bytes and the place in them. A font that has the same origin as `known`
     /// is not parsed again.
     fn font<T: Clone>(&self, family: &str, style: (u16, bool), file: &str, known: Option<&(Origin, T)>, read: impl Fn(&[u8], usize) -> Option<T>) -> Option<(Origin, T)> {
+        if crate::loader::page_files::away() {
+            let FontFile { origin, bytes, index } = crate::loader::page_files::font(listed((family, style, file))?)?;
+            return read(&bytes, index).map(|font| (origin, font));
+        }
         // A font that is there but cannot be read now, such as one that is
         // being replaced, leaves the known one.
         let mut kept = None;
@@ -1346,6 +1357,52 @@ impl Search {
         let origin = Self::named(&about, &bytes);
         if let Some(known) = known.filter(|known| known.0 == origin) { return Some(known.clone()); }
         read(&bytes, 0).map(|font| (origin, font)).or_else(|| known.cloned())
+    }
+}
+
+/// The fonts that a page reads only when a text needs them.
+fn on_need() -> impl Iterator<Item = sides::Name> {
+    #[cfg(windows)]
+    let late = [MATH, EMOJI];
+    #[cfg(not(windows))]
+    let late = [MATH];
+    late.into_iter().map(|(family, file)| (family, (400, false), file)).chain(on_use::FONTS.iter().map(|own| (own.family, own.style, own.file)))
+}
+
+/// The number of a font in that list.
+fn listed(name: (&str, (u16, bool), &str)) -> Option<usize> { on_need().position(|own| own == name) }
+
+/// The file of an installed font, for a page process.
+pub(crate) struct FontFile { origin: Origin, bytes: Vec<u8>, index: usize }
+
+impl FontFile {
+    /// The font with this number in the list.
+    pub(crate) fn read(number: usize) -> Option<Self> {
+        let (family, style, file) = on_need().nth(number)?;
+        let (origin, (bytes, index)) = Search::new(false).font(family, style, file, None, |bytes, index| Some((bytes.to_vec(), index)))?;
+        Some(Self { origin, bytes, index })
+    }
+}
+
+/// The parts of a font file that tell which characters it has.
+pub(crate) struct FontLetters { parts: Vec<(u64, Vec<u8>)>, index: usize }
+
+impl FontLetters {
+    pub(crate) fn read(number: usize) -> Option<Self> {
+        let (family, style, file) = on_need().nth(number)?;
+        Search::new(false).with_parts(family, style, file, |part, index| {
+            let parts = std::cell::RefCell::new(Vec::new());
+            crate::font::Map::read(&|at, size| {
+                let bytes = part(at, size)?;
+                parts.borrow_mut().push((at, bytes.clone()));
+                Some(bytes)
+            }, index)?;
+            Some(Self { parts: parts.into_inner(), index })
+        })
+    }
+
+    fn map(&self) -> Option<crate::font::Map> {
+        crate::font::Map::read(&|at, size| self.parts.iter().find(|part| part.0 == at && part.1.len() == size).map(|part| part.1.clone()), self.index)
     }
 }
 
@@ -1473,8 +1530,17 @@ impl Installed {
 type Generation = Mutex<Option<Sealed<Installed>>>;
 static SYSTEM: Generation = Mutex::new(None);
 
-/// The newest generation of the installed fonts, for this thread.
-fn system() -> Arc<Installed> { newest(&SYSTEM) }
+/// The newest generation of the installed fonts, for this thread. A page
+/// process has the one of its window.
+fn system() -> Arc<Installed> {
+    if !crate::loader::page_files::away() { return newest(&SYSTEM); }
+    crate::loader::page_files::installed().map_or_else(|| Arc::new(Installed::none()), |fonts| fonts.0.here())
+}
+
+/// The installed fonts on their way to a page process.
+pub(crate) struct SystemFonts(Sealed<Installed>);
+
+impl SystemFonts { pub(crate) fn newest() -> Self { Self(present(&SYSTEM)) } }
 
 fn newest(generation: &Generation) -> Arc<Installed> { present(generation).here() }
 
@@ -1523,6 +1589,20 @@ mod installed_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(windows)]
+    pub(crate) const ON_NEED: usize = 2 + on_use::FONTS.len();
+    /// Whether the letters are those of the font, and some of both are there.
+    #[cfg(windows)]
+    pub(crate) fn same_letters(letters: &FontLetters, file: &FontFile, characters: &[char]) {
+        assert_eq!(letters.index, file.index);
+        let extent = Extent::new(400, false);
+        let font = Face::new(Arc::new(Font::parse_installed(&file.bytes, file.index).unwrap()), "A".into(), extent, extent.nearest(&Wanted::new(400, false)));
+        let map = letters.map().unwrap();
+        let has: Vec<bool> = characters.iter().map(|character| map.has(*character)).collect();
+        assert_eq!(has, characters.iter().map(|character| font.supports(*character)).collect::<Vec<_>>());
+        assert!(has.contains(&true) && has.contains(&false));
+        assert!(letters.parts.iter().map(|part| part.1.len()).sum::<usize>() < file.bytes.len());
+    }
     /// Page and window each keep their own records of the faces.
     #[test]
     fn page_fonts_cross_as_facts_and_an_older_message_changes_nothing() {

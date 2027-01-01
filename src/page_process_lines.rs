@@ -17,6 +17,8 @@ pub(crate) const LOADS: u64 = 3;
 pub(crate) const PLAYERS: u64 = 4;
 pub(crate) const RECORDS: u64 = 5;
 pub(crate) const COOKIES: u64 = 6;
+/// Files that a page needs from the disk.
+pub(crate) const FILES: u64 = 7;
 /// The window numbers all other lines from here on.
 const FIRST: u64 = 16;
 
@@ -126,6 +128,16 @@ impl Link {
     /// The page said something that no page process of this program says.
     pub(crate) fn refuse(&self) { if let To::Page(process) = &self.to { if let Some(process) = process.upgrade() { process.end(BROKEN); } } }
 
+    /// A document of this folder is loaded there.
+    pub(crate) fn give_folder(&self, folder: &std::path::Path) {
+        if let To::Page(process) = &self.to { if let Some(process) = process.upgrade() { held(&process.folders).insert(folder.into()); } }
+    }
+
+    /// Whether the page process has had a document of this folder.
+    pub(crate) fn owns_folder(&self, folder: &std::path::Path) -> bool {
+        matches!(&self.to, To::Page(process) if process.upgrade().is_some_and(|process| held(&process.folders).contains(folder)))
+    }
+
     /// Why a page process has ended.
     pub(crate) fn reason(&self) -> &'static str {
         match &self.to { To::Page(process) => process.upgrade().and_then(|process| process.ended()).unwrap_or(ENDED), To::Window(_) => ENDED }
@@ -230,6 +242,7 @@ pub(super) fn prepare(side: Side, process: &Arc<Process>) {
     crate::media_tasks::there::hear(&link);
     link.hear(RECORDS, move |input| { crate::cookies::let_go(side, u64::read(input)?); Ok(()) });
     crate::cookies::hear(&link);
+    super::super::page_files::hear(&link);
     let before = (PROCESS.fetch_add(1, Ordering::Relaxed) + 1) << 32;
     link.post(SETUP, |out| Setup { side, clock: crate::wire::Clock::now(), before }.write(out));
 }
@@ -253,6 +266,7 @@ pub(super) fn listen_for_window(shared: &Shared) {
         crate::media_tasks::there::hear(&link);
         link.hear(RECORDS, move |input| { crate::loader::DocumentNumber::let_go(side, u64::read(input)?); Ok(()) });
         crate::cookies::hear(&link);
+        super::super::page_files::hear(&link);
         let pages = link.clone();
         link.hear(PAGES, move |input| crate::app::page_worker::begin_there(&pages, input));
         let loads = link.clone();
