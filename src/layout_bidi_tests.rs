@@ -368,3 +368,15 @@ fn isolated_parts_stand_between_their_neighbors() {
     }
     assert!(differ > 200, "{differ}");
 }
+
+#[test]
+fn stretched_room_between_isolated_parts_is_in_neither() {
+    // Three letters of 12 pixels on a line of 60.
+    let page = |style: &str| {
+        let doc = crate::html::parse(&format!("<!doctype html><style>body{{margin:0;font-size:16px}}bdi{{direction:ltr}}</style><div style='text-align-last:justify;{style}'><bdi>一</bdi><bdi>二</bdi><bdi>三</bdi></div>"));
+        layout(&doc, 60).runs.iter().map(|run| (run.text.clone(), run.x)).collect::<Vec<_>>()
+    };
+    let wanted = |places: [(&str, i32); 3]| places.map(|(text, x)| (text.to_string(), x)).to_vec();
+    assert_eq!(page(""), wanted([("一", 0), ("二", 24), ("三", 48)]));
+    assert_eq!(page("direction:rtl"), wanted([("一", 48), ("二", 24), ("三", 0)]));
+}

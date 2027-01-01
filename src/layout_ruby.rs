@@ -18,10 +18,13 @@ use std::sync::Arc;
 /// No parser gives this name to an element.
 const MADE: &str = "::ruby";
 
+#[path = "layout_ruby_parts.rs"]
+mod parts;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side { Over, Under, Between }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Column {
     node: usize,
     /// The element that is the base, if one is.
@@ -32,10 +35,10 @@ struct Column {
     space: Option<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Group { node: usize, notes: Vec<usize> }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Segment {
     /// Its annotations, and what no line divides.
     notes: Vec<usize>,
@@ -52,13 +55,17 @@ struct Segment {
 struct Note { segment: usize, column: Option<usize>, level: usize, side: Side, spread: Spread }
 
 /// What the structure of a page has.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Found {
     columns: Vec<Column>,
     segments: Vec<Segment>,
     notes: HashMap<usize, Note>,
     /// What no line divides, and the segment of each.
     units: HashMap<usize, usize>,
+    /// Those of them with parts that stand on lines of their own if need be.
+    divisions: HashMap<usize, parts::Division>,
+    /// The elements that hold several bases or annotations, and these.
+    pub(super) containers: Vec<(usize, Vec<usize>)>,
     /// Whether the tree has changed.
     pub(super) any: bool,
 }
@@ -79,7 +86,7 @@ enum Item {
     Base(Base),
     /// An annotation, and whether no element stands for it.
     Text(usize, bool),
-    Bases(Vec<Item>),
+    Bases(usize, Vec<Item>),
     Texts(usize, Vec<Item>),
     /// White space that only divides the parts.
     White(Vec<usize>),
@@ -91,7 +98,7 @@ enum Item {
 struct Level { container: Option<usize>, notes: Vec<(usize, bool, Vec<usize>)>, open: bool }
 
 #[derive(Default)]
-struct Parts { bases: Vec<(Base, Vec<usize>)>, levels: Vec<Level>, after: Vec<usize> }
+struct Parts { container: Option<usize>, bases: Vec<(Base, Vec<usize>)>, levels: Vec<Level>, after: Vec<usize> }
 
 fn blank(text: &str) -> bool { text.chars().all(text_breaks::blank) }
 
@@ -151,9 +158,9 @@ impl Found {
                     if parts.as_ref().is_some_and(|parts| !parts.levels.is_empty()) { self.segment(tree, node, depth, parts.take(), &mut out); }
                     parts.get_or_insert_with(Parts::default).bases.push((base, Vec::new()));
                 }
-                Item::Bases(inner) => {
+                Item::Bases(container, inner) => {
                     self.segment(tree, node, depth, parts.take(), &mut out);
-                    let mut own = Parts::default();
+                    let mut own = Parts { container: Some(container), ..Parts::default() };
                     for item in inner {
                         match item {
                             Item::Base(base) => own.bases.push((base, Vec::new())),
@@ -206,7 +213,19 @@ impl Found {
 
     /// Pair the bases of a segment with their annotations.
     fn segment(&mut self, tree: &mut Tree<'_>, container: usize, depth: usize, parts: Option<Parts>, out: &mut Vec<usize>) {
-        let Some(Parts { mut bases, levels, after }) = parts else { return };
+        let Some(Parts { container: around, mut bases, levels, after }) = parts else { return };
+        // These elements have no boxes of their own in the layout.
+        for level in &levels {
+            if let Some(container) = level.container.filter(|&container| level.notes.iter().all(|note| note.0 != container)) {
+                self.containers.push((container, level.notes.iter().map(|note| note.0).collect()));
+                tree.nodes[container].children.clear();
+            }
+        }
+        let held = self.containers.len();
+        if let Some(container) = around {
+            tree.nodes[container].children.clear();
+            self.containers.push((container, bases.iter().filter_map(|base| base.0.own).collect()));
+        }
         if levels.is_empty() {
             for (base, behind) in bases { out.extend(base.nodes); out.extend(behind); }
             out.extend(after);
@@ -217,10 +236,17 @@ impl Found {
         bases.resize_with(count, || (Base { nodes: Vec::new(), own: None, text: String::new() }, Vec::new()));
         let style = tree.styles[container].clone();
         let segment = self.segments.len();
+        // Bases in which a line can end, if it can in their annotations too.
+        let wrapping: Vec<bool> = bases.iter().enumerate().map(|(at, (base, _))| {
+            let open = |nodes: &[usize]| tree.lone_text(nodes).is_some_and(|text| wraps(tree.styles[text].white_space));
+            open(base.own.map_or(&base.nodes[..], |own| &tree.nodes[own].children)) && levels.iter().filter_map(|level| level.notes.get(at)).all(|note| open(&tree.nodes[note.0].children))
+        }).collect();
         let (mut before, mut overhangs) = (None, true);
         let mut columns: Vec<(Vec<usize>, Vec<usize>, Option<usize>)> = vec![Default::default(); count];
         let mut over_all = Vec::new();
         let mut grouped = false;
+        // The annotations over several bases, with what belongs to each.
+        let (mut shared, mut spanned) = (Vec::new(), false);
         for (at, level) in levels.into_iter().enumerate() {
             let whole = spans(&level);
             let own = level.container.map_or_else(|| style.clone(), |node| tree.styles[node].clone());
@@ -239,10 +265,10 @@ impl Found {
             if whole {
                 let note = level.notes[0].0;
                 let text: String = bases.iter().map(|base| base.0.text.as_str()).collect();
-                if hidden(tree, note, &text) { continue; }
+                if hidden(tree, note, &text) { tree.hide(note); continue; }
                 tree.note(note, &style, side);
                 let single = count == 1 || side == Side::Between;
-                if side == Side::Between { columns[count - 1].1.push(note); } else if single { columns[0].0.push(note); } else { over_all.push(note); grouped = true; }
+                if side == Side::Between { columns[count - 1].1.push(note); } else if single { columns[0].0.push(note); } else { over_all.push(note); (grouped, spanned) = (true, true); }
                 self.notes.insert(note, Note { segment, column: single.then_some(count - 1), level: at, side, spread: tree.styles[note].ruby.spread });
                 continue;
             }
@@ -254,9 +280,9 @@ impl Found {
             };
             if merges {
                 let first = level.notes[0].0;
-                let mut inside = Vec::new();
+                let (mut inside, mut starts) = (Vec::new(), vec![None; count]);
                 for (at, (note, _, behind)) in level.notes.into_iter().enumerate() {
-                    if !hidden(tree, note, &bases[at].0.text) { inside.push(note); }
+                    if hidden(tree, note, &bases[at].0.text) { tree.hide(note); } else { inside.push(note); starts[at] = Some(note); }
                     inside.extend(behind);
                 }
                 if !inside.iter().any(|&node| matches!(tree.nodes[node].kind, NodeKind::Element { .. })) { continue; }
@@ -264,13 +290,14 @@ impl Found {
                 let all = tree.element(first, first, inside);
                 tree.note(all, &style, side);
                 over_all.push(all);
+                shared.push((all, starts));
                 grouped = true;
                 self.notes.insert(all, Note { segment, column: None, level: at, side, spread: own.ruby.spread });
                 continue;
             }
             for (column, (note, _, behind)) in level.notes.into_iter().enumerate() {
                 if !behind.is_empty() && bases[column].1.is_empty() && column + 1 < count { columns[column].2 = Some(note); }
-                if hidden(tree, note, &bases[column].0.text) { continue; }
+                if hidden(tree, note, &bases[column].0.text) { tree.hide(note); continue; }
                 tree.note(note, &style, side);
                 if side == Side::Between { columns[column].1.push(note); } else { columns[column].0.push(note); }
                 self.notes.insert(note, Note { segment, column: Some(column), level: at, side, spread: tree.styles[note].ruby.spread });
@@ -278,13 +305,14 @@ impl Found {
         }
         let first = self.columns.len();
         let (mut inside, mut behind_all) = (Vec::new(), Vec::new());
-        let (mut own_units, mut between_all) = (Vec::new(), Vec::new());
-        for (at, ((base, behind), (notes, between, space))) in bases.into_iter().zip(columns).enumerate() {
+        let (mut own_units, mut between_all, mut starts) = (Vec::new(), Vec::new(), Vec::new());
+        for (at, ((mut base, behind), (notes, between, space))) in bases.into_iter().zip(columns).enumerate() {
             let noted = !notes.is_empty() || !between.is_empty();
             for &note in notes.iter().chain(&between) { if let Some(note) = self.notes.get_mut(&note) { note.column = Some(self.columns.len()); } }
             if !noted && !grouped {
                 inside.extend(base.nodes);
             } else {
+                let own_parts = if wrapping[at] && !grouped && between.is_empty() { tree.divide(container, &mut base.nodes, base.own, &notes) } else { None };
                 for &node in &base.nodes { tree.unbroken(node); }
                 let own = base.own;
                 let spread = own.map_or(style.ruby.spread, |own| tree.styles[own].ruby.spread);
@@ -292,6 +320,8 @@ impl Found {
                 let mut children = base.nodes;
                 children.extend(&notes);
                 let column = tree.made(container, children);
+                if let (None, Some(held)) = (own, self.containers.get_mut(held)) { held.1.push(column); }
+                if let Some((starts, notes)) = own_parts { self.divisions.insert(column, parts::Division { holder: own.unwrap_or(column), starts, notes }); }
                 self.columns.push(Column { node: column, own, spread, notes, space });
                 let unit = if between.is_empty() { column } else {
                     let mut children = vec![column];
@@ -300,6 +330,7 @@ impl Found {
                     tree.made(container, children)
                 };
                 if !grouped { self.units.insert(unit, segment); own_units.push(unit); }
+                starts.push(unit);
                 inside.push(unit);
             }
             if at + 1 < count { inside.extend(behind); } else { behind_all = behind; }
@@ -311,6 +342,7 @@ impl Found {
             self.units.insert(node, segment);
             own_units.push(node);
             inside.push(node);
+            if !spanned { self.divisions.insert(node, parts::Division { holder: node, starts, notes: shared }); }
             Group { node, notes: over_all }
         });
         let own_notes: Vec<usize> = self.columns[first..].iter().flat_map(|column| column.notes.iter().copied()).chain(between_all).chain(group.iter().flat_map(|group| group.notes.iter().copied())).collect();
@@ -336,7 +368,7 @@ fn proper(role: Role, around: Option<Role>) -> bool {
 fn trimmed(items: Vec<Item>, sole: bool) -> Vec<Item> {
     if sole { return items; }
     let kinds: Vec<Option<u8>> = items.iter().map(|item| match item {
-        Item::Base(_) => Some(0), Item::Text(..) => Some(1), Item::Bases(_) => Some(2), Item::Texts(..) => Some(3), Item::White(_) | Item::Loose(_) => None,
+        Item::Base(_) => Some(0), Item::Text(..) => Some(1), Item::Bases(..) => Some(2), Item::Texts(..) => Some(3), Item::White(_) | Item::Loose(_) => None,
     }).collect();
     items.into_iter().enumerate().filter(|(at, item)| {
         if !matches!(item, Item::White(_)) { return true; }
@@ -409,13 +441,13 @@ impl Tree<'_> {
         node
     }
 
-    /// The children of an element, and those of elements without a box.
-    fn children(&self, node: usize) -> Vec<usize> {
+    /// The children of an element, and those taken out of elements without a box.
+    fn children(&mut self, node: usize) -> Vec<usize> {
         let mut out = Vec::new();
         let mut steps: Vec<usize> = self.nodes[node].children.iter().rev().copied().collect();
         while let Some(node) = steps.pop() {
             if matches!(self.nodes[node].kind, NodeKind::Element { .. }) && self.styles[node].display == Display::Contents {
-                steps.extend(self.nodes[node].children.iter().rev());
+                steps.extend(std::mem::take(&mut self.nodes[node].children).into_iter().rev());
             } else { out.push(node); }
         }
         out
@@ -490,7 +522,7 @@ impl Tree<'_> {
             self.close(parent, around, &mut run, &mut out);
             out.push(match role {
                 Role::Base => Item::Base(Base { nodes: vec![child], own: Some(child), text: self.content(child) }),
-                Role::BaseContainer => { let inner = self.items(child, role); Item::Bases(edges(inner)) }
+                Role::BaseContainer => { let inner = self.items(child, role); Item::Bases(child, edges(inner)) }
                 Role::TextContainer => { let inner = self.items(child, role); Item::Texts(child, edges(inner)) }
                 _ => Item::Text(child, false),
             });
@@ -547,6 +579,12 @@ impl Tree<'_> {
         let other = self.add(text_node(after), self.styles[node].clone(), home);
         if let Some(style) = self.on_line.get(&node).cloned() { self.on_line.insert(other, style); }
         other
+    }
+
+    /// Nothing in this annotation shows.
+    fn hide(&mut self, node: usize) {
+        self.edit(node, |style| style.display = Display::None);
+        self.nodes[node].children.clear();
     }
 
     /// No line ends in this node.
@@ -635,6 +673,11 @@ pub(super) struct Ruby {
     found: Arc<Found>,
     columns: HashMap<usize, usize>,
     groups: HashMap<usize, Room>,
+    /// What lines can divide, with the room of its first, its widest and its
+    /// last part.
+    parts: HashMap<usize, (Arc<parts::Parts>, [i32; 3])>,
+    /// The children that a node has on the current line, if not all.
+    cuts: HashMap<usize, std::ops::Range<usize>>,
     rooms: Vec<Room>,
     wides: HashMap<usize, Wide>,
     /// The room that each part needs which no line divides.
@@ -660,6 +703,11 @@ impl Ruby {
     pub(super) fn unit(&self, node: usize) -> bool { !self.none() && self.found.units.contains_key(&node) }
     /// The room for such a part in its line, if it is known.
     pub(super) fn unit_width(&self, node: usize) -> Option<i32> { self.units.get(&node).map(|unit| unit.0) }
+    /// The room of the first, the widest and the last part, if lines can end
+    /// in it.
+    pub(super) fn least(&self, node: usize) -> Option<[i32; 3]> { self.parts.get(&node).map(|parts| parts.1) }
+    /// The children that a node has on the current line, if not all.
+    pub(super) fn cut(&self, node: usize) -> Option<std::ops::Range<usize>> { if self.cuts.is_empty() { None } else { self.cuts.get(&node).cloned() } }
     /// The room between the letters of a base that is narrower than its
     /// annotations.
     pub(super) fn fill(&self, node: usize) -> i32 { self.columns.get(&node).map_or(0, |&at| self.rooms[at].fill) }
@@ -678,7 +726,7 @@ impl Ruby {
 struct Placed { atom: usize, note: Note, above: i32, below: i32 }
 
 #[derive(Clone, Copy, Debug)]
-struct Row { segment: usize, column: usize, from: usize, to: usize }
+struct Row { segment: usize, column: usize, from: usize, to: usize, over: i32 }
 
 /// What lines that are not complete have of them. Lines in a box of another
 /// line are complete before that one goes on.
@@ -707,7 +755,7 @@ impl Engine<'_> {
         }
         let mut order: Vec<usize> = (0..found.segments.len()).collect();
         order.sort_by_key(|&at| std::cmp::Reverse(found.segments[at].depth));
-        for at in order { if self.finished() { return; } self.measure_segment(&found, &found.segments[at]); }
+        for at in order { if self.finished() { return; } self.measure_segment(&found, at); }
     }
 
     fn levels_above(&self, node: usize) -> usize { std::iter::successors(self.parents[node], |&at| self.parents[at]).count() }
@@ -734,9 +782,18 @@ impl Engine<'_> {
         (own.saturating_add(margin[1] + margin[3]).max(0), margin[1] + margin[3])
     }
 
-    fn measure_segment(&mut self, found: &Found, segment: &Segment) {
+    /// The widths of the base of a column, and of its widest part.
+    fn column_widths(&mut self, column: &Column, depth: usize) -> (i32, i32) {
+        self.forget(column.node);
+        let base = self.intrinsic(column.node, depth).preferred;
+        let most = column.notes.iter().map(|&note| self.note_width(note, depth + 1).0).max().unwrap_or(0).max(base);
+        self.forget(column.node);
+        (base, most)
+    }
+
+    fn measure_segment(&mut self, found: &Found, place: usize) {
+        let segment = &found.segments[place];
         let depth = self.levels_above(found.columns[segment.columns.start].node) + 1;
-        let notes = || segment.columns.clone().flat_map(|at| &found.columns[at].notes).chain(segment.group.iter().flat_map(|group| &group.notes));
         // Their own metrics count, and not the height of a line.
         for &node in &segment.notes {
             let note = found.notes[&node];
@@ -750,24 +807,40 @@ impl Engine<'_> {
         }
         let mut bases = Vec::new();
         for at in segment.columns.clone() {
-            let column = &found.columns[at];
-            self.forget(column.node);
-            let base = self.intrinsic(column.node, depth).preferred;
-            let most = column.notes.iter().map(|&note| self.note_width(note, depth + 1).0).max().unwrap_or(0).max(base);
-            bases.push((base, most));
-            self.ruby.rooms[at].width = most;
-            self.forget(column.node);
+            let widths = self.column_widths(&found.columns[at], depth);
+            bases.push(widths);
+            self.ruby.rooms[at].width = widths.1;
         }
+        for (at, &unit) in segment.units.iter().enumerate() {
+            let own = if segment.group.is_some() { 0..bases.len() } else { at..at + 1 };
+            let columns = segment.columns.start + own.start..segment.columns.start + own.end;
+            let alone = segment.group.is_some() || self.ruby.columns.contains_key(&unit);
+            let beside = if segment.overhangs && alone { self.kana_beside(unit) } else { [false; 2] };
+            let parts = self.find_parts(found, place, unit, columns.clone(), &bases[own.clone()], beside, depth);
+            let known = self.settle_unit(found, segment, unit, columns, &mut bases[own], beside, true, depth);
+            self.ruby.units.insert(unit, known);
+            if let Some(parts) = parts {
+                let least = self.least_parts(&parts);
+                self.ruby.parts.insert(unit, (Arc::new(parts), least));
+            }
+        }
+    }
+
+    /// Give something that stands on one line the room that it needs there. Its
+    /// own room comes back, and how far annotations go over the text beside it.
+    #[allow(clippy::too_many_arguments)]
+    fn settle_unit(&mut self, found: &Found, segment: &Segment, unit: usize, columns: std::ops::Range<usize>, bases: &mut [(i32, i32)], beside: [bool; 2], last: bool, depth: usize) -> (i32, [i32; 2]) {
         if let Some(group) = &segment.group {
             let children = self.layout_children(group.node).to_vec();
             let clear = |engine: &mut Self| {
                 engine.forget(group.node);
                 for &child in &children { if matches!(engine.doc.nodes[child].kind, NodeKind::Element { .. }) { engine.forget(child); } }
-                for at in segment.columns.clone() { engine.forget(found.columns[at].node); }
+                for at in columns.clone() { engine.forget(found.columns[at].node); }
+                for &note in &group.notes { engine.forget(note); }
             };
             clear(self);
             let mut whole = self.intrinsic(group.node, depth).preferred;
-            for &(base, most) in &bases { whole = whole.saturating_add(most - base); }
+            for &(base, most) in &*bases { whole = whole.saturating_add(most - base); }
             let most = group.notes.iter().map(|&note| self.note_width(note, depth).0).max().unwrap_or(0);
             let more = (most - whole).max(0);
             let count = bases.len() as i32;
@@ -779,38 +852,34 @@ impl Engine<'_> {
             self.ruby.groups.insert(group.node, Room { width: whole.max(most), ..Room::default() });
         }
         let mut sides = Vec::new();
-        for (at, (base, width)) in segment.columns.clone().zip(bases) { sides.push(self.settle_column(&found.columns[at], at, base, width, depth)); }
+        for (at, &mut (base, width)) in columns.clone().zip(bases) {
+            let space = last || at + 1 < columns.end;
+            sides.push(self.settle_column(&found.columns[at], at, base, width, space, depth));
+        }
         if let Some(group) = &segment.group {
             let width = self.ruby.groups[&group.node].width;
             for &note in &group.notes { self.settle_note(found, note, width, depth); }
         }
-        // What no line divides, with the text around it.
-        for &unit in &segment.units {
-            let column = self.ruby.columns.get(&unit).copied();
-            let (first, last) = match (column, &segment.group) {
-                (Some(column), _) => (column, column),
-                (None, Some(_)) => (segment.columns.start, segment.columns.end - 1),
-                _ => (usize::MAX, usize::MAX),
-            };
-            let mut over = [0; 2];
-            if segment.overhangs && first != usize::MAX {
-                let sides = [sides[first - segment.columns.start][0], sides[last - segment.columns.start][1]];
-                let most = notes().map(|&note| (self.styles[note].font_size * self.zoom / 2.0) as i32).min().unwrap_or(0);
-                let beside = self.kana_beside(unit);
-                for side in 0..2 { if beside[side] { over[side] = sides[side].min(most).max(0); } }
-                self.move_edge(found.columns[first].node, 0, over[0]);
-                self.move_edge(found.columns[last].node, 1, over[1]);
-                self.ruby.rooms[first].over[0] = over[0];
-                self.ruby.rooms[last].over[1] = over[1];
-                if let Some(room) = self.ruby.groups.get_mut(&unit) { room.tail = over[1]; }
-            }
-            self.forget(unit);
-            for at in segment.columns.clone() { self.forget(found.columns[at].node); }
-            let style = self.styles[unit].clone();
-            let margin = self.edges(style.margin.clone(), 0, &style, true);
-            let width = self.intrinsic(unit, depth).preferred.saturating_add(margin[1] + margin[3] + self.ruby.fill(unit));
-            self.ruby.units.insert(unit, (width, over));
+        // The text around it can be under the annotations.
+        let mut over = [0; 2];
+        if beside != [false; 2] {
+            let (first, last) = (columns.start, columns.end - 1);
+            let sides = [sides[0][0], sides[last - first][1]];
+            let notes = segment.columns.clone().flat_map(|at| &found.columns[at].notes).chain(segment.group.iter().flat_map(|group| &group.notes));
+            let most = notes.map(|&note| (self.styles[note].font_size * self.zoom / 2.0) as i32).min().unwrap_or(0);
+            for side in 0..2 { if beside[side] { over[side] = sides[side].min(most).max(0); } }
+            self.move_edge(found.columns[first].node, 0, over[0]);
+            self.move_edge(found.columns[last].node, 1, over[1]);
+            self.ruby.rooms[first].over[0] = over[0];
+            self.ruby.rooms[last].over[1] = over[1];
+            if let Some(room) = self.ruby.groups.get_mut(&unit) { room.tail = over[1]; }
         }
+        self.forget(unit);
+        for at in columns { self.forget(found.columns[at].node); }
+        let style = self.styles[unit].clone();
+        let margin = self.edges(style.margin.clone(), 0, &style, true);
+        let width = self.intrinsic(unit, depth).preferred.saturating_add(margin[1] + margin[3] + self.ruby.fill(unit));
+        (width, over)
     }
 
     /// The side of a box where its lines begin, and where they end.
@@ -827,7 +896,7 @@ impl Engine<'_> {
     }
 
     /// Give a column its width, and find what stands beside its base.
-    fn settle_column(&mut self, column: &Column, at: usize, base: i32, width: i32, depth: usize) -> [i32; 2] {
+    fn settle_column(&mut self, column: &Column, at: usize, base: i32, width: i32, space: bool, depth: usize) -> [i32; 2] {
         let content = column.own.unwrap_or(column.node);
         let (start, fill, end) = self.spread(content, column.spread, width.saturating_sub(base).max(0));
         let sides = self.inline_sides(content);
@@ -840,7 +909,7 @@ impl Engine<'_> {
             let style = Arc::make_mut(&mut self.styles[content]);
             if column.own.is_some() { style.padding[side] = length; } else { style.margin[side] = length; }
         }
-        if let Some(note) = column.space {
+        if let Some(note) = column.space.filter(|_| space) {
             let space = self.collapsed_space_width(&self.styles[note]);
             self.move_edge(column.node, 1, -space);
         }
@@ -923,6 +992,8 @@ impl Engine<'_> {
 
     /// Whether small letters before and behind a part have room over them.
     fn kana_beside(&mut self, unit: usize) -> [bool; 2] {
+        // What is next to it in the text can be elsewhere on such a line.
+        if self.begins_right(unit) { return [false; 2]; }
         let Some((known, end)) = self.unit_places(unit) else { return [false; 2] };
         let size = self.styles[unit].font_size;
         [known.start.checked_sub(1), Some(end)].map(|at| at.is_some_and(|at| {
@@ -948,8 +1019,19 @@ impl Engine<'_> {
         let column = self.ruby.columns.get(&index).copied();
         let unit = self.ruby.units.get(&index).copied();
         if column.is_none() && unit.is_none() { return false; }
+        if unit.is_some() && self.ruby_parts(index, link, depth) { return true; }
         if let Some((width, over)) = unit { self.begin_unit(index, width, over); }
-        let over = column.map_or(0, |at| self.ruby.rooms[at].over[0]);
+        let Some(at) = column else { self.inline(index, style, link, depth); return true };
+        let from = self.atoms.len();
+        self.place_column(index, at, style, link, depth);
+        let segment = found.segments.partition_point(|segment| segment.columns.end <= at);
+        self.ruby.line.rows.push(Row { segment, column: at, from, to: self.atoms.len(), over: self.ruby.rooms[at].over[1] });
+        true
+    }
+
+    /// Lay out a base in the room of its column.
+    fn place_column(&mut self, index: usize, at: usize, style: &Style, link: Option<usize>, depth: usize) {
+        let over = self.ruby.rooms[at].over[0];
         let from = self.atoms.len();
         if over > 0 && self.flow.atoms.is_empty() {
             // Nothing is before the start of a line.
@@ -958,12 +1040,7 @@ impl Engine<'_> {
             whole.margin[side] = self.pixels(self.edges(style.margin.clone(), 0, style, true)[side] + over);
             self.inline(index, &whole, link, depth);
         } else { self.inline(index, style, link, depth); }
-        if let Some(at) = column {
-            self.fill_column(from, self.ruby.rooms[at].fill);
-            let segment = found.segments.partition_point(|segment| segment.columns.end <= at);
-            self.ruby.line.rows.push(Row { segment, column: at, from, to: self.atoms.len() });
-        }
-        true
+        self.fill_column(from, self.ruby.rooms[at].fill);
     }
 
     /// Whether a line can end before such a part.
@@ -1089,7 +1166,7 @@ impl Engine<'_> {
         let found = self.ruby.found.clone();
         // Nothing is behind the end of a line that an annotation could go over.
         let last = rows.iter().max_by_key(|row| (row.to, row.from)).filter(|row| self.flow.atoms.last().is_some_and(|&atom| (row.from..row.to).contains(&atom)));
-        if let Some(row) = last { self.flow.x = self.flow.x.saturating_add(self.ruby.rooms[row.column].over[1]); }
+        if let Some(row) = last { self.flow.x = self.flow.x.saturating_add(row.over); }
         let mut segments: Vec<usize> = notes.iter().map(|placed| placed.note.segment).collect();
         segments.sort_unstable();
         segments.dedup();
@@ -1098,7 +1175,7 @@ impl Engine<'_> {
         for at in segments {
             let own: Vec<Placed> = notes.iter().copied().filter(|placed| placed.note.segment == at).collect();
             let stand = self.atoms[own[0].atom].stand;
-            let style = self.styles[self.annotated_text(found.columns[found.segments[at].columns.start].node)].clone();
+            let style = self.styles[self.annotated_text(found.columns[own[0].note.column.unwrap_or(found.segments[at].columns.start)].node)].clone();
             let (ascent, descent) = self.font_metrics(&style);
             let all = [ascent.saturating_add(stand.raise), descent.saturating_sub(stand.raise)];
             let extent = |engine: &Self, column: Option<usize>| {

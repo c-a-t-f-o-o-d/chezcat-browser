@@ -79,6 +79,8 @@ pub(super) struct BoxTree {
     /// containing blocks that are looked up by node never come from a row.
     /// Places are left out as well.
     principal: Vec<Option<BoxId>>,
+    /// The further boxes of nodes with several.
+    others: Vec<BoxId>,
     /// Places on lines that are not complete.
     open_places: Vec<OpenPlace>,
 }
@@ -93,7 +95,7 @@ struct OpenPlace {
 
 impl BoxTree {
     pub(super) fn new(nodes: usize) -> Self {
-        Self { boxes: Vec::new(), roots: Vec::new(), principal: vec![None; nodes], open_places: Vec::new() }
+        Self { boxes: Vec::new(), roots: Vec::new(), principal: vec![None; nodes], others: Vec::new(), open_places: Vec::new() }
     }
 
     /// The number of finished boxes, which the next box will have.
@@ -145,6 +147,16 @@ impl BoxTree {
         }
         self.roots.truncate(self.roots.partition_point(|root| root.0 < len));
         self.open_places.retain(|place| place.id.0 < len);
+        self.others.truncate(self.others.partition_point(|other| other.0 < len));
+    }
+
+    /// The last box of a node stands beside its first one.
+    pub(super) fn add_other(&mut self, node: usize, first: BoxId) {
+        if let Some(other) = self.principal[node].replace(first).filter(|other| *other != first) { self.others.push(other); }
+    }
+
+    pub(super) fn others(&self) -> impl Iterator<Item = (usize, &BoxRecord)> {
+        self.others.iter().map(|id| &self.boxes[id.0]).filter_map(|item| Some((item.node?, &item.record)))
     }
 
     /// Finish a place. Its line gives it a height above the base line later.

@@ -96,19 +96,8 @@ impl NodeGeometry {
     /// An inline element has the parts of another one too.
     pub(super) fn join(&mut self, node: usize, other: usize) {
         let Some(second) = self.border_rects[other] else { return };
-        let Some(first) = self.border_rects[node] else {
-            self.border_rects[node] = Some(second);
-            if let Some(parts) = self.inline_fragments.remove(&other) { self.inline_fragments.insert(node, parts); }
-            return;
-        };
-        let mut parts = Vec::new();
-        for (node, rect) in [(node, first), (other, second)] {
-            let own = self.inline_fragments.remove(&node).unwrap_or_else(|| vec![[0, 0, rect.width, rect.height]]);
-            parts.extend(own.into_iter().map(|[x, y, width, height]| [x + rect.x, y + rect.y, width, height]));
-        }
-        let Some([x, y, width, height]) = united(&parts) else { return };
-        self.border_rects[node] = Some(BorderRect { x, y, width, height, fixed: first.fixed });
-        self.inline_fragments.insert(node, parts.into_iter().map(|[left, top, width, height]| [left - x, top - y, width, height]).collect());
+        let parts = self.inline_fragments.remove(&other);
+        if !self.join_rect(node, second, parts) { return; }
         if self.visual_border_rects.is_empty() { return; }
         if let (Some(one), Some(two)) = (self.visual_border_rects[node], self.visual_border_rects[other]) {
             let (x, y) = (one.x.min(two.x), one.y.min(two.y));
@@ -116,6 +105,53 @@ impl NodeGeometry {
             self.visual_border_rects[node] = Some(VisualBorderRect { x, y, width: right - x, height: bottom - y, fixed: one.fixed });
         }
         if self.visual_unavailable.get(other) == Some(&true) { self.visual_unavailable[node] = true; }
+    }
+
+    /// The same for a rectangle and its parts. False if it is the first one.
+    fn join_rect(&mut self, node: usize, second: BorderRect, others: Option<Vec<[i32; 4]>>) -> bool {
+        let Some(first) = self.border_rects[node] else {
+            self.border_rects[node] = Some(second);
+            if let Some(parts) = others { self.inline_fragments.insert(node, parts); }
+            return false;
+        };
+        let mut parts = Vec::new();
+        for (own, rect) in [(self.inline_fragments.remove(&node), first), (others, second)] {
+            let own = own.unwrap_or_else(|| vec![[0, 0, rect.width, rect.height]]);
+            parts.extend(own.into_iter().map(|[x, y, width, height]| [x + rect.x, y + rect.y, width, height]));
+        }
+        let Some([x, y, width, height]) = united(&parts) else { return false };
+        self.border_rects[node] = Some(BorderRect { x, y, width, height, fixed: first.fixed });
+        self.inline_fragments.insert(node, parts.into_iter().map(|[left, top, width, height]| [left - x, top - y, width, height]).collect());
+        true
+    }
+
+    /// An element has one rectangle around its parts on each line.
+    pub(super) fn surround(&mut self, node: usize, parts: &[usize], down: bool) {
+        let mut lines: Vec<[i32; 4]> = Vec::new();
+        let mut fixed = false;
+        for &part in parts {
+            let Some(rect) = self.border_rects[part] else { continue };
+            fixed = rect.fixed;
+            let own = self.inline_fragments.get(&part).cloned().unwrap_or_else(|| vec![[0, 0, rect.width, rect.height]]);
+            for [x, y, width, height] in own {
+                let next = [x + rect.x, y + rect.y, width, height];
+                let side = usize::from(!down);
+                match lines.last_mut() {
+                    Some(last) if last[side] < next[side] + next[side + 2] && next[side] < last[side] + last[side + 2] => *last = united(&[*last, next]).unwrap_or(next),
+                    _ => lines.push(next),
+                }
+            }
+        }
+        let Some([x, y, width, height]) = united(&lines) else { self.offset_unavailable[node] = false; return };
+        self.border_rects[node] = Some(BorderRect { x, y, width, height, fixed });
+        if lines.len() > 1 { self.inline_fragments.insert(node, lines.into_iter().map(|[left, top, width, height]| [left - x, top - y, width, height]).collect()); }
+        if self.visual_border_rects.is_empty() { return; }
+        let seen = parts.iter().filter_map(|&part| self.visual_border_rects[part]).reduce(|one, two| {
+            let (x, y) = (one.x.min(two.x), one.y.min(two.y));
+            VisualBorderRect { x, y, width: (one.x + one.width).max(two.x + two.width) - x, height: (one.y + one.height).max(two.y + two.height) - y, fixed: one.fixed }
+        });
+        self.visual_border_rects[node] = seen;
+        if parts.iter().any(|&part| self.visual_unavailable.get(part) == Some(&true)) { self.visual_unavailable[node] = true; }
     }
 
     /// Keep what is known about the first nodes.
@@ -203,6 +239,14 @@ impl Engine<'_> {
                 height: record.height + record.padding[0] + record.padding[2] + record.border[0] + record.border[2],
                 fixed: fixed_boxes.get(node).copied().unwrap_or(false),
             });
+        }
+        for (node, record) in self.boxes.others() {
+            let second = BorderRect {
+                x: record.x, y: record.y,
+                width: record.width + record.padding[1] + record.padding[3] + record.border[1] + record.border[3], height: record.outer_height(),
+                fixed: fixed_boxes.get(node).copied().unwrap_or(false),
+            };
+            self.geometry.join_rect(node, second, None);
         }
         for (index, item) in self.layout.items.iter().enumerate() {
             if let PaintItem::Image { node, x, y, .. } = item {

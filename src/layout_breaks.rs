@@ -301,7 +301,8 @@ impl Engine<'_> {
                             return width.saturating_sub(less.get()).saturating_add(hyphen(at, last));
                         }
                         width = width.saturating_add(std::mem::take(&mut opening)).saturating_add(if std::mem::take(&mut space) { self.collapsed_space_width(&self.styles[next]) } else { 0 })
-                            .saturating_add(self.ruby.unit_width(next).unwrap_or(0));
+                            .saturating_add(self.ruby.least(next).map_or_else(|| self.ruby.unit_width(next).unwrap_or(0), |least| least[0]));
+                        if self.ruby.least(next).is_some() { return width; }
                         letter = None;
                         for piece in pieces.by_ref() { if matches!(piece.1, Piece::Leave(node) if node == next) { behind = piece.0; break; } }
                         if behind > at { break; }

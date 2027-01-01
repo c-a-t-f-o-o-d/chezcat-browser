@@ -187,6 +187,17 @@ fn annotated_texts_are_drawn_marked_and_selected_where_they_stand() {
 }
 
 #[test]
+fn annotated_texts_on_several_lines_are_drawn_marked_and_selected_where_they_stand() {
+    for zoom in [1., 1.25, 1.5] {
+        for (style, fonts) in [("", true), ("text-align:justify", true), ("direction:rtl", true), ("", false), ("ruby-position:under", true), ("writing-mode:vertical-rl;height:80px;width:200px", true)] {
+            for text in ["AV<ruby><rb>\u{4e2d}A<rb>\u{4e2d}<rb>\u{4e2d}\u{4e2d}<rb>o<rt>AV<rt>fio<rt>A<rt>VAVA</ruby> fio", "<ruby style='white-space:normal'>AV oo fi AVA<rt style='white-space:normal'>\u{4e2d}A\u{4e2d} o VA</ruby> A"] {
+                page_agrees(&format!("<p style='padding:10px;margin:0;font-size:20px;line-height:22px;width:80px;ruby-merge:merge;{style}'>{text}"), zoom, fonts);
+            }
+        }
+    }
+}
+
+#[test]
 fn transformed_letters_have_the_picture_of_those_that_they_show() {
     let drawn = |markup: &str, fonts: bool| app(markup, fonts).draw().pixels;
     for fonts in [true, false] {
