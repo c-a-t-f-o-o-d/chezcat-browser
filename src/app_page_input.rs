@@ -2223,7 +2223,7 @@ impl App {
             || self.media_hit(x, y).is_some()
             || x < 0
             || x >= self.width
-            || (x >= self.width - 12 && self.max_scroll() > 0)
+            || (x >= self.width - 12 && self.has_scrollbar())
         {
             return;
         }
@@ -2462,8 +2462,8 @@ impl App {
                 0x21 => self.scroll_by(24 - self.viewport_height()),
                 0x22 => self.scroll_by(self.viewport_height() - 24),
                 0x20 => self.scroll_by((self.viewport_height() - 24) * if shift { -1 } else { 1 }),
-                0x24 => self.scroll_for_user(0),
-                0x23 => self.scroll_for_user(self.max_scroll()),
+                0x24 => self.scroll_to(0),
+                0x23 => self.scroll_to(self.max_scroll()),
                 _ => {}
             },
             None => {}

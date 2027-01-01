@@ -314,6 +314,10 @@ mod selection_place_tests;
 mod selection_keys_tests;
 
 #[cfg(test)]
+#[path = "app_page_overflow_tests.rs"]
+mod page_overflow_tests;
+
+#[cfg(test)]
 #[path = "app_focusable_tests.rs"]
 mod focusable_tests;
 

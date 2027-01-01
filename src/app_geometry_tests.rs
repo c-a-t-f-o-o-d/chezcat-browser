@@ -82,8 +82,10 @@ document.documentElement.style.display='block';if(box.scrollHeight!==350||docume
     assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));assert_eq!(app.document.title,"measured-scroll-ok");
     let app=fixture.open("<html><body style='margin:17px;border:3px solid black;padding:5px;height:40px'><div style='height:20px'></div><script>if(document.body.scrollHeight!==50)throw 'body own margins and borders';</script></body></html>");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));
     let app=fixture.open("<html><body><div id=reverse style='display:flex;flex-direction:column-reverse;height:40px'><div style='height:100px;flex:none'></div></div><script>document.title='reverse '+document.getElementById('reverse').scrollHeight;</script></body></html>");assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));assert_eq!(app.document.title,"reverse 100");
+    // The window takes the overflow of the root or the body, and the whole page counts.
     for (root,body) in [("height:40px;overflow:hidden","margin:0;height:40px"),("","margin:0;height:40px;overflow:hidden")] {
-        let app=fixture.open(&format!("<html style='{root}'><body style='{body}'><div style='height:300px'></div><script>if(document.body.scrollHeight!==300)throw 'actual body area';document.documentElement.scrollHeight;document.title='unmeasured viewport';</script></body></html>"));assert_eq!(app.scripting.as_ref().unwrap().error_count(),1,"{}",report(&app));assert!(report(&app).contains("unsupported viewport overflow propagation"));assert_ne!(app.document.title,"unmeasured viewport");
+        let app=fixture.open(&format!("<html style='{root}'><body style='{body}'><div style='height:3000px'></div><script>if(document.body.scrollHeight!==3000)throw 'actual body area';document.title='page '+document.documentElement.scrollHeight;</script></body></html>"));
+        assert_eq!(app.scripting.as_ref().unwrap().error_count(),0,"{}",report(&app));assert_eq!(app.document.title,"page 3000");
     }
 }
 
@@ -470,10 +472,9 @@ document.title='root-width-measured';
 </script></body></html>"#);
     assert_eq!(app.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&app));
     assert_eq!(app.document.title, "root-width-measured");
-    let guarded = fixture.open("<!doctype html><html style='overflow:hidden'><body><script>document.documentElement.scrollWidth;document.title='unmeasured';</script></body></html>");
-    assert_eq!(guarded.scripting.as_ref().unwrap().error_count(), 1, "{}", report(&guarded));
-    assert!(report(&guarded).contains("unsupported viewport overflow propagation"));
-    assert_ne!(guarded.document.title, "unmeasured");
+    let hidden = fixture.open("<!doctype html><html style='overflow:hidden'><body style='margin:0'><div style='width:1300px;height:5px'></div><script>document.title='page '+document.documentElement.scrollWidth;</script></body></html>");
+    assert_eq!(hidden.scripting.as_ref().unwrap().error_count(), 0, "{}", report(&hidden));
+    assert_eq!(hidden.document.title, "page 1300");
 }
 
 #[test]

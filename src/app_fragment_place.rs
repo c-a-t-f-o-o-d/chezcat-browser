@@ -68,7 +68,7 @@ fn scroll_boxes(page: &mut ViewportLayout, doc: &Document, node: usize, zoom: f3
     let mut ancestor = parents.get(node).copied().flatten();
     while let Some(panel) = ancestor.filter(|&panel| panel != 0 && Some(panel) != root(doc)) {
         ancestor = parents.get(panel).copied().flatten();
-        let Some(overflow) = page.computed_properties.read_overflow(panel).ok().flatten() else { continue };
+        let Some(overflow) = page.used_overflow(&page.computed_properties, panel).ok().flatten() else { continue };
         let client = page.client_boxes.get(panel).copied().flatten().filter(|client| client.width > 0 && client.height > 0);
         let (Some(client), Some(target), Some(outside)) = (client, seen(page, node), seen(page, panel)) else { continue };
         let [above, right, below, left] = padding(page, panel, [client.width, client.height], zoom).map(f64::from);

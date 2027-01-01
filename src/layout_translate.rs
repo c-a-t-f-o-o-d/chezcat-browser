@@ -542,7 +542,7 @@ impl Engine<'_> {
                 if let (Some(_), Some(_), Ok(Some(overflow))) = (
                     self.geometry.client_boxes[parent],
                     self.geometry.border_rects[parent],
-                    self.layout.computed_properties.read_overflow(parent),
+                    self.geometry.used_overflow(&self.layout.computed_properties, parent),
                 ) {
                     unknown_height &= !overflow.clips_y();
                     unknown_width &= !overflow.clips_x();

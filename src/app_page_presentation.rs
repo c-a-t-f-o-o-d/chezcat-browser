@@ -288,7 +288,7 @@ impl<'a> RasterInputs<'a> {
                 }
                 canvas.set_clip(area);
             }
-            paint_scrollbar(canvas, self.width, self.top, self.bottom, page.height, scroll);
+            if !page.page_held()[1] { paint_scrollbar(canvas, self.width, self.top, self.bottom, page.height, scroll); }
             PopupSurface {
                 document,
                 forms,
@@ -957,7 +957,7 @@ impl App {
                             self.profile.data().settings.dark_pages && !self.home_search_authorized(), 0xffffff,
                         ));
                     }
-                    paint_scrollbar(&mut canvas, self.width, top, bottom, frame.shown.height, self.scroll);
+                    if !frame.shown.held[1] { paint_scrollbar(&mut canvas, self.width, top, bottom, frame.shown.height, self.scroll); }
                 }
                 return DocumentPaint {
                     canvas,

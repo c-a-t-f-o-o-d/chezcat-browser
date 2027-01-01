@@ -98,11 +98,8 @@ impl Geometry {
         if client.is_none() && !self.nodes.offset_unavailable.get(node).copied().unwrap_or(true) {
             return Ok(0.0);
         }
-        let overflow = self
-            .computed_properties
-            .as_ref()
-            .ok_or("Scroll offsets require current computed style.")?
-            .read_overflow(node)
+        let computed = self.computed_properties.as_ref().ok_or("Scroll offsets require current computed style.")?;
+        let overflow = self.nodes.used_overflow(computed, node)
             .map_err(|_| "Scroll offsets require a complete computed overflow value.".to_owned())?;
         let Some(overflow) = overflow else {
             // The shared cascade excludes detached and inert elements.
@@ -308,9 +305,8 @@ impl Geometry {
                 if doc.nodes[parent].namespace != crate::html::Namespace::Html {
                     return Err("Ancestor scrolling in a foreign namespace is not measured.".into());
                 }
-                let overflow = self.computed_properties.as_ref()
-                    .ok_or("scrollIntoView requires current computed style.")?
-                    .read_overflow(parent)
+                let computed = self.computed_properties.as_ref().ok_or("scrollIntoView requires current computed style.")?;
+                let overflow = self.nodes.used_overflow(computed, parent)
                     .map_err(|_| "scrollIntoView requires a complete computed overflow value.".to_owned())?;
                 let horizontal = overflow.is_some_and(|value| value.x.scrollable());
                 let vertical = overflow.is_some_and(|value| value.y.scrollable());
