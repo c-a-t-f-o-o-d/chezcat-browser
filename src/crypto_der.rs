@@ -2579,6 +2579,13 @@ pub enum TeletexPartialLineControl {
     Up,
 }
 
+/// T.61 section 3.3.3.4 graphic rendition carried by ISO-IR 107 CSI.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TeletexGraphicRendition {
+    Default,
+    Underline,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TeletexInitialCharacter {
     Space,
@@ -2627,6 +2634,7 @@ pub enum TeletexInitialCharacter {
     Ir106Format(TeletexFormatControl),
     Ir106Substitute,
     Ir107PartialLine(TeletexPartialLineControl),
+    Ir107GraphicRendition(TeletexGraphicRendition),
 }
 
 impl TeletexInitialCharacter {
@@ -3028,6 +3036,19 @@ pub fn encode_teletex_initial_candidate(
     let mut g2 = 103;
     let mut gr = 2;
     for character in &value.characters {
+        if let TeletexInitialCharacter::Ir107GraphicRendition(rendition) = character {
+            let parameter = match rendition {
+                TeletexGraphicRendition::Default => b'0',
+                TeletexGraphicRendition::Underline => b'4',
+            };
+            if contents.len().checked_add(3).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
+                return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
+            }
+            contents.try_reserve(3).map_err(|_| TeletexInitialError::Invalid(
+                "TeletexString allocation failed.".into()))?;
+            contents.extend_from_slice(&[0x9b, parameter, b'm']);
+            continue;
+        }
         let needed_g0 = match character {
             TeletexInitialCharacter::Ir6(_) => Some(6),
             TeletexInitialCharacter::Ir87Hiragana(_) |
@@ -3238,6 +3259,7 @@ pub fn encode_teletex_initial_candidate(
                 TeletexPartialLineControl::Down => 0x8b,
                 TeletexPartialLineControl::Up => 0x8c,
             },
+            TeletexInitialCharacter::Ir107GraphicRendition(_) => unreachable!(),
         };
         if teletex_character_in_g0(byte, g0, g2, g1, gr)? != *character {
             return Err(TeletexInitialError::Invalid("Invalid registered TeletexString identity.".into()));
@@ -3267,6 +3289,22 @@ pub fn teletex_initial_candidate_value(
     let mut index = 0;
     while index < tlv.value.len() {
         let byte = tlv.value[index];
+        if byte == 0x9b {
+            if designation_waiting_for_graphic.is_some() {
+                return Err(TeletexInitialError::Invalid("Unused TeletexString designation.".into()));
+            }
+            let (rendition, length) = match tlv.value.get(index..index + 3) {
+                Some([0x9b, b'0', b'm']) => (TeletexGraphicRendition::Default, 3),
+                Some([0x9b, b'4', b'm']) => (TeletexGraphicRendition::Underline, 3),
+                _ if tlv.value.get(index..index + 2) == Some(&[0x9b, b'm']) =>
+                    (TeletexGraphicRendition::Default, 2),
+                _ => return Err(TeletexInitialError::Invalid(
+                    "Unsupported ISO-IR 107 graphic rendition sequence.".into())),
+            };
+            characters.push(TeletexInitialCharacter::Ir107GraphicRendition(rendition));
+            index += length;
+            continue;
+        }
         if byte == 0x1b {
             if let Some(&shift) = tlv.value.get(index + 1) {
                 if matches!(shift, 0x7d | 0x7e) {
@@ -6599,6 +6637,49 @@ mod tests {
         ] };
         assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), [0x14, 2, 0x8b, 0x8c]);
         assert_eq!(decode_teletex_initial_candidate(&[0x14, 2, 0x8b, 0x8c]).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir107_graphic_rendition() {
+        use TeletexGraphicRendition::{Default, Underline};
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir102(b'A'),
+            TeletexInitialCharacter::Ir107GraphicRendition(Underline),
+            TeletexInitialCharacter::Ir102(b'B'),
+            TeletexInitialCharacter::Ir107GraphicRendition(Default),
+            TeletexInitialCharacter::Ir102(b'C'),
+        ] };
+        let frame = [0x14, 9, b'A', 0x9b, b'4', b'm', b'B', 0x9b, b'0', b'm', b'C'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        // T.61 also permits omitting a parameter when its default applies.
+        let omitted_default = [0x14, 2, 0x9b, b'm'];
+        assert_eq!(decode_teletex_initial_candidate(&omitted_default).unwrap().characters,
+                   vec![TeletexInitialCharacter::Ir107GraphicRendition(Default)]);
+        let with_partial_line = [0x14, 8, 0x9b, b'4', b'm', 0x8b, b'A', 0x8c, 0x9b, b'm'];
+        assert_eq!(decode_teletex_initial_candidate(&with_partial_line).unwrap().characters,
+                   vec![TeletexInitialCharacter::Ir107GraphicRendition(Underline),
+                        TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Down),
+                        TeletexInitialCharacter::Ir102(b'A'),
+                        TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Up),
+                        TeletexInitialCharacter::Ir107GraphicRendition(Default)]);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_invalid_ir107_graphic_rendition() {
+        for body in [
+            &[0x9b][..], &[0x9b, b'4'][..], &[0x9b, b'5', b'm'][..],
+            &[0x9b, b'0', b'4', b'm'][..], &[0x9b, b'4', b';', b'0', b'm'][..],
+            &[0x9b, b'4', b'K'][..], &[0x9b, b'4', 0x20, b'm'][..],
+            &[0x9b, b'4', b'm', 0x80][..],
+        ] {
+            let mut frame = vec![0x14, body.len() as u8];
+            frame.extend_from_slice(body);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(),
+                    "admitted invalid CSI sequence {body:?}");
+        }
+        let frame = [0x14, 6, 0x1b, 0x28, 0x42, 0x9b, b'4', b'm'];
+        assert!(decode_teletex_initial_candidate(&frame).is_err());
     }
 
     #[test]
