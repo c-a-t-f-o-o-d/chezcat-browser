@@ -86,6 +86,7 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("text-align-all", &["center", "end", "justify"], &["auto", "justify-all", "left right"]),
     ("text-align-last", &["center", "start", "end", "justify"], &["justify-all", "auto left"]),
     ("text-justify", &["none", "inter-word", "inter-character", "distribute"], &["justify", "none inter-word"]),
+    ("text-transform", &["capitalize", "UPPERCASE", "full-width lowercase", "full-size-kana full-width capitalize", "math-auto"], &["none uppercase", "uppercase capitalize", "full-width full-width", "math-auto full-width", "titlecase", "uppercase, full-width"]),
     ("hanging-punctuation", &["first", "last", "force-end", "allow-end", "last first", "FIRST allow-end last"], &["none first", "first first", "force-end allow-end", "end", "first, last"]),
 ];
 

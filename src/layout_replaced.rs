@@ -6,7 +6,7 @@ impl Engine<'_> {
     /// The room for the text of a button or a list of options.
     pub(super) fn caption_width(&self, node: usize, kind: Kind, style: &Style) -> i32 {
         let caption: String = forms::caption(self.doc, node, kind).chars().take(80).collect();
-        self.font_spec(style)
+        self.control_font(style)
             .map_or_else(|| self.text_width(&caption, style), |font| font.line(&caption, css::field_direction(self.doc, node, style)).width())
             .max(1)
     }
@@ -78,7 +78,7 @@ impl Engine<'_> {
             width,
             height,
             scale,
-            text_font: self.font_spec(style),
+            text_font: self.control_font(style),
             // Upright letters go from top to bottom in any language.
             rtl: if style.writing.upright() { Some(false) } else { css::field_direction(self.doc, node, style) },
             rows: line_breaks::RowRules::of(style),
@@ -178,7 +178,7 @@ impl Engine<'_> {
             width,
             height,
             scale: self.scale(style),
-            text_font: self.font_spec(style),
+            text_font: self.control_font(style),
             rtl: Some(style.spacing_rtl),
             rows: line_breaks::RowRules::of(style),
             color: style.color,

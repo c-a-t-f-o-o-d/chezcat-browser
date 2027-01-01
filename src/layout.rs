@@ -76,6 +76,8 @@ mod turn;
 mod control_turn;
 #[path = "layout_combine.rs"]
 mod combine;
+#[path = "layout_transform.rs"]
+mod transform;
 #[path = "layout_box_drawing.rs"]
 mod box_drawing;
 #[cfg(test)]
@@ -2347,6 +2349,7 @@ fn format_in(
     };
     engine.find_surroundings();
     engine.find_spaces();
+    engine.find_transformed();
     engine.find_combined();
     if !doc.nodes.is_empty() {
         engine.walk(0, None, 0);
@@ -2359,6 +2362,7 @@ fn format_in(
     *stretches = engine.turns.again();
     if stretches.is_some() { return Ok(engine.layout); }
     engine.turn_styles_back();
+    engine.give_letters_back();
     #[cfg(test)]
     limits::VISITED.set([engine.visits, engine.measure_visits]);
     engine.finish_client_boxes();
@@ -3279,6 +3283,11 @@ impl<'a> Engine<'a> {
     fn font_spec(&self, style: &Style) -> Option<FontSpec> {
         FontSpec::matching(self.fonts, &style.font_families, style.wanted_font(), style.font_size * self.zoom).map(|font| font.with_math_auto(style.math.auto).with_language(style.language).with_settings(style.font_settings.clone()).with_synthesis(style.font_choice.small_caps, style.font_choice.position).with_ligatures(style.letter_spacing == Length::Px(0.0)).with_right_to_left(false))
             .map(|font| if style.writing.mode.typographic() { font.with_orientation(style.writing.orientation, style.writing.combining()) } else { font })
+    }
+
+    /// The font of a control, which holds its text as a whole.
+    fn control_font(&self, style: &Style) -> Option<FontSpec> {
+        self.font_spec(style).map(|font| font.with_transform(style.math.transform, crate::font_shaping::capitals::Tongue::of(style.language)))
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {

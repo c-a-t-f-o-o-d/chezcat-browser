@@ -35,7 +35,10 @@ fn rows(rect: &layout::ControlBox, characters: &[char]) -> Vec<Range<usize>> {
             || (0..=paragraph.len()).map(|at| (at.min(MAX_ROOM) as i32).saturating_mul(GLYPH_ADVANCE * rect.scale)).collect(),
             |font| font.line(&paragraph.iter().collect::<String>(), rect.rtl).advances(),
         );
-        rows.extend(rect.rows.rows(paragraph, &advances, room(rect), hyphen).into_iter().map(|row| start + row.start..start + row.end));
+        // Wide letters have lines end beside them as ideographs do.
+        let shown = rect.text_font.as_ref().filter(|font| font.transforms()).map(|font| font.transformed(paragraph)).filter(|shown| shown.len() == paragraph.len());
+        let shown = shown.map(|shown| shown.iter().zip(paragraph).map(|(shown, &own)| if own == ' ' { own } else { shown.0 }).collect::<Vec<char>>());
+        rows.extend(rect.rows.rows(shown.as_deref().unwrap_or(paragraph), &advances, room(rect), hyphen).into_iter().map(|row| start + row.start..start + row.end));
         start += paragraph.len() + 1;
     }
     rows
@@ -65,10 +68,13 @@ fn row_line(rect: &layout::ControlBox, all: &[char], row: &Range<usize>) -> Opti
     let needed = crate::bidi::needed(characters);
     let rtl = rect.rtl.unwrap_or_else(|| needed && crate::bidi::begins_right_to_left(characters));
     let shown = |line: TextLine| if rect.rows.hyphenates(&all[row.clone()], all.get(row.end)) { line.hyphenated(font) } else { line };
-    if !needed && !rtl { return Some(shown(font.line(&row_text(all, row), Some(false)))); }
-    let levels = crate::bidi::levels(characters, Some(rtl));
     let own = row.start - paragraph.start..row.end - paragraph.start;
-    Some(shown(font.leveled_line(&characters[own.clone()], &levels[own], rtl)))
+    if !needed && !rtl {
+        if font.transforms() { return Some(shown(font.part_line(characters, own, &vec![0; characters.len()], false))); }
+        return Some(shown(font.line(&row_text(all, row), Some(false))));
+    }
+    let levels = crate::bidi::levels(characters, Some(rtl));
+    Some(shown(font.part_line(characters, own, &levels, rtl)))
 }
 
 /// Where a row begins inside of the text area.

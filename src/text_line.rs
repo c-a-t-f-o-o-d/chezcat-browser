@@ -55,11 +55,23 @@ impl FontSpec {
 
     /// A part of a paragraph whose levels are known.
     pub(crate) fn leveled_line(&self, characters: &[char], levels: &[u8], rtl: bool) -> TextLine {
+        self.part_line(characters, 0..characters.len(), levels, rtl)
+    }
+
+    /// One line of a longer text. The text around it decides with it which
+    /// letters it shows, such as at the start of a word.
+    pub(crate) fn part_line(&self, all: &[char], own: Range<usize>, levels: &[u8], rtl: bool) -> TextLine {
+        let shown = self.transforms().then(|| self.transformed(all));
+        let (characters, levels) = (&all[own.clone()], &levels[own.clone()]);
         let mut parts = parts(characters, levels, rtl);
         if parts.is_empty() { parts.push((0..0, u8::from(rtl))); }
         let mut pieces: Vec<Piece> = parts.iter().map(|(range, level)| {
-            let text: String = characters[range.clone()].iter().collect();
-            Piece { first: range.start, shape: self.clone().with_right_to_left(level % 2 == 1).shape(&text), x: 0 }
+            let font = self.clone().with_right_to_left(level % 2 == 1);
+            let shape = match &shown {
+                Some(shown) => font.shape_part(all, own.start + range.start..own.start + range.end, shown),
+                None => font.shape(&characters[range.clone()].iter().collect::<String>()),
+            };
+            Piece { first: range.start, shape, x: 0 }
         }).collect();
         let levels: Vec<u8> = parts.iter().map(|part| part.1).collect();
         let mut width = 0i32;

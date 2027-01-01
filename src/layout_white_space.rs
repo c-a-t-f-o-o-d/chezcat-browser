@@ -21,6 +21,8 @@ pub(super) struct Spaces {
     pub(super) nodes: HashMap<usize, Rc<str>>,
     /// Texts whose last characters hang, because no more text follows them.
     pub(super) hanging: std::collections::HashSet<usize>,
+    /// Texts that show other letters than they have.
+    pub(super) changed: HashMap<usize, transform::Changed>,
 }
 
 /// The characters that Unicode calls spaces, other than the two that every page
