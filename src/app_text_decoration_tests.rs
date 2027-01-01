@@ -1,6 +1,9 @@
 //! The lines of text in the window.
 use super::*;
 
+#[path = "app_text_shadow_tests.rs"]
+mod shadows;
+
 const RED: u32 = 0xff0000;
 
 fn app(markup: &str) -> App {

@@ -75,7 +75,7 @@ table! {
     "initial-letter-wrap" YES {to, from => to.0.initial.take("initial-letter-wrap", &from.0.initial)};
     "text-indent" YES (text_indent, text_indent_known);
     "text-transform" YES {to, from => (to.0.math.auto, to.0.math.transform) = (from.0.math.auto, from.0.math.transform)};
-    "text-shadow" YES;
+    "text-shadow" YES {to, from => to.0.shadows = from.0.shadows.clone()};
     "text-decoration-line" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-line")};
     "text-decoration-style" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-style")};
     "text-decoration-color" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-color")};

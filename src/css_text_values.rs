@@ -4,7 +4,7 @@ use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
-        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name) || text_decoration::property(name) || text_emphasis::property(name)
+        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name) || text_decoration::property(name) || text_emphasis::property(name) || name == text_shadow::NAME
 }
 
 /// The parts of a value of `white-space`. Those that are missing have their
@@ -134,6 +134,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
         name if text_emphasis::property(name) => text_emphasis::valid(name, source),
         name if text_align::property(name) => text_align::valid(name, &value),
         HANGING_PUNCTUATION => HangingPunctuation::read(&value).is_some(),
+        text_shadow::NAME => text_shadow::read(&value).is_some(),
         name if ruby::property(name) => ruby::Ruby::default().set(name, &value),
         name if initial_letter::property(name) => initial_letter::InitialLetter::default().set(name, &value),
         name if text_decoration::property(name) => text_decoration::valid(name, &value),
@@ -156,6 +157,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
         name if initial_letter::property(name) => style.initial.take(name, &parent.map(|parent| parent.initial.clone()).unwrap_or_default()),
         name if text_decoration::property(name) => text_decoration::reset(style, parent, name, false),
         name if text_emphasis::property(name) => text_emphasis::take(&mut style.emphasis, parent.and_then(|parent| parent.emphasis.as_deref()), name),
+        text_shadow::NAME => style.shadows = parent.and_then(|parent| parent.shadows.clone()),
         HANGING_PUNCTUATION => style.hanging = parent.map_or(HangingPunctuation::NONE, |parent| parent.hanging),
         "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
         "white-space" => {
@@ -207,6 +209,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
         name if initial_letter::property(name) => style.initial.set(name, value),
         name if text_decoration::property(name) => text_decoration::literal(style, name, value),
         HANGING_PUNCTUATION => HangingPunctuation::read(value).is_some_and(|hanging| { style.hanging = hanging; true }),
+        text_shadow::NAME => text_shadow::read(value).is_some_and(|shadows| { style.shadows = shadows; true }),
         "unicode-bidi" => DirectionScope::named(value).is_some_and(|scope| {
             style.direction_scope = scope;
             true

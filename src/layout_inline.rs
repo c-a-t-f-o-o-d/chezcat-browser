@@ -886,6 +886,7 @@ impl Engine<'_> {
             italic: style.italic,
             lines: None,
             marks: None,
+            shadows: None,
             separator_before: "",
             link,
             pixel_width,
@@ -1115,6 +1116,7 @@ impl Engine<'_> {
             }
             self.decorate_text(&line_atoms);
             self.place_marks();
+            self.cast_shadows(&line_atoms);
             self.flow.y = self.flow.y.saturating_add(height).min(MAX_HEIGHT);
             self.line_number += 1;
         }

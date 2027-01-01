@@ -12,6 +12,8 @@ use crate::text_joining::{places_between, script_joins};
 use crate::text_letter_spacing::Letters;
 use std::sync::Arc;
 
+#[path = "text_shadow.rs"]
+pub(crate) mod shadow;
 #[path = "text_emphasis.rs"]
 pub(crate) mod emphasis;
 #[path = "text_decoration.rs"]
@@ -1436,6 +1438,11 @@ impl Shape {
         end: usize,
     ) {
         self.draw_part(canvas, [x, y], color, 255, start..end);
+    }
+
+    /// Whether a letter has colors of its own.
+    pub(crate) fn colored(&self) -> bool {
+        self.glyphs.iter().any(|glyph| !unseen(glyph.character) && glyph.face.as_ref().is_some_and(|face| face.color_glyph(glyph.id, self.size * glyph.scale, 0).is_some()))
     }
 
     /// Draw all of the text so that what is behind it shows through.
