@@ -10,7 +10,7 @@ impl Bridge<'_> {
                 Some(ImportSource::Element(_)) => true,
                 Some(ImportSource::Parsed { node, .. }) => {
                     match &node.kind {
-                        NodeKind::Element{..}=>matches!(node.namespace,crate::html::Namespace::Html|crate::html::Namespace::Other),
+                        NodeKind::Element{..}=>matches!(node.namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg|crate::html::Namespace::Other),
                         _=>false,
                     }
                 }

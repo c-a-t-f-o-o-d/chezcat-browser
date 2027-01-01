@@ -52,6 +52,9 @@ mod native_document_records_tests;
 #[path="script_native_xml_document_tests.rs"]
 mod native_xml_document_tests;
 #[cfg(test)]
+#[path="script_made_document_tests.rs"]
+mod made_document_tests;
+#[cfg(test)]
 #[path="script_xml_doctype_adoption_tests.rs"]
 mod xml_doctype_adoption_tests;
 #[cfg(test)]

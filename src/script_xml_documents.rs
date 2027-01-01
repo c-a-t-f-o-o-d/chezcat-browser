@@ -15,7 +15,27 @@ impl Bridge<'_>{
         Ok(children.iter().copied().find(|&child|if property=="head"{self.document_element_named(child,crate::html::Namespace::Html,"head")}else{self.document_element_named(child,crate::html::Namespace::Html,"body")||self.document_element_named(child,crate::html::Namespace::Html,"frameset")}).map_or(Value::Null,Value::Host))
     }
     pub(in crate::scripting) fn inert_document_title_get(&mut self,document:u32)->Result<Value,String>{
-        let Some((Some(root),_))=self.inert_document_roots(document)else{return Ok(Value::String(String::new()));};
+        let Some(title)=self.inert_title_element(document)?else{return Ok(Value::String(String::new()));};
+        self.title_child_text(title,true).map(Self::dom_string_owned)
+    }
+    /// https://html.spec.whatwg.org/multipage/dom.html#document.title
+    pub(in crate::scripting) fn set_inert_document_title(&mut self,document:u32,value:&Value)->Result<(),String>{
+        let Some((Some(root),_))=self.inert_document_roots(document)else{return Ok(());};
+        let title=if let Some(title)=self.inert_title_element(document)?{title}else{
+            let drawing=self.document_element_named(root,crate::html::Namespace::Svg,"svg");
+            let parent=if drawing{root}else if let Value::Host(head)=self.inert_document_structure_get(document,"head")?{head}else{return Ok(());};
+            let namespace=if drawing{crate::html::Namespace::Svg}else{crate::html::Namespace::Html};
+            let title=self.append_inert_source_leaf(document,None,Node{kind:NodeKind::Element{tag:"title".into(),expanded_name:Vec::new(),id:None,href:None,attrs:Vec::new()},namespace,children:Vec::new()},0)?;
+            let first=self.inert_children(parent).and_then(|children|children.first()).copied().filter(|_|drawing);
+            self.mutate_inert_children(parent,"insertBefore",&[Value::Host(title),first.map_or(Value::Null,Value::Host)])?;
+            title
+        };
+        self.set_title_text(title,value)
+    }
+    /// The title element of a document: a child of the root of a drawing, or
+    /// the first one of another document.
+    pub(in crate::scripting) fn inert_title_element(&mut self,document:u32)->Result<Option<u32>,String>{
+        let Some((Some(root),_))=self.inert_document_roots(document)else{return Ok(None);};
         let mut title=None;
         if self.document_element_named(root,crate::html::Namespace::Svg,"svg"){
             let children=self.inert_children(root).ok_or("Missing SVG document children.")?;self.state.work(children.len())?;
@@ -30,10 +50,10 @@ impl Bridge<'_>{
                 self.state.work(count)?;let children=self.inert_children(node).unwrap();pending.try_reserve(count).map_err(|_|"Cannot reserve document title traversal.")?;pending.extend(children.iter().rev().copied());
             }
         }
-        let Some(title)=title else{return Ok(Value::String(String::new()));};
-        self.title_child_text(title,true).map(Self::dom_string_owned)
+        Ok(title)
     }
     pub(in crate::scripting) fn create_xml_element(&mut self,owner:u32,args:&[Value])->Result<Value,String>{
+        if matches!(self.state.inert_documents.node(owner).map(|node|&node.kind),Some(Kind::Document(document)) if document.content_type=="application/xhtml+xml"){return self.create_raw_local_element(owner,args);}
         let name=self.text(args.first().ok_or("createElement requires a local name.")?)?;
         if !script_attribute_names::valid_element_local_name(&name){return Err("Invalid XML document element local name.".into());}
         if args.get(1).is_some_and(|value|!matches!(value,Value::Null|Value::Undefined)){return Err("Element creation options are not implemented; no node was created.".into());}

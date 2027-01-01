@@ -31,13 +31,13 @@ impl Bridge<'_>{
   let insertion=reference.and_then(|reference|children.iter().position(|&child|child==reference)).unwrap_or(children.len());
   let outgoing=if method=="replaceChild"{reference}else{None};
   let reject=||("HierarchyRequestError","Document pre-insertion validity forbids this node, element/doctype count, or order.".into());
-  let kind=self.inert_node_type(*incoming);
+  let kind=self.tree_walker_node_type(*incoming);
   if matches!(kind,Some(3|4)){return Err(reject());}
   if matches!(kind,Some(7|8)){return Ok(());}
   let mut element=kind==Some(1);
   if kind==Some(11){
    element=false;
-   for &node in self.inert_children(*incoming).unwrap_or(&[]){match self.inert_node_type(node){Some(1) if !element=>element=true,Some(7|8)=>{},_=>return Err(reject())}}
+   for node in self.children_of_any(*incoming){match self.tree_walker_node_type(node){Some(1) if !element=>element=true,Some(7|8)=>{},_=>return Err(reject())}}
    if !element{return Ok(());}
   }
   let(root,doctype)=self.inert_document_roots(parent).ok_or_else(reject)?;

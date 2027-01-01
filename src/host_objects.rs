@@ -568,6 +568,9 @@ impl Runtime {
                     for (property, getter) in super::DOCUMENT_ENCODING_GETTERS {
                         self.define_readonly_node_getter(prototype, window, property, getter)?;
                     }
+                    for name in ["URL", "documentURI", "compatMode", "contentType", "referrer", "readyState", "head", "defaultView", "title", "cookie"] {
+                        self.define_described_attribute(prototype, window, "Document", name)?;
+                    }
                     self.define_readonly_node_getter(prototype, window, "currentScript", DOCUMENT_CURRENT_SCRIPT_GET)?;
                     self.define_readonly_node_getter(prototype, window, "activeElement", DOCUMENT_ACTIVE_ELEMENT_GET)?;
                     self.define_readonly_node_getter(prototype, window, "hidden", super::DOCUMENT_HIDDEN_GET)?;

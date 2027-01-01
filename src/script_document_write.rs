@@ -28,6 +28,18 @@ pub(super) static INTERFACE: Interface<Handles> = Interface {
     constructor: None,
     mixins: &[],
     members: &[
+        Member::read_only("URL", Type::UsvString, method(read, |bridge, object, _| bridge.document_member(object, "URL"))),
+        Member::read_only("documentURI", Type::UsvString, method(read, |bridge, object, _| bridge.document_member(object, "documentURI"))),
+        Member::read_only("compatMode", Type::DomString, method(read, |bridge, object, _| bridge.document_member(object, "compatMode"))),
+        Member::read_only("contentType", Type::DomString, method(read, |bridge, object, _| bridge.document_member(object, "contentType"))),
+        Member::read_only("referrer", Type::UsvString, method(read, |bridge, object, _| bridge.document_member(object, "referrer"))),
+        Member::read_only("readyState", Type::DomString, method(read, |bridge, object, _| bridge.document_member(object, "readyState"))),
+        Member::read_only("head", Type::Nullable(&Type::Interface("HTMLHeadElement")), method(read, |bridge, object, _| bridge.document_member(object, "head"))),
+        Member::read_only("defaultView", Type::Any, method(read, |bridge, object, _| bridge.document_member(object, "defaultView"))),
+        Member::attribute("title", Type::DomString, method(read, |bridge, object, _| bridge.document_member(object, "title")),
+            method(read, |bridge, object, args| bridge.set_document_member(object, "title", &args[0]).map(|()| Value::Undefined))),
+        Member::attribute("cookie", Type::DomString, method(read, |bridge, object, _| bridge.document_member(object, "cookie")),
+            method(read, |bridge, object, args| bridge.set_document_member(object, "cookie", &args[0]).map(|()| Value::Undefined))),
         Member::operation("write", &[TEXT], method(writable, |bridge, _, args| bridge.document_write(args, ""))),
         Member::operation("writeln", &[TEXT], method(writable, |bridge, _, args| bridge.document_write(args, "\n"))),
         // The overload that opens a window is not described.
@@ -37,6 +49,9 @@ pub(super) static INTERFACE: Interface<Handles> = Interface {
     ],
     live: LiveProperties::NONE,
 };
+
+/// Every document has the member, so nothing is refused.
+fn read(_: &Bridge<'_>, _: u32, _: &[Value]) -> Result<(), Refusal> { Ok(()) }
 
 fn refused<T>(message: &str) -> Result<T, Refusal> { Err(("NotSupportedError", message.into())) }
 

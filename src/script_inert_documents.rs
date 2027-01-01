@@ -413,8 +413,7 @@ impl Bridge<'_> {
             return true;
         }
         match node.kind {
-            Kind::Document(_) | Kind::TemplateDocument { .. } => matches!(name, "URL" | "documentURI" | "defaultView" | "contentType"
-                | "compatMode" | "namespaceURI" | "doctype" | "body" | "head" | "title"),
+            Kind::Document(_) | Kind::TemplateDocument { .. } => matches!(name, "namespaceURI" | "doctype" | "body"),
             Kind::Doctype(_) => matches!(name, "name" | "publicId" | "systemId"),
             Kind::Element(_) => matches!(name, "attributes" | "localName" | "tagName" | "namespaceURI" | "prefix" | "outerHTML"),
             Kind::Fragment { .. } => false,

@@ -7247,6 +7247,7 @@ impl Host for Bridge<'_> {
     fn attribute_name_snapshot(&mut self,object:u32)->Result<Vec<DomString>,String>{self.attribute_names(object)}
     fn event_path_snapshot(&mut self,event:u32)->Result<Vec<u32>,String>{self.copy_event_path(event)}
 
+    fn null_empties_argument(&self, method: &str, index: usize) -> bool { index == 1 && method == xml_documents::CREATE }
     fn nullable_string_argument(&self, object: u32, method: &str, index: usize) -> bool {
         if let Some(described) = script_interface_tables::operation(method) { return described.nullable(index); }
         if index == 0 && matches!(dom_collections::operation(method), Some((dom_collections::Query::Namespace, _))) { return true; }
@@ -10169,42 +10170,16 @@ impl Host for Bridge<'_> {
             }
             return match property {
                 "location" => self.location_handle(),
-                "cookie" => self.document_cookie(),
-                "URL" | "documentURI" => self.location_property("href"),
-                "contentType" => {
-                    let content_type = self.doc.content_type.clone();
-                    self.string(&content_type)
-                }
-                "title" => {
-                    self.state.rebuild(self.doc)?;
-                    if let Some(node)=self.state.title_element(self.doc)? {
-                        return self.title_child_text(node_handle(node),true).map(Self::dom_string_owned);
-                    }
-                    if self.doc.title.len() > self.state.limits.host.string_bytes {
-                        return Err(format!("Document title exceeds {} KiB.", self.state.limits.host.string_bytes / 1024).into());
-                    }
-                    let title = self.doc.title.clone();
-                    self.string(&title)
-                }
-                "body" | "head" | "documentElement" => {
+                "body" | "documentElement" => {
                     self.state.rebuild(self.doc)?;
                     let node = match property {
                         "body" => self.doc.body(),
-                        "head" => self.doc.head(),
                         _ => self.doc.root_element(),
                     };
                     Ok(node.map_or(Value::Null, |node| Value::Host(node_handle(node))))
                 }
                 "activeElement"=>self.document_active_element(object),
-                "readyState" => Ok(Value::String(self.state.ready.into())),
                 "hidden" | "visibilityState" => Ok(self.document_visibility_value(object, property == "hidden")),
-                "defaultView" => Ok(Value::Host(WINDOW)),
-                // Document navigation does not yet populate an incoming
-                // referrer. Expose the actual empty value of that policy.
-                "referrer" => Ok(Value::String(String::new())),
-                // Report the actual native document mode. Full quirks layout
-                // consumers remain a separate integration contract.
-                "compatMode" => Ok(Value::String(self.doc.mode.compat_mode().into())),
                 "doctype"=>{self.state.work(self.doc.nodes[0].children.len())?;Ok(self.doc.nodes[0].children.iter().copied().find(|&node|matches!(self.doc.nodes[node].kind,NodeKind::DocumentType(_))).map_or(Value::Null,|node|Value::Host(node_handle(node))))},
                 "prerendering" => Ok(Value::Bool(false)),
                 "images" => Ok(Value::Host(DOCUMENT_IMAGES)),
@@ -10624,9 +10599,6 @@ impl Host for Bridge<'_> {
         if Self::location_string_setter(object, property) {
             return self.set_location_value(object, property, &value);
         }
-        if object == DOCUMENT && property == "cookie" {
-            return self.set_document_cookie(&value);
-        }
         if node_list_index(object).is_some() {
             return Err(
                 "Adding arbitrary properties to a native NodeList is not implemented.".into(),
@@ -10667,29 +10639,6 @@ impl Host for Bridge<'_> {
             return self.set_style(node, &css_name(property)?, &value, "");
         }
         if self.set_handler(object, property, value.clone())? {
-            return Ok(());
-        }
-        if object == DOCUMENT && property == "title" {
-            let credit=self.doc.title.capacity();
-            if value.bytes()>self.state.retained_limit.saturating_sub(self.state.retained.saturating_sub(credit)) {
-                return Err("Document title exceeds the retained text allowance.".into());
-            }
-            self.state.rebuild(self.doc)?;
-            if let Some(node)=self.state.title_element(self.doc)? {return self.set_title_text(node_handle(node),&value);}
-            let drawing=self.doc.drawing();
-            if let Some(parent)=drawing.or_else(||self.doc.head()) {
-                let namespace=if drawing.is_some(){crate::html::Namespace::Svg}else{crate::html::Namespace::Html};
-                let title=self.add_title_element(parent,namespace)?;
-                return self.set_title_text(title,&value);
-            }
-            // Without a place for a title nothing happens.
-            if self.doc.kind==crate::html::DocumentKind::Xml {return Ok(());}
-            let value = self.text(&value)?;
-            self.state
-                .replace_storage(self.doc.title.capacity(), value.capacity(), value.len())?;
-            self.doc.title = value;
-            self.state.dom_committed();
-            self.state.layout_changed();
             return Ok(());
         }
         if matches!(object, DOCUMENT | WINDOW | CONSOLE) {
@@ -13031,8 +12980,8 @@ document.title=stringify.call(saved)+'|'+document.URL+'|'+document.documentURI;
             "location.href='https://else.invalid/';",
             "location.hash='#changed';",
             "location.toString=function(){return 'spoof';};",
-            "document.URL='spoof';",
-            "document.documentURI='spoof';",
+            "'use strict';document.URL='spoof';",
+            "'use strict';document.documentURI='spoof';",
             "location.assign('https://else.invalid/');",
             "location.replace('https://else.invalid/');",
             "location.reload();",
@@ -13083,7 +13032,7 @@ document.title=stringify.call(saved)+'|'+document.URL+'|'+document.documentURI;
             forms: &mut forms,
             state: &mut page.state,
         };
-        assert!(bridge.get(DOCUMENT, "URL").unwrap_err().contains("32 KiB"));
+        assert!(bridge.call(DOCUMENT, "\0Document.get.URL", &[]).unwrap_err().contains("32 KiB"));
         assert!(bridge
             .get(LOCATION, "pathname")
             .unwrap_err()

@@ -18,6 +18,7 @@ impl Bridge<'_> {
             self.state.rebuild(self.doc)?;
             return Ok(self.state.title_element(self.doc)?.map(node_handle));
         }
+        if property=="title" && self.inert_document(object) { return self.inert_title_element(object); }
         if property=="text" && (self.title_receiver(object)||self.option_text_receiver(object)) { return Ok(Some(object)); }
         if self.textarea_default_value_member(object,property){self.validate_textarea_default_value(object).map_err(|(_,s)|s)?;return Ok(Some(object));}
         if self.output_value_member(object,property) {

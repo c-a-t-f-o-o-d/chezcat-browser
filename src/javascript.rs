@@ -1785,6 +1785,8 @@ pub trait Host {
     fn event_path_snapshot(&mut self,_event:u32)->Result<Vec<u32>,String>{
         Err("Event path access is unavailable.".into())
     }
+    /// Whether null is the empty string in this argument.
+    fn null_empties_argument(&self, _method: &str, _index: usize) -> bool { false }
     /// Preserve original nullish inputs for an explicitly nullable DOMString.
     /// A null returned by object coercion still undergoes ordinary ToString.
     fn nullable_string_argument(&self, _object: u32, _method: &str, _index: usize) -> bool {
@@ -12534,6 +12536,10 @@ impl Runtime {
                         && matches!(value, Value::Null | Value::Undefined)
                     {
                         converted[index] = Value::Null;
+                        continue;
+                    }
+                    if matches!(value, Value::Null) && host.null_empties_argument(method, index) {
+                        converted[index] = Value::String(String::new());
                         continue;
                     }
                     let primitive = self.primitive_with_hint(value, string_hint, host)?;
