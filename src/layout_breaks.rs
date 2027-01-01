@@ -26,6 +26,8 @@ pub(super) struct Lines {
     hangs: bool,
     pub(super) signs: Vec<(usize, hanging::Sign)>,
     pub(super) closing: Option<usize>,
+    /// It has parts that no line divides.
+    units: bool,
     /// Where the last block in it stands.
     pub(super) block: Option<usize>,
 }
@@ -81,7 +83,7 @@ impl Lines {
 
     /// Whether lines end only after spaces.
     fn plain(&self) -> bool {
-        !self.combining && self.inner.is_empty() && self.text.iter().all(|&character| plain(character) || character == '\u{fffc}') && !self.manners.iter().any(|change| change.1.divides())
+        !self.units && !self.combining && self.inner.is_empty() && self.text.iter().all(|&character| plain(character) || character == '\u{fffc}') && !self.manners.iter().any(|change| change.1.divides())
     }
 
     /// Find the places once all characters are there.
@@ -158,8 +160,17 @@ impl Engine<'_> {
         if own { self.breaks.nodes[&node].clone() } else { own_lines(text, &self.styles[node]) }
     }
 
+    /// The places around a part that no line divides.
+    pub(super) fn known_unit(&mut self, unit: usize) -> Option<Known> {
+        if !self.breaks.nodes.contains_key(&unit) {
+            self.find_breaks(self.line_container(unit));
+            self.breaks.nodes.entry(unit).or_insert(None);
+        }
+        self.breaks.nodes[&unit].clone()
+    }
+
     fn find_breaks(&mut self, container: usize) {
-        let mut lines = Lines { text: Vec::new(), manners: Vec::new(), breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new(), inner: Vec::new(), hangs: false, signs: Vec::new(), closing: None, block: None };
+        let mut lines = Lines { text: Vec::new(), manners: Vec::new(), breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new(), inner: Vec::new(), hangs: false, signs: Vec::new(), closing: None, units: false, block: None };
         let mut starts = Vec::new();
         // The elements around the next character.
         let mut around = vec![container];
@@ -189,7 +200,11 @@ impl Engine<'_> {
                     }));
                 }
                 NodeKind::Element { tag, .. } => {
-                    if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
+                    if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) || self.ruby.note(node) { continue; }
+                    if self.ruby.unit(node) {
+                        starts.push((node, at));
+                        lines.units = true;
+                    }
                     if tag == "br" || style.display.block_level() {
                         if tag != "br" { lines.block = Some(at); }
                         lines.text.push('\n');
@@ -235,10 +250,14 @@ impl Engine<'_> {
     /// How much room the text behind a place takes until a line can end. Past
     /// the width of a line the exact number does not matter.
     /// `over` passes the place at the start, although a line can end there.
-    fn ahead(&self, lines: &Lines, from: usize, over: bool) -> i32 {
+    fn ahead(&self, lines: &Lines, from: usize, over: bool) -> i32 { self.ahead_of(lines, from, over, None) }
+
+    /// The same behind a part that ends at the place.
+    pub(super) fn ahead_of(&self, lines: &Lines, from: usize, over: bool, unit: Option<usize>) -> i32 {
         const MOST: usize = 4_096;
         const PART: usize = 256;
-        let pieces = &lines.pieces[lines.pieces.partition_point(|piece| piece.0 < from)..];
+        let mut pieces = &lines.pieces[lines.pieces.partition_point(|piece| piece.0 < from)..];
+        if let Some(at) = unit.and_then(|unit| pieces.iter().position(|piece| matches!(piece.1, Piece::Leave(node) if node == unit))) { pieces = &pieces[at + 1..]; }
         // Mostly a space comes next, and then a line can end.
         if pieces.first().is_none_or(|piece| piece.0 > from + 1) && lines.text.get(from) == Some(&' ') && lines.breaks.get(from + 1) == Some(&Break::Allowed) { return 0; }
         if !over && lines.breaks.get(from) == Some(&Break::Hyphen) {
@@ -268,17 +287,32 @@ impl Engine<'_> {
             *letter = self.last_edge(part.chars(), style);
             part.clear();
         };
+        let mut behind = from;
         for at in from..=lines.text.len().min(from + MOST) {
+            if at < behind { continue; }
             while let Some(&(_, piece)) = pieces.next_if(|piece| piece.0 == at) {
                 flush(&mut part, node, seen, &mut width, &mut letter);
                 match piece {
                     Piece::Text(next) => node = next,
+                    Piece::Enter(next) if self.ruby.unit_width(next).is_some() => {
+                        // It stands on the line as a whole, or a line ends before it.
+                        let parent = self.parents[next].unwrap_or(next);
+                        if lines.breaks.get(at).is_some_and(|place| place.soft()) && !(over && at == from) && (wraps(self.styles[parent].white_space) || space) {
+                            return width.saturating_sub(less.get()).saturating_add(hyphen(at, last));
+                        }
+                        width = width.saturating_add(std::mem::take(&mut opening)).saturating_add(if std::mem::take(&mut space) { self.collapsed_space_width(&self.styles[next]) } else { 0 })
+                            .saturating_add(self.ruby.unit_width(next).unwrap_or(0));
+                        letter = None;
+                        for piece in pieces.by_ref() { if matches!(piece.1, Piece::Leave(node) if node == next) { behind = piece.0; break; } }
+                        if behind > at { break; }
+                    }
                     Piece::Enter(next) => opening = opening.saturating_add(self.edge_width(next, if self.begins_right(next) { 1 } else { 3 })),
                     Piece::Leave(next) => width = width.saturating_add(self.edge_width(next, if self.begins_right(next) { 3 } else { 1 })),
                     Piece::Box if over && at == from => return MAX_WIDTH,
                     Piece::Box => return width.saturating_sub(less.get()).saturating_add(hyphen(at, last)),
                 }
             }
+            if at < behind { continue; }
             let Some(&character) = lines.text.get(at) else { break };
             let style = &self.styles[node];
             if character == '\n' || character == '\r' || width > available { break; }
@@ -541,7 +575,7 @@ impl RowRules {
 }
 
 fn own_lines(text: &str, style: &Style) -> Option<Known> {
-    let mut lines = Lines { text: Vec::new(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new(), inner: Vec::new(), hangs: false, signs: Vec::new(), closing: None, block: None };
+    let mut lines = Lines { text: Vec::new(), manners: vec![(0, manner(style))], breaks: Vec::new(), pieces: Vec::new(), combining: false, combined: Vec::new(), inner: Vec::new(), hangs: false, signs: Vec::new(), closing: None, units: false, block: None };
     let characters: Vec<char> = text.chars().collect();
     lines.combine(&characters, style);
     lines.text = characters;

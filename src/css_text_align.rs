@@ -10,13 +10,13 @@ pub(crate) enum LastAlign { #[default] Auto, Start, End, Left, Right, Center, Ju
 
 /// `text-justify`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum TextJustify { #[default] Auto, None, InterWord, InterCharacter }
+pub(crate) enum TextJustify { #[default] Auto, None, InterWord, InterCharacter, Ruby }
 
 const LAST: [(&str, LastAlign); 7] = [("auto", LastAlign::Auto), ("start", LastAlign::Start), ("end", LastAlign::End),
     ("left", LastAlign::Left), ("right", LastAlign::Right), ("center", LastAlign::Center), ("justify", LastAlign::Justify)];
 // The last one is an old name of the one before it.
-const JUSTIFY: [(&str, TextJustify); 5] = [("auto", TextJustify::Auto), ("none", TextJustify::None), ("inter-word", TextJustify::InterWord),
-    ("inter-character", TextJustify::InterCharacter), ("distribute", TextJustify::InterCharacter)];
+const JUSTIFY: [(&str, TextJustify); 6] = [("auto", TextJustify::Auto), ("none", TextJustify::None), ("inter-word", TextJustify::InterWord),
+    ("inter-character", TextJustify::InterCharacter), ("distribute", TextJustify::InterCharacter), ("ruby", TextJustify::Ruby)];
 
 fn named<T: Copy>(list: &[(&str, T)], word: &str) -> Option<T> { list.iter().find(|entry| entry.0 == word).map(|entry| entry.1) }
 

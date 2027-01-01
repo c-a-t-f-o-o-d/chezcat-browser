@@ -18,6 +18,7 @@ pub(crate) enum Group {
     Clustered,
     /// Lines and dots of two letters that belong together.
     Stroke,
+    Bopomofo,
     Other,
 }
 
@@ -27,7 +28,8 @@ impl Group {
         if matches!(character, '\u{2014}' | '\u{2015}' | '\u{2025}' | '\u{2026}') { return Self::Stroke; }
         if character < '\u{e00}' { return Self::Other; }
         match crate::font_shaping::script(character).as_ref() {
-            Some(b"hani" | b"hira" | b"kana" | b"hang" | b"bopo" | b"yiii") => Self::Block,
+            Some(b"hani" | b"hira" | b"kana" | b"hang" | b"yiii") => Self::Block,
+            Some(b"bopo") => Self::Bopomofo,
             Some(b"thai" | b"laoo" | b"khmr" | b"mymr" | b"tale" | b"talu" | b"lana" | b"tavt") => Self::Clustered,
             _ if crate::text_breaks::wide(character) => Self::Block,
             _ => Self::Other,
@@ -50,10 +52,11 @@ pub(crate) fn joint(method: TextJustify, korean: bool, one: (Group, Side), other
     let has = |group: Group| one.0 == group || other.0 == group;
     match method {
         TextJustify::InterCharacter => Some(true),
-        TextJustify::Auto if has(Group::Space) => None,
+        TextJustify::Auto | TextJustify::Ruby if has(Group::Space) => None,
+        TextJustify::Ruby if [one.0, other.0] == [Group::Bopomofo; 2] => None,
         // Korean has spaces between its words.
-        TextJustify::Auto if has(Group::Block) => Some(!korean),
-        TextJustify::Auto if has(Group::Clustered) => Some(false),
+        TextJustify::Auto | TextJustify::Ruby if has(Group::Block) || has(Group::Bopomofo) => Some(!korean),
+        TextJustify::Auto | TextJustify::Ruby if has(Group::Clustered) => Some(false),
         _ => None,
     }
 }
@@ -97,7 +100,7 @@ impl Engine<'_> {
     }
 
     /// The method between two texts is that of the nearest element around both.
-    fn method(&self, one: usize, other: usize) -> TextJustify {
+    pub(super) fn method(&self, one: usize, other: usize) -> TextJustify {
         if !self.justifies { return TextJustify::Auto; }
         if one == other { return self.styles[one].text_justify; }
         let up = |node: usize| std::iter::successors(self.parents[node], |&parent| self.parents[parent]);
@@ -123,16 +126,17 @@ impl Engine<'_> {
         for (atom, &index) in atoms.iter().enumerate() {
             let mut gap = None;
             while let Some(&&(at, node)) = gaps.peek().filter(|gap| gap.0 <= atom) { if at == atom { gap = Some(node); } gaps.next(); }
-            if let Some(node) = gap.filter(|_| content) {
+            if let Some(node) = gap.filter(|&node| content && !self.ruby.stiff(node, node)) {
                 let space = Letter { group: Group::Space, side: Side::Other, node };
                 match self.styles[node].text_justify {
-                    TextJustify::None => {}
+                    TextJustify::None | TextJustify::Ruby => {}
                     // The space is a character like the others.
                     TextJustify::InterCharacter => for _ in 0..2 { spots.push(Spot { atom, place: None, first: true }); },
                     _ => spots.push(Spot { atom, place: None, first: true }),
                 }
                 last = Some(space);
             }
+            if self.ruby.holds(index) { continue; }
             let AtomKind::Text(run) = self.atoms[index].kind else {
                 (visible, content, last) = (spots.len(), true, None);
                 continue;
@@ -158,14 +162,14 @@ impl Engine<'_> {
                     let apart = if inside { room && advances && whole.get(at) != Some(&true) } else { !mark };
                     // The space before a box counts already.
                     let counted = !inside && gap.is_some();
-                    if let Some(first) = self.between(last, letter).filter(|_| apart && !counted) {
+                    if let Some(first) = self.between(last, letter).filter(|_| apart && !counted && !self.ruby.stiff(last.node, letter.node)) {
                         spots.push(Spot { atom, place: inside.then_some((at, false)), first });
                     }
                 }
                 inside = true;
                 match letter {
                     Some(letter) if letter.group == Group::Space => {
-                        if advances && matches!(self.styles[run.node].text_justify, TextJustify::Auto | TextJustify::InterWord) {
+                        if advances && !self.ruby.stiff(run.node, run.node) && matches!(self.styles[run.node].text_justify, TextJustify::Auto | TextJustify::InterWord) {
                             spots.push(Spot { atom, place: Some((at, true)), first: true });
                         }
                     }

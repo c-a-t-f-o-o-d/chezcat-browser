@@ -54,7 +54,7 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("text-indent", &["1px", "5%", "1px hanging", "hanging 1px each-line"], &["hanging", "1px 2px", "1px hanging hanging"]),
     ("white-space", &["nowrap", "pre", "pre-wrap", "break-spaces"], &["nowrap pre", "foo"]),
     ("overflow", &["hidden", "auto scroll", "clip"], &["hidden hidden hidden", "foo"]),
-    ("visibility", &["hidden"], &["hidden visible"]),
+    ("visibility", &["hidden", "collapse"], &["hidden visible"]),
     ("opacity", &[".5", "50%", "-1"], &["a", "1 2", "1px"]),
     ("z-index", &["1", "-3"], &["1.5", "1px"]),
     ("transform", &["translate(1px)", "translate(1px, 2%) translateX(3px)"], &["translate()", "translate(1px,2px,3px)", "rotate(3)", "none none", "scale(1px)", "matrix(1,2,3)", "translate(1px 2px)", "rotate(1deg,2deg)", "translate(1px),rotate(3deg)"]),
@@ -85,9 +85,13 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("text-align", &["center", "end", "justify", "justify-all"], &["auto", "justify-all center", "inter-word"]),
     ("text-align-all", &["center", "end", "justify"], &["auto", "justify-all", "left right"]),
     ("text-align-last", &["center", "start", "end", "justify"], &["justify-all", "auto left"]),
-    ("text-justify", &["none", "inter-word", "inter-character", "distribute"], &["justify", "none inter-word"]),
+    ("text-justify", &["none", "inter-word", "inter-character", "distribute", "ruby"], &["justify", "none inter-word"]),
     ("text-transform", &["capitalize", "UPPERCASE", "full-width lowercase", "full-size-kana full-width capitalize", "math-auto"], &["none uppercase", "uppercase capitalize", "full-width full-width", "math-auto full-width", "titlecase", "uppercase, full-width"]),
     ("hanging-punctuation", &["first", "last", "force-end", "allow-end", "last first", "FIRST allow-end last"], &["none first", "first first", "force-end allow-end", "end", "first, last"]),
+    ("ruby-position", &["over", "UNDER", "alternate under", "over alternate", "inter-character"], &["over under", "alternate alternate", "inter-character over", "between", ""]),
+    ("ruby-align", &["start", "center", "space-between"], &["end", "left", "start center"]),
+    ("ruby-merge", &["merge", "auto"], &["none", "collapse", "merge auto"]),
+    ("ruby-overhang", &["none"], &["start", "auto none"]),
 ];
 
 /// The value without the first one is refused as a whole, so the first stays.
@@ -129,9 +133,9 @@ fn values_that_are_not_drawn_yet_leave_the_earlier_one() {
         ("background", "red", &["linear-gradient(red, blue)", "url(a.png), blue", "fixed blue", "url(a.png) center / cover no-repeat, linear-gradient(red, blue)"][..]),
         ("background-image", "url(a.png)", &["linear-gradient(red, blue)", "url(b.png), none"]), ("background-repeat", "repeat-x", &["space round", "repeat, no-repeat"]),
         ("background-size", "cover", &["50% 50%, cover"]), ("background-position", "center", &["left, 1px 2px"]), ("border", "1px solid red", &["2px dotted blue"]),
-        ("border-style", "solid", &["none dashed", "double"]), ("display", "inline", &["run-in", "ruby"]), ("width", "3px", &["fit-content(2px)", "contain"]),
+        ("border-style", "solid", &["none dashed", "double"]), ("display", "inline", &["run-in", "ruby flow"]), ("width", "3px", &["fit-content(2px)", "contain"]),
         ("grid-template-columns", "1fr 2fr", &["subgrid", "[a] 1px"]), ("list-style", "square", &["\"x\"", "armenian", "linear-gradient(red, blue)"]), ("list-style-type", "square", &["\"x\""]),
-        ("text-align", "center", &["'.' center"]), ("text-justify", "none", &["ruby", "inter-character no-compress"]), ("font", "12px a", &["caption"]),
+        ("text-align", "center", &["'.' center"]), ("text-justify", "none", &["ruby auto", "inter-character no-compress"]), ("font", "12px a", &["caption"]),
     ] {
         for value in values { refused(property, first, value); }
     }

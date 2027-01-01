@@ -321,3 +321,50 @@ fn wrapped_mixed_direction_runs_keep_hit_positions_at_both_logical_edges() {
         assert_eq!(run.character_at(run.character_x(end)), end, "{:?}", run.text);
     }
 }
+
+/// Isolated parts keep their place between the texts around them.
+/// https://www.unicode.org/reports/tr9/#X5a
+#[test]
+fn isolated_parts_stand_between_their_neighbors() {
+    assert_eq!(line("<p dir=rtl><bdi>ab</bdi>cd<bdi>ef</bdi></p>"), "efcdab");
+    assert_eq!(line("<p dir=rtl><bdi>ab</bdi> cd <bdi>ef</bdi></p>"), "ef cd ab");
+    assert_eq!(line("אב<bdi>גד</bdi>12"), "12דגבא");
+    assert_eq!(line("<p dir=rtl>ab<bdi></bdi>cd</p>"), "abcd");
+    // Random parts, compared with the algorithm over the text and its marks.
+    let mut state = 11u32;
+    let mut next = |most: u32| { state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345); (state >> 16) % most };
+    let mut differ = 0;
+    for round in 0..3_000 {
+        let rtl = round % 2 == 1;
+        let (mut body, mut plain, mut open) = (String::new(), String::new(), Vec::new());
+        for _ in 0..3 + next(9) {
+            match next(6) {
+                0 | 1 if open.len() < 4 => {
+                    let (tag, mark) = [("<bdi dir=rtl>", '\u{2067}'), ("<bdi dir=ltr>", '\u{2066}'), ("<bdi>", '\u{2068}')][next(3) as usize];
+                    body.push_str(tag);
+                    plain.push(mark);
+                    open.push(());
+                }
+                2 if open.pop().is_some() => { body.push_str("</bdi>"); plain.push('\u{2069}'); }
+                _ => {
+                    let text = ["ab", "אב", "12", "c,", "ג", " "][next(6) as usize];
+                    if text == " " && plain.chars().rev().find(|character| !matches!(character, '\u{2066}'..='\u{2069}')).is_none_or(|character| character == ' ') { continue; }
+                    body.push_str(text);
+                    plain.push_str(text);
+                }
+            }
+        }
+        body.push('z');
+        plain.push('z');
+        for _ in open { body.push_str("</bdi>"); plain.push('\u{2069}'); }
+        let characters: Vec<char> = plain.chars().collect();
+        let levels = crate::bidi::levels(&characters, Some(rtl));
+        let show = |marks: bool| {
+            let kept: Vec<usize> = (0..characters.len()).filter(|&at| marks || !matches!(characters[at], '\u{2066}'..='\u{2069}')).collect();
+            crate::bidi::order(&kept.iter().map(|&at| levels[at]).collect::<Vec<_>>()).into_iter().map(|at| characters[kept[at]]).filter(|character| !matches!(character, '\u{2066}'..='\u{2069}')).collect::<String>()
+        };
+        differ += usize::from(show(true) != show(false));
+        assert_eq!(line(&format!("<p dir={}>{body}</p>", if rtl { "rtl" } else { "ltr" })), show(true).trim(), "{rtl} {body}");
+    }
+    assert!(differ > 200, "{differ}");
+}

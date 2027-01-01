@@ -47,8 +47,8 @@ check('direction:ltr',',end,start,auto');
 parent.style.cssText='';
 s.cssText='';s.textJustify='inter-word';s.textAlignLast='right';s.textAlignAll='center';
 if([s.textJustify,s.textAlignLast,s.textAlignAll].join()!=='inter-word,right,center')throw 'written '+s.cssText;
-s.textJustify='ruby';s.textAlignLast='justify-all';s.textAlignAll='justify-all';
+s.textJustify='ruby auto';s.textAlignLast='justify-all';s.textAlignAll='justify-all';
 if([s.textJustify,s.textAlignLast,s.textAlignAll].join()!=='inter-word,right,center')throw 'refused '+s.cssText;
 var root=document.documentElement;root.style.textAlign='match-parent';if(getComputedStyle(root).textAlignAll!=='start')throw 'root';
-for(var row of [['text-align','justify-all',true],['text-align-all','justify-all',false],['text-align-last','match-parent',true],['text-justify','distribute',true],['text-justify','ruby',false]])if(CSS.supports(row[0],row[1])!==row[2])throw row.join();
+for(var row of [['text-align','justify-all',true],['text-align-all','justify-all',false],['text-align-last','match-parent',true],['text-justify','distribute',true],['text-justify','ruby',true]])if(CSS.supports(row[0],row[1])!==row[2])throw row.join();
 "#);}

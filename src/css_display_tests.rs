@@ -21,6 +21,7 @@ fn each_value_is_read_back_in_its_short_form() {
         ("list-item", "list-item"), ("list-item block flow", "list-item"), ("flow list-item", "list-item"), ("flow-root list-item", "flow-root list-item"),
         ("list-item block flow-root", "flow-root list-item"), ("BLOCK  Flow-Root", "flow-root"), ("math", "inline math"), ("block math", "block math"),
         ("table-row", "table-row"), ("table-cell", "table-cell"), ("table-caption", "table-caption"), ("table-header-group", "table-header-group"),
+        ("ruby", "ruby"), ("inline ruby", "ruby"), ("ruby block", "block ruby"), ("ruby-base", "ruby-base"), ("ruby-text", "ruby-text"), ("ruby-base-container", "ruby-base-container"), ("ruby-text-container", "ruby-text-container"),
     ] {
         assert!(super::super::supports::declaration("display", value), "{value}");
         let read = computed(&format!("#x{{display:{value}}}"), "<p id=x>");
@@ -32,7 +33,7 @@ fn each_value_is_read_back_in_its_short_form() {
 #[test]
 fn other_words_are_no_value() {
     for value in ["", "block inline", "flex grid", "none block", "contents flow", "flow flow-root", "list-item flex", "list-item list-item", "inline list-item",
-        "block block", "table-row block", "inline-block flow", "run-in", "ruby", "block ruby", "math flow", "list-item math", "flow, block", "block/flow"] {
+        "block block", "table-row block", "inline-block flow", "run-in", "ruby flow", "block ruby-base", "ruby list-item", "math flow", "list-item math", "flow, block", "block/flow"] {
         assert!(!super::super::supports::declaration("display", value), "{value}");
         assert_eq!(computed(&format!("#x{{display:grid;display:{value}}}"), "<p id=x>"), "grid", "{value}");
     }
@@ -41,7 +42,8 @@ fn other_words_are_no_value() {
 #[test]
 fn some_places_take_blocks_only() {
     let kinds = [("inline", "block"), ("inline-block", "block"), ("inline-flex", "flex"), ("inline-grid", "grid"), ("inline-table", "table"), ("table-cell", "block"),
-        ("table-row", "block"), ("flow-root", "flow-root"), ("list-item", "list-item"), ("none", "none"), ("contents", "contents"), ("inline math", "block math")];
+        ("table-row", "block"), ("flow-root", "flow-root"), ("list-item", "list-item"), ("none", "none"), ("contents", "contents"), ("inline math", "block math"),
+        ("ruby", "block ruby"), ("ruby-base", "block"), ("ruby-text-container", "block")];
     for (value, block) in kinds {
         let own = format!("#x{{display:{value}}}");
         for place in ["#x{float:left}", "#x{position:absolute}", "#x{position:fixed}", "#p{display:flex}", "#p{display:inline-flex}", "#p{display:grid}", "#p{display:inline-grid}",

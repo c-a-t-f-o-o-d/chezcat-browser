@@ -739,21 +739,7 @@ impl Engine<'_> {
                 // flow must not add a font descent to a replaced/control box.
                 (0, 0)
             };
-            let mut flow = Flow::new(
-                left,
-                left + (item.width + item.edges[0]).max(1),
-                top,
-                item.style.align,
-                item.style.white_space,
-                minimum_line_height,
-            );
-            if item.anonymous {
-                // Anonymous text establishes its own block-container line flow.
-                // Element items establish theirs in block(), so indent only here.
-                let indent = self.length(item.style.text_indent.length.clone(), item.width, &item.style).unwrap_or(0);
-                flow = flow.with_indent(indent, item.style.text_indent.hanging, item.style.text_indent.each_line);
-            }
-            let prior = std::mem::replace(&mut self.flow, flow);
+            let prior = self.begin_flex_item(item, left, top, minimum_line_height);
             self.separate("\n");
             for &child in &item.nodes {
                 let old = self.styles[child].clone();
@@ -778,8 +764,22 @@ impl Engine<'_> {
                 start,
                 end: self.mark(),
             });
-            self.flow = prior;
+            self.flow = *prior;
         }
+    }
+
+    /// Begin the lines of an item, and return those around it. They are in a
+    /// box so that items in items do not fill the stack.
+    #[inline(never)]
+    fn begin_flex_item(&mut self, item: &FlexItem, left: i32, top: i32, minimum: (i32, i32)) -> Box<Flow> {
+        let mut flow = Flow::new(left, left + (item.width + item.edges[0]).max(1), top, item.style.align, item.style.white_space, minimum);
+        if item.anonymous {
+            // Anonymous text establishes its own block-container line flow.
+            // Element items establish theirs in block(), so indent only here.
+            let indent = self.length(item.style.text_indent.length.clone(), item.width, &item.style).unwrap_or(0);
+            flow = flow.with_indent(indent, item.style.text_indent.hanging, item.style.text_indent.each_line);
+        }
+        Box::new(std::mem::replace(&mut self.flow, flow))
     }
 
     pub(super) fn resize_flex_item(&mut self, item: &mut FlexItem, outer_height: i32, depth: usize) {

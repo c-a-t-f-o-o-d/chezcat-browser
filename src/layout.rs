@@ -58,6 +58,8 @@ mod margins;
 mod margin_tests;
 #[path = "layout_justify.rs"]
 mod justify;
+#[path = "layout_ruby.rs"]
+mod ruby;
 pub(crate) use justify::{half_rooms, joint, Group};
 #[cfg(test)]
 #[path = "layout_justify_tests.rs"]
@@ -1589,6 +1591,8 @@ struct Flow {
     pending_space_letter: i32,
     // The level of that space, and what else belongs to the next word.
     gap_level: Option<u8>,
+    /// The levels of the isolated parts that began or ended since the last box.
+    isolated: [u8; 2],
     // Edges of inline elements that begin before the next box, and all
     // edges on this line.
     lead: i32,
@@ -1676,6 +1680,7 @@ impl Flow {
             pending_space_width: 0,
             pending_space_letter: 0,
             gap_level: None,
+            isolated: bidi_order::WHOLE,
             lead: 0,
             rims: Vec::new(),
             ahead: 0,
@@ -1741,6 +1746,7 @@ struct Engine<'a> {
     /// An element asks for its own way to justify text.
     justifies: bool,
     breaks: line_breaks::LineBreaks,
+    ruby: ruby::Ruby,
     spaces: white_space::Spaces,
     /// Where the lines of the text that is being placed can end, and how many
     /// of its characters have their place.
@@ -2294,6 +2300,7 @@ fn format_in(
         levels,
         justifies: styles.iter().any(|style| style.text_justify != css::TextJustify::Auto),
         breaks: line_breaks::LineBreaks::new(doc, &styles),
+        ruby: ruby::Ruby::new(lines.ruby.clone()),
         spaces: white_space::Spaces::new(doc, &styles),
         text_breaks: None,
         text_at: 0,
@@ -2381,6 +2388,7 @@ fn format_in(
     engine.find_spaces();
     engine.find_transformed();
     engine.find_combined();
+    engine.measure_ruby();
     if !doc.nodes.is_empty() {
         engine.walk(0, None, 0);
     }
@@ -3578,6 +3586,7 @@ impl<'a> Engine<'a> {
                         link = Some(self.link(index, href));
                     }
                 }
+                if !self.ruby.none() && self.ruby_box(index, &style, link, depth) { return; }
                 if tag == "label" {
                     let previous = self.active_label;
                     self.active_label = self.labels.get(&index).copied();

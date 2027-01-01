@@ -10,13 +10,16 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// The place of a box in the order of its line.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Order {
     pub(super) level: u8,
     /// The level of the paragraph.
     pub(super) base: u8,
     /// The level of the space in front of it.
     pub(super) gap: Option<u8>,
+    /// The lowest levels at which isolated parts begin or end before it, in
+    /// front of the space and behind it.
+    pub(super) apart: [u8; 2],
     /// Room before and after the box in the order of the text.
     pub(super) room: [i32; 2],
     /// The margins of the box itself on the left and on the right side.
@@ -27,6 +30,9 @@ pub(super) struct Order {
     /// The place from the left side, on a line that has a new order.
     pub(super) place: Option<usize>,
 }
+
+/// No isolated part begins or ends.
+pub(super) const WHOLE: [u8; 2] = [u8::MAX; 2];
 
 /// The level of a character, that of its paragraph, and how it joins to its
 /// neighbors. Tabs and the ends of lines have no place.
@@ -46,6 +52,8 @@ pub(super) struct Levels {
     /// Whether anything in the page is not just written from left to right.
     needed: bool,
     nodes: HashMap<usize, Option<Known>>,
+    /// The lowest level of the isolated parts that begin or end before a node.
+    apart: HashMap<usize, u8>,
 }
 
 impl Levels {
@@ -58,7 +66,7 @@ impl Levels {
             let style = style.borrow();
             style.spacing_rtl || style.direction_scope != DirectionScope::Normal
         }) || doc.nodes.iter().any(text);
-        Self { needed, nodes: HashMap::new() }
+        Self { needed, nodes: HashMap::new(), apart: HashMap::new() }
     }
 }
 
@@ -165,13 +173,13 @@ impl<'a> Engine<'a> {
                         let character = if (style.writing.upright() || style.writing.combining() == css::Combine::All) && !ends && !character.is_whitespace() && !bidi::ignorable(character) { 'a' } else { character };
                         paragraph.text.push(if !ends && matches!(character, '\n' | '\r' | '\u{1c}'..='\u{1e}') { ' ' } else { character });
                         paragraph.from.push(Some((node, at)));
-                        if ends { finish(&mut paragraph, &open, &mut found); }
+                        if ends { finish(&mut paragraph, &open, &mut found, &mut self.levels.apart); }
                     }
                 }
                 NodeKind::Element { tag, .. } => {
                     if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
                     if tag == "br" || style.display.block_level() {
-                        finish(&mut paragraph, &open, &mut found);
+                        finish(&mut paragraph, &open, &mut found, &mut self.levels.apart);
                     } else if matches!(style.direction_scope, DirectionScope::Embed | DirectionScope::Override) && !style.display.atomic_inline() && self.replaced(node, tag) {
                         // It counts as a letter of its direction, which joins
                         // to no other one.
@@ -195,15 +203,20 @@ impl<'a> Engine<'a> {
                 _ => {}
             }
         }
-        finish(&mut paragraph, &open, &mut found);
+        finish(&mut paragraph, &open, &mut found, &mut self.levels.apart);
         self.levels.nodes.extend(found.into_iter().map(|(node, levels)| (node, Some(levels.into()))));
 
-        fn finish(paragraph: &mut Paragraph, open: &[&'static [char]], found: &mut HashMap<usize, Vec<Level>>) {
+        fn finish(paragraph: &mut Paragraph, open: &[&'static [char]], found: &mut HashMap<usize, Vec<Level>>, parts: &mut HashMap<usize, u8>) {
             if paragraph.from.iter().any(Option::is_some) {
                 let base = paragraph.base.unwrap_or_else(|| bidi::begins_right_to_left(&paragraph.text));
                 let levels = bidi::levels(&paragraph.text, Some(base));
+                let mut apart: Option<u8> = None;
                 for (at_all, ((&level, from), place)) in levels.iter().zip(&paragraph.from).zip(paragraph.places()).enumerate() {
-                    let Some((node, at)) = *from else { continue };
+                    let Some((node, at)) = *from else {
+                        if matches!(paragraph.text[at_all], control::LRI | control::RLI | control::FSI | control::PDI) { apart = Some(apart.map_or(level, |apart| apart.min(level))); }
+                        continue;
+                    };
+                    if let Some(apart) = apart.take().filter(|_| at == 0) { parts.insert(node, apart); }
                     let known = found.entry(node).or_default();
                     debug_assert_eq!(known.len(), at);
                     // A form feed always ends the line, so apply L1 before grouping runs.
@@ -239,7 +252,13 @@ impl<'a> Engine<'a> {
         let [level, base] = self.known_levels(node).and_then(|levels| levels.first().map(|level| level.0)).unwrap_or_else(|| {
             [u8::from(self.levels.needed && self.styles[self.line_container(node)].spacing_rtl); 2]
         });
-        Order { level, base, gap, room, margin, inner: [0; 2], place: None }
+        self.part(node);
+        Order { level, base, gap, apart: std::mem::replace(&mut self.flow.isolated, WHOLE), room, margin, inner: [0; 2], place: None }
+    }
+
+    /// Remember the isolated parts that begin or end before a node.
+    fn part(&mut self, node: usize) {
+        if let Some(&level) = self.levels.apart.get(&node) { self.flow.isolated[1] = self.flow.isolated[1].min(level); }
     }
 
     /// The font for the text that is being placed, with its direction.
@@ -264,7 +283,7 @@ impl<'a> Engine<'a> {
         // An inline element without content has no level of its own.
         let Some([level, base]) = self.text_level else { return self.box_order(self.current_node, [0; 2]) };
         let lead = std::mem::take(&mut self.flow.lead);
-        Order { level, base, gap: self.flow.gap_level.take(), room: [lead, 0], margin: [0; 2], inner: [0; 2], place: None }
+        Order { level, base, gap: self.flow.gap_level.take(), apart: std::mem::replace(&mut self.flow.isolated, WHOLE), room: [lead, 0], margin: [0; 2], inner: [0; 2], place: None }
     }
 
     /// The levels of the text that the walk has reached, if they matter for
@@ -272,6 +291,7 @@ impl<'a> Engine<'a> {
     pub(super) fn begin_text(&mut self, text: &str) -> Option<Known> {
         if !self.levels.needed { return None; }
         let known = self.known_levels(self.current_node);
+        self.part(self.current_node);
         self.text_level = known.as_ref().and_then(|levels| levels.first().map(|level| level.0));
         known.filter(|levels| levels.iter().any(|level| level.0 != levels[0].0 || joins(level)) && levels.len() == text.chars().count())
     }
@@ -394,11 +414,18 @@ impl<'a> Engine<'a> {
         for (index, &atom) in atoms.iter().enumerate() {
             let atom = &self.atoms[atom];
             let [before, after] = atom.order.room;
+            // The marks of isolated parts have no width, and a level of their own.
+            let mut mark = |items: &mut Vec<_>, levels: &mut Vec<u8>, at: usize| if index > 0 && atom.order.apart[at] != u8::MAX {
+                items.push((0, None));
+                levels.push(atom.order.apart[at]);
+            };
+            mark(&mut items, &mut levels, 0);
             let gap = atom.x.saturating_sub(before).saturating_sub(end);
             if gap != 0 {
                 items.push((gap, None));
                 levels.push(if index == 0 { base } else { atom.order.gap.unwrap_or(previous.min(atom.order.level)) });
             }
+            mark(&mut items, &mut levels, 1);
             items.push((atom.width, Some(index)));
             levels.push(atom.order.level);
             end = atom.x.saturating_add(atom.width).saturating_add(after);

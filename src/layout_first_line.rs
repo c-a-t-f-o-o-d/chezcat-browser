@@ -50,6 +50,8 @@ pub(super) struct Lines {
     widths: HashMap<usize, Intrinsic>,
     rounds: usize,
     done: bool,
+    /// The annotated texts of the same tree.
+    pub(super) ruby: std::sync::Arc<ruby::Found>,
 }
 
 impl Lines {
@@ -57,7 +59,7 @@ impl Lines {
     /// was not.
     const MOST: usize = 8;
 
-    pub(super) fn with(lines: usize) -> Self { Self { lines: (0..lines).map(|_| Line::default()).collect(), ..Self::default() } }
+    pub(super) fn with(lines: usize, ruby: std::sync::Arc<ruby::Found>) -> Self { Self { ruby, lines: (0..lines).map(|_| Line::default()).collect(), ..Self::default() } }
 
     pub(super) fn cut(&self, line: usize) -> Option<Cut> { self.lines[line].cut }
 
