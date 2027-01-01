@@ -109,11 +109,11 @@ impl Origin {
         location.url.as_ref().map_or_else(Self::opaque, HttpUrl::origin)
     }
 
-    /// Whether a document from `location` can have this origin, with or
-    /// without a sandbox.
-    pub(crate) fn may_be_of(&self, location: &Location) -> bool {
+    /// Whether a document from `location` can have this origin. `sandboxed`
+    /// says whether a sandbox takes its own.
+    pub(crate) fn may_be_of(&self, location: &Location, sandboxed: bool) -> bool {
         match (self.server(), &location.url) {
-            (Some(server), Some(url)) => server.parts().same(url.parts()),
+            (Some(server), Some(url)) => self.is_opaque() == sandboxed && server.parts().same(url.parts()),
             (None, None) => true,
             _ => false,
         }

@@ -215,7 +215,7 @@ impl Port {
 }
 
 /// The facts of an answer that decide what its document may do later.
-struct Known { request: http::Request, redirected: bool, cookie_same_site: bool, address_space: Option<http::AddressSpace> }
+struct Known { request: http::Request, redirected: bool, cookie_same_site: bool, address_space: Option<http::AddressSpace>, policies: csp::PolicySet }
 
 /// The network side of one page load. It knows from its own request which
 /// document it serves, and takes no address of the document from the page.
@@ -223,8 +223,8 @@ pub(super) struct Network<'a, 'p> {
     side: Side,
     /// What the window knows of the answer that is the document.
     known: Option<Known>,
-    /// The page side gave back a document from another address.
-    elsewhere: bool,
+    /// The page side gave back a document that is not the one of the answer.
+    another: bool,
     pool: &'a http::Pool<'p>,
     mode: http::FetchMode,
     document: Location,
@@ -254,13 +254,14 @@ fn web(url: &HttpUrl) -> Location { Location { url: Some(url.clone()), path: Non
 
 impl<'a, 'p> Network<'a, 'p> {
     pub(super) fn new(side: Side, pool: &'a http::Pool<'p>, mode: http::FetchMode, document: Location, progress: &'a dyn Fn(String), cancel: &'a AtomicBool, started: Instant) -> Self {
-        Self { side, known: None, elsewhere: false, pool, mode, document, policies: None, progress, cancel, allowance: LoadNetwork::new(mode, started), shared: false,
+        Self { side, known: None, another: false, pool, mode, document, policies: None, progress, cancel, allowance: LoadNetwork::new(mode, started), shared: false,
             origin: Err("The page has not given its content policies.".into()) }
     }
 
     /// The result of the load gets these facts from here and not from the page.
     pub(super) fn of(mut self, document: &super::document_source::ReceivedDocument) -> Self {
-        self.known = Some(Known { request: document.request.clone(), redirected: document.redirected, cookie_same_site: document.cookie_same_site, address_space: document.address_space });
+        self.known = Some(Known { request: document.request.clone(), redirected: document.redirected, cookie_same_site: document.cookie_same_site, address_space: document.address_space,
+            policies: csp::PolicySet::of_answer(&document.location, &document.policies, &document.embedder_policies) });
         self
     }
 
@@ -285,7 +286,8 @@ impl<'a, 'p> Network<'a, 'p> {
         })
     }
 
-    /// Answers the page side until nobody asks any more.
+    /// Answers the page side until nobody asks any more, or until it gives
+    /// another document back.
     fn attend(&mut self, inbox: &mpsc::Receiver<Ask>, deliver: &mut Deliver<'_>, stop: &dyn Fn(), send: &dyn Fn(Answer)) {
         loop {
             let answer = match inbox.recv_timeout(STOP_CHECK) {
@@ -294,6 +296,7 @@ impl<'a, 'p> Network<'a, 'p> {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
             if self.cancel.load(Ordering::Relaxed) { stop(); }
+            if self.another { return; }
             if let Some(answer) = answer { send(answer); }
         }
     }
@@ -305,8 +308,13 @@ impl<'a, 'p> Network<'a, 'p> {
         self.origin.as_ref().map_err(Clone::clone)
     }
 
+    /// Whether the document of the answer can have these policies. Its markup,
+    /// which only the page side reads, can add some.
+    fn belong(&self, policies: &csp::PolicySet) -> bool { self.known.as_ref().is_none_or(|known| policies.only_adds_to(&known.policies)) }
+
     /// The policies of a document decide about its origin as well.
     fn take_policies(&mut self, policies: Box<csp::PolicySet>) {
+        if !self.belong(&policies) { self.another = true; return; }
         self.origin = policies.document_origin(&self.document).and_then(|origin| {
             if self.document.url.is_some() { self.pool.network_trace().set_document_origin(origin.clone())?; }
             Ok(origin)
@@ -322,9 +330,9 @@ impl<'a, 'p> Network<'a, 'p> {
     fn traced(&mut self, part: Part) -> Result<Delivery, String> {
         Ok(match part {
             Part::Document(mut loaded) => {
-                if loaded.location != self.document {
-                    self.elsewhere = true;
-                    return Err("The page came back from another address.".into());
+                if loaded.location != self.document || !self.belong(&loaded.csp) {
+                    self.another = true;
+                    return Err("The page came back from another address or without its content policies.".into());
                 }
                 if let Some(known) = &self.known {
                     (loaded.request, loaded.document_redirected) = (known.request.clone(), known.redirected);

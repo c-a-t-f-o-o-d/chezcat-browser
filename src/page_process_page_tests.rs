@@ -684,6 +684,29 @@ pub(in crate::app) fn refers_to_itself(mut requests: Requests) -> Requests {
     requests
 }
 
+/// What a page asks when it forgets the policies of its answer.
+pub(in crate::app) fn without_policies(mut requests: Requests) -> Requests {
+    for order in &mut requests.scripts { order.policy = Arc::new(order.policy.forgotten()); }
+    for (_, orders) in &mut requests.stylesheets { for order in orders { order.policy = Arc::new(order.policy.forgotten()); } }
+    for (_, _, orders) in &mut requests.images { for order in orders { order.policy = order.policy.forgotten(); } }
+    if let Some(order) = &mut requests.native { order.forget_policies(); }
+    if let Some(policy) = requests.navigation.as_mut().and_then(|next| next.form_policy.as_mut()) { *policy = policy.forgotten(); }
+    requests
+}
+
+pub(in crate::app) fn without_a_form_policy(mut requests: Requests) -> Requests {
+    if let Some(next) = &mut requests.navigation { next.form_policy = None; }
+    requests
+}
+
+pub(in crate::app) fn as_a_sandbox(mut requests: Requests) -> Requests {
+    if let Some(order) = &mut requests.native {
+        let page = crate::navigation::Location { url: Some(order.target.clone()), path: None, root: None, fragment: None };
+        order.name(crate::url::Origin::sandboxed(&page));
+    }
+    requests
+}
+
 /// A picture of such a page is a file, and it goes to one.
 pub(in crate::app) fn as_a_local_page(requests: Requests) -> Requests {
     let file = crate::navigation::Location { path: Some("C:/pages/page.html".into()), root: Some("C:/pages".into()), url: None, fragment: None };
@@ -710,8 +733,11 @@ fn asking(title: &str, script: &[u8]) -> &'static [u8] {
     page.leak()
 }
 
-fn asking_site(title: &str) -> Site {
-    let mut files: Vec<(&'static str, &'static str, &'static [u8])> = ASKING.iter().map(|(path, script)| (*path, "text/html", asking(title, script))).collect();
+fn asking_site(title: &str) -> Site { asking_site_with(title, "text/html") }
+
+/// The type of its pages can bring more fields along.
+fn asking_site_with(title: &str, kind: &'static str) -> Site {
+    let mut files: Vec<(&'static str, &'static str, &'static [u8])> = ASKING.iter().map(|(path, script)| (*path, kind, asking(title, script))).collect();
     files.push(("/asked", "text/javascript", b"var asked=1"));
     files.push(("/asked.css", "text/css", b"p{color:red}"));
     files.push(("/asked.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>"));
@@ -761,6 +787,53 @@ fn a_page_that_asks_as_itself_gets_what_it_asks_for() {
     in_both(|app| for (path, _) in ASKING { ask(app, &site, path); title(app, "answered"); });
 }
 
+/// A page whose answer brings policies that allow all that it asks for.
+const WITH_POLICIES: &str = "text/html\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; form-action 'self'\r\nCross-Origin-Embedder-Policy: credentialless";
+
+#[test]
+fn a_page_process_that_forgets_the_policies_of_its_answer_ends_and_gets_nothing() {
+    for (claim, paths) in [("asks without its policies", &["/fetch", "/script", "/sheet", "/picture", "/form"][..]),
+        ("posts without a policy", &["/form"]), ("asks as a sandbox", &["/fetch"])] {
+        let site = asking_site_with(claim, WITH_POLICIES);
+        there(|app| for path in paths {
+            ask(app, &site, path);
+            until(app, &format!("the end of {path}, which {claim}"), |app| !app.native_page_active());
+            assert!(app.failed && app.status.contains("ended unexpectedly"), "{path}: {}", app.status);
+            assert_ne!(app.document.title, "answered");
+        });
+        for path in ["/asked", "/asked.css", "/asked.svg", "/answered"] { assert_eq!(site.asked(path), 0, "{claim}: {path}"); }
+    }
+}
+
+#[test]
+fn a_page_asks_with_the_policies_of_its_answer_and_of_its_markup() {
+    let site = asking_site_with("asks as itself", WITH_POLICIES);
+    in_both(|app| for (path, _) in ASKING { ask(app, &site, path); title(app, "answered"); });
+    let site = Site::new(&[("/", "text/html\r\nContent-Security-Policy: img-src 'none'", b"<title>first</title><meta http-equiv=Content-Security-Policy content=\"font-src 'none'\"><script>document.write(\"<meta http-equiv=Content-Security-Policy content='media-src none'>\");fetch('/echo',{referrerPolicy:'no-referrer'}).then(function(){document.title='answered'})</script>")]);
+    in_both(|app| { app.navigate_location(site.at("/"), true); title(app, "answered"); });
+}
+
+#[test]
+fn a_page_process_cannot_load_a_document_without_the_policies_of_its_answer() {
+    const PICTURES: &str = "text/html\r\nContent-Security-Policy: img-src 'none'";
+    let site = Site::new(&[("/", "text/html", b"<title>first</title>"), ("/asked.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>"),
+        ("/honest", PICTURES, b"<title>honest</title><img src=/asked.svg>"),
+        ("/tells", PICTURES, b"<title>lies</title><img src=/asked.svg><p data-test-load=tells-less>"),
+        ("/brings", PICTURES, b"<title>lies</title><img src=/asked.svg><p data-test-load=brings-less>")]);
+    there(|app| {
+        app.navigate_location(site.at("/honest"), true);
+        title(app, "honest");
+        for path in ["/tells", "/brings"] {
+            app.navigate_location(site.at("/"), true);
+            until(app, "a page that is honest", |app| app.document.title == "first" && app.native_page_active() && !app.is_loading());
+            app.navigate_location(site.at(path), true);
+            until(app, "the end of the page", |app| !app.native_page_active() && !app.is_loading());
+            assert_ne!(app.document.title, "lies");
+        }
+    });
+    assert_eq!(site.asked("/asked.svg"), 0);
+}
+
 #[test]
 fn a_page_process_cannot_say_that_its_document_came_from_elsewhere() {
     let site = Site::new(&[("/", "text/html", b"<title>first</title>"), ("/lies", "text/html", b"<title>lies</title><p data-test-load=elsewhere>")]);
@@ -781,14 +854,23 @@ fn a_page_process_opens_channels_only_for_its_own_origin() {
     let site = Site::new(&[
         ("/", "text/html", b"<title>first</title><script>var c=new BroadcastChannel('own');document.title='open'</script>"),
         ("/lies", "text/html", b"<title>first</title><script>var c=new BroadcastChannel('names another site')</script>"),
+        ("/sandbox", "text/html", b"<title>first</title><script>var c=new BroadcastChannel('names a sandbox')</script>"),
     ]);
+    let other = Site::new(&[("/", "text/html", b"<title>other</title>")]);
     there(|app| {
+        // The next document opens in the process that is there.
+        app.navigate_location(other.at("/"), true);
+        title(app, "other");
         app.navigate_location(site.at("/"), true);
         title(app, "open");
         for _ in 0..50 { app.poll_load(); app.poll_page_timer(); std::thread::sleep(Duration::from_millis(1)); }
         assert!(app.native_page_active());
-        app.navigate_location(site.at("/lies"), true);
-        until(app, "the end of the page", |app| !app.native_page_active());
+        for path in ["/lies", "/sandbox"] {
+            app.navigate_location(site.at(path), true);
+            until(app, "the end of the page", |app| !app.native_page_active());
+            app.navigate_location(site.at("/"), true);
+            until(app, "a new process", |app| app.document.title == "open" && app.native_page_active());
+        }
     });
 }
 

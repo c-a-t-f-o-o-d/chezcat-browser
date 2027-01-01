@@ -1131,6 +1131,9 @@ impl OwnWork {
             Some("asks as another site") => crate::app::native_page::process_tests::as_another_site(requests),
             Some("refers to another site") => crate::app::native_page::process_tests::refers_to_another_site(requests),
             Some("refers to itself") => crate::app::native_page::process_tests::refers_to_itself(requests),
+            Some("asks without its policies") => crate::app::native_page::process_tests::without_policies(requests),
+            Some("posts without a policy") => crate::app::native_page::process_tests::without_a_form_policy(requests),
+            Some("asks as a sandbox") => crate::app::native_page::process_tests::as_a_sandbox(requests),
             Some("asks as a local page") => crate::app::native_page::process_tests::as_a_local_page(requests),
             _ => requests,
         };

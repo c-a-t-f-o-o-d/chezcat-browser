@@ -1187,10 +1187,10 @@ mod tests {
         use crate::url::Origin;
         let web = |text: &str| address(text, &Location::home()).unwrap();
         let page = web("https://example.test/a");
-        for origin in [Origin::of(&page), Origin::sandboxed(&page)] {
-            assert!(origin.may_be_of(&web("https://example.test/b")));
-            assert!(!origin.may_be_of(&web("http://example.test/a")) && !origin.may_be_of(&web("https://other.test/")) && !origin.may_be_of(&Location::home()));
+        for (origin, sandboxed) in [(Origin::of(&page), false), (Origin::sandboxed(&page), true)] {
+            assert!(origin.may_be_of(&web("https://example.test/b"), sandboxed) && !origin.may_be_of(&page, !sandboxed));
+            for other in [web("http://example.test/a"), web("https://other.test/"), Location::home()] { assert!(!origin.may_be_of(&other, sandboxed)); }
         }
-        assert!(Origin::opaque().may_be_of(&Location::home()) && !Origin::opaque().may_be_of(&page));
+        for sandboxed in [false, true] { assert!(Origin::opaque().may_be_of(&Location::home(), sandboxed) && !Origin::opaque().may_be_of(&page, sandboxed)); }
     }
 }

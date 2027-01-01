@@ -142,13 +142,7 @@ pub(super) fn open(
     document.sheet_choice.preferred = received.default_style;
     document.response_language = received.language;
     let image = opened.image;
-    let mut csp = csp::PolicySet::new(&received.location);
-    for value in received.policies {
-        csp.add_header(&value);
-    }
-    for value in received.embedder_policies {
-        csp.add_embedder_header(&value);
-    }
+    let csp = csp::PolicySet::of_answer(&received.location, &received.policies, &received.embedder_policies);
     received.events.push(format!("{} loaded: {}", if received.kind == DocumentKind::Xml { "XML" } else { "HTML/text" }, received.location.display()));
     let mut loaded = Loaded {
         assembled_local: false,

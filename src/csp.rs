@@ -215,6 +215,30 @@ impl PolicySet {
         }
     }
 
+    /// The policies that an answer gives to its document, before its markup
+    /// adds more.
+    pub(crate) fn of_answer(origin: &Location, policies: &[String], embedder_policies: &[String]) -> Self {
+        let mut set = Self::new(origin);
+        for value in policies { set.add_header(value); }
+        for value in embedder_policies { set.add_embedder_header(value); }
+        set
+    }
+
+    /// The same document without any policy.
+    #[cfg(test)]
+    pub(crate) fn forgotten(&self) -> Self { Self { origin: self.origin.clone(), ..Self::default() } }
+
+    /// Whether these are the policies in `base` and nothing but policies of
+    /// markup after them. Only an answer can name a sandbox.
+    pub(crate) fn only_adds_to(&self, base: &Self) -> bool {
+        self.origin == base.origin
+            && self.restrict_cross_origin_resources == base.restrict_cross_origin_resources
+            && self.require_corp_cross_origin_images == base.require_corp_cross_origin_images
+            && self.policies.strip_prefix(base.policies.as_slice())
+                .is_some_and(|added| added.iter().all(|policy| policy.start > 0 && !policy.sandbox))
+            && base.blocked_from.is_none_or(|start| self.blocked_from.is_some_and(|own| own <= start))
+    }
+
     pub fn add_header(&mut self, value: &str) {
         // The HTTP field is a comma-separated list of independently enforced
         // policies. Commas are not part of CSP directive values.
@@ -479,6 +503,10 @@ impl PolicySet {
     pub(crate) fn document_origin(&self, location: &Location) -> Result<Origin, String> {
         Ok(if self.form_post_opaque_origin()? { Origin::sandboxed(location) } else { Origin::of(location) })
     }
+
+    /// Whether a sandbox takes its origin from the document. One whose
+    /// policies cannot be read has none either.
+    pub(crate) fn takes_origin(&self) -> bool { self.form_post_opaque_origin().unwrap_or(true) }
 
     /// The same for a document from the web. A local one requests nothing
     /// from a server by itself.
@@ -1476,6 +1504,55 @@ mod tests {
         let mut meta = policy("default-src 'self'");
         meta.add_meta("sandbox", 1);
         assert!(meta.allows_link_download().is_ok());
+    }
+
+    #[test]
+    fn markup_adds_policies_to_those_of_the_answer_and_takes_none_away() {
+        let page = location("https://example.test/page");
+        let answer = |policies: &[&str], embedder: &[&str]| {
+            let owned = |list: &[&str]| list.iter().map(|value| value.to_string()).collect::<Vec<_>>();
+            PolicySet::of_answer(&page, &owned(policies), &owned(embedder))
+        };
+        let base = answer(&["connect-src 'self', img-src 'none'", "sandbox allow-forms"], &["require-corp"]);
+        assert!(base.only_adds_to(&base) && base.takes_origin() && !answer(&[], &[]).takes_origin());
+        let mut more = base.clone();
+        more.add_meta("script-src 'none'", 4);
+        assert!(more.only_adds_to(&base) && !base.only_adds_to(&more));
+        let mut again = more.clone();
+        again.add_meta("font-src 'none'", 2);
+        assert!(again.only_adds_to(&more));
+
+        // One policy less, another order, another value, and each of the rest.
+        for other in [answer(&[], &["require-corp"]), answer(&["connect-src 'self', img-src 'none'"], &["require-corp"]),
+            answer(&["img-src 'none', connect-src 'self'", "sandbox allow-forms"], &["require-corp"]),
+            answer(&["connect-src 'self', img-src *", "sandbox allow-forms"], &["require-corp"]),
+            answer(&["connect-src 'self', img-src 'none'", "sandbox allow-forms allow-same-origin"], &["require-corp"]),
+            answer(&["connect-src 'self', img-src 'none'", "sandbox allow-forms"], &[]),
+            answer(&["connect-src 'self', img-src 'none'", "sandbox allow-forms"], &["require-corp", "credentialless"])] {
+            assert!(!other.only_adds_to(&base) && !base.only_adds_to(&other));
+        }
+        let plain = answer(&["connect-src 'self'"], &[]);
+        let elsewhere = PolicySet { origin: Some(location("https://other.test/page")), ..plain.clone() };
+        assert!(!elsewhere.only_adds_to(&plain));
+        // Markup names no sandbox, and its policies begin after an element.
+        let mut header = plain.clone();
+        header.add_header("img-src 'none'");
+        assert!(!header.only_adds_to(&plain));
+        let mut sandbox = plain.clone();
+        sandbox.add_meta("img-src 'none'", 1);
+        sandbox.policies[1].sandbox = true;
+        assert!(!sandbox.only_adds_to(&plain));
+
+        // A policy that is too long blocks everything from its place on.
+        let long = format!("img-src {}", "a".repeat(MAX_POLICY_BYTES));
+        let blocked = answer(&[&long], &[]);
+        assert!(blocked.only_adds_to(&blocked) && blocked.takes_origin() && !answer(&[], &[]).only_adds_to(&blocked));
+        let mut late = answer(&[], &[]);
+        late.add_meta(&long, 6);
+        assert!(late.only_adds_to(&answer(&[], &[])) && !late.only_adds_to(&blocked));
+        let mut early = late.clone();
+        early.add_meta(&long, 3);
+        assert!(early.only_adds_to(&late) && !late.only_adds_to(&early));
     }
 
     #[test]
