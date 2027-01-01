@@ -656,8 +656,9 @@ impl Engine<'_> {
                             // style values but does not own a definite block box.
                             Intrinsic { preferred: dimensions.preferred, minimum: dimensions.preferred }
                         } else { dimensions };
-                        let outer = dimensions.preferred.saturating_add(margin[1] + margin[3]);
-                        let mut child_min = dimensions.minimum.saturating_add(margin[1] + margin[3]);
+                        let edges = (margin[1] + margin[3]).saturating_add(self.initials.wider(child));
+                        let outer = dimensions.preferred.saturating_add(edges);
+                        let mut child_min = dimensions.minimum.saturating_add(edges);
                         if child_style.float != css::FloatSide::None && !style.display.holds_items()
                             && matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }) {
                             if child_style.clear != css::FloatSide::None { preferred = preferred.max(std::mem::take(&mut floating)); }

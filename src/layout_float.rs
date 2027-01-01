@@ -29,9 +29,29 @@ pub(super) struct Float {
     taller: Option<usize>,
     /// The last float before this one that takes room beside itself.
     before: Option<usize>,
+    /// It is a letter at the beginning of a block, which stands in the line.
+    letter: bool,
+    /// How much room it takes from each row of pixels beside it, if not the
+    /// same from all.
+    rows: Vec<i32>,
+    /// The lowest edge of letters on each side, up to this float.
+    letters: [i32; 2],
 }
 
 impl Float {
+    pub(super) fn letter(span: Span, size: [i32; 2], room: [i32; 2], right: bool, rows: Vec<i32>) -> Self {
+        Self { span, at: (0, 0), size, room, right, clear: [false; 2], asked: 0, waits: false, reach: [i32::MIN; 2], taller: None, before: None, letter: true, rows, letters: [i32::MIN; 2] }
+    }
+
+    /// The edge that the lines between two heights have beside it.
+    fn edge(&self, y: i32, bottom: i32) -> i32 {
+        let width = if self.rows.is_empty() { self.size[0] } else {
+            let row = |y: i32| (y.saturating_sub(self.at.1).max(0) as usize).min(self.rows.len());
+            self.rows[row(y)..row(bottom).max(row(y))].iter().copied().max().unwrap_or(0)
+        };
+        if self.right { self.at.0.saturating_add(self.size[0]).saturating_sub(width) } else { self.at.0.saturating_add(width) }
+    }
+
     /// Whether it takes any room from the lines beside it.
     fn solid(&self) -> bool { self.size.iter().all(|&size| size > 0) }
 
@@ -39,7 +59,7 @@ impl Float {
 }
 
 /// The flow around a float whose content is being laid out.
-struct OpenFloat {
+pub(super) struct OpenFloat {
     style: std::sync::Arc<Style>,
     margin: [i32; 4],
     /// The edges of a picture or control beside its content.
@@ -48,6 +68,16 @@ struct OpenFloat {
     context: Option<usize>,
     start: Mark,
     previous: Flow,
+}
+
+/// A float whose content has its places, from the corner of its box.
+pub(super) struct EndedFloat {
+    pub(super) style: std::sync::Arc<Style>,
+    pub(super) margin: [i32; 4],
+    pub(super) sized: Option<[i32; 2]>,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) span: Span,
 }
 
 /// A box with a flow of its own that has been placed beside floats before its
@@ -98,8 +128,8 @@ impl Engine<'_> {
             let float = &self.floats[index];
             if float.bottom() <= y { at = float.taller; continue; }
             if float.solid() {
-                if float.right { edges[1] = edges[1].min(float.at.0); }
-                else { edges[0] = edges[0].max(float.at.0.saturating_add(float.size[0])); }
+                if float.right { edges[1] = edges[1].min(float.edge(y, bottom)); }
+                else { edges[0] = edges[0].max(float.edge(y, bottom)); }
                 next = Some(next.map_or(float.bottom(), |next: i32| next.min(float.bottom())));
             }
             at = float.before;
@@ -110,11 +140,14 @@ impl Engine<'_> {
     /// Put a float as high as it can stand, and then as far to its side.
     fn place_float(&mut self, index: usize, asked: i32) {
         let start = self.flow.floats;
-        let Float { size, room, right, clear, .. } = self.floats[index];
+        let Float { size, room, right, clear, letter, .. } = self.floats[index];
         let previous = index.checked_sub(1).filter(|&previous| previous >= start).map(|previous| &self.floats[previous]);
         let mut reach = previous.map_or([i32::MIN; 2], |previous| previous.reach);
         let mut y = previous.map_or(asked, |previous| asked.max(previous.at.1));
         for side in 0..2 { if clear[side] { y = y.max(reach[side]); } }
+        // Beside a letter there is only room for a float of its first line.
+        let mut letters = previous.map_or([i32::MIN; 2], |previous| previous.letters);
+        if !letter { y = y.max(letters[usize::from(right)]); }
         let x = loop {
             let (edges, next) = self.free_between(index, y, y.saturating_add(1));
             let (left, end) = (room[0].max(edges[0]), room[1].min(edges[1]));
@@ -127,7 +160,8 @@ impl Engine<'_> {
         let (span, dx, dy) = (float.span, x.saturating_sub(float.at.0), y.saturating_sub(float.at.1));
         (float.at, float.asked) = ((x, y), asked);
         let bottom = float.bottom();
-        reach[usize::from(right)] = reach[usize::from(right)].max(bottom);
+        let lowest = if letter { &mut letters } else { &mut reach };
+        lowest[usize::from(right)] = lowest[usize::from(right)].max(bottom);
         let mut taller = index.checked_sub(1);
         while let Some(at) = taller {
             if at < start { taller = None; }
@@ -137,7 +171,7 @@ impl Engine<'_> {
         let before = index.checked_sub(1).filter(|&before| before >= start)
             .and_then(|before| if self.floats[before].solid() { Some(before) } else { self.floats[before].before });
         let float = &mut self.floats[index];
-        (float.reach, float.taller, float.before) = (reach, taller, before);
+        (float.reach, float.taller, float.before, float.letters) = (reach, taller, before, letters);
         if (dx, dy) != (0, 0) { self.move_span(span, dx, dy); }
     }
 
@@ -157,6 +191,41 @@ impl Engine<'_> {
     fn stand(&mut self, float: Float, y: i32) {
         self.floats.push(float);
         self.place_float(self.floats.len() - 1, y);
+    }
+
+    /// Place a letter at the beginning of the line, and say how far down it
+    /// went to find its room.
+    pub(super) fn stand_letter(&mut self, float: Float, y: i32) -> i32 {
+        self.stand(float, y);
+        self.flow.letter = true;
+        self.floats[self.floats.len() - 1].at.1.saturating_sub(y)
+    }
+
+    /// A float on the line of a letter goes to the edge, and the letter moves
+    /// away from it. One that would have to begin below the letter stays
+    /// beside it.
+    fn stand_before_letter(&mut self, float: Float, y: i32) -> Result<(), Float> {
+        let Some(letter) = self.floats.last().filter(|last| self.flow.letter && last.letter && last.right == float.right && last.at.1 >= y && float.clear == [false; 2]) else { return Err(float) };
+        if float.size[0].saturating_add(letter.size[0]) > self.flow.right.saturating_sub(self.flow.left) { return Err(float); }
+        let asked = letter.at.1;
+        let Some(letter) = self.floats.pop() else { return Err(float) };
+        self.stand(float, y);
+        self.stand(letter, asked);
+        Ok(())
+    }
+
+    /// The line of a letter is complete. The letter is a part of it, so it
+    /// moves with it.
+    pub(super) fn align_letter(&mut self, align: Align, spare: i32) {
+        self.flow.letter = false;
+        let Some(at) = (self.flow.floats..self.floats.len()).rev().find(|&at| self.floats[at].letter) else { return };
+        let float = &mut self.floats[at];
+        let moved = match align { Align::Center => spare / 2, Align::Right => spare, _ => 0 };
+        let moved = if float.right { moved - spare } else { moved };
+        if moved == 0 { return; }
+        float.at.0 = float.at.0.saturating_add(moved);
+        let span = float.span;
+        self.move_span(span, moved, 0);
     }
 
     /// Fit the current line between the floats beside it.
@@ -184,7 +253,8 @@ impl Engine<'_> {
         self.settle();
         let y = self.flow.y;
         let (_, next) = self.free_between(self.floats.len(), y, y.saturating_add(self.flow.band()));
-        let Some(next) = next else { return false };
+        // No line begins below the end of the page.
+        let Some(next) = next.map(|next| next.min(MAX_HEIGHT)).filter(|&next| next > y) else { return false };
         self.flow.y = next;
         self.narrow();
         true
@@ -254,8 +324,15 @@ impl Engine<'_> {
     /// The lowest edge of the floats on these sides.
     fn lowest(&self, sides: [bool; 2]) -> i32 {
         self.floats.get(self.flow.floats..).and_then(<[Float]>::last).map_or(i32::MIN, |last| {
-            (0..2).filter(|&side| sides[side]).map(|side| last.reach[side]).max().unwrap_or(i32::MIN)
+            (0..2).filter(|&side| sides[side]).map(|side| last.reach[side].max(last.letters[side])).max().unwrap_or(i32::MIN)
         })
+    }
+
+    /// Where a block can begin that does not stand beside letters: one with a
+    /// letter of its own, or with a flow of its own.
+    /// https://www.w3.org/TR/2024/WD-css-inline-3-20241218/#short-para-initial-letter
+    fn below_letters(&self) -> i32 {
+        self.floats.get(self.flow.floats..).and_then(<[Float]>::last).map_or(i32::MIN, |last| last.letters[0].max(last.letters[1]))
     }
 
     /// Take the floats of a flow away that ends, and say how far down they reach.
@@ -269,18 +346,29 @@ impl Engine<'_> {
     /// does not begin above the floats, whatever its margins ask for.
     /// https://www.w3.org/TR/2011/REC-CSS2-20110607/visuren.html#flow-control
     pub(super) fn clearance(&mut self, sides: css::FloatSide, margin: i32) -> bool {
+        self.clear_to(sides, margin, false)
+    }
+
+    /// The clearance of the block that begins now.
+    pub(super) fn block_clearance(&mut self, block: usize, sides: css::FloatSide, margin: i32) -> bool {
+        let beyond = !self.initials.none() && (self.initials.begins(block) || Self::holds_floats(&self.styles[block]));
+        self.clear_to(sides, margin, beyond)
+    }
+
+    fn clear_to(&mut self, sides: css::FloatSide, margin: i32, beyond_letters: bool) -> bool {
         let sides = sides.sides(self.flow.rtl);
-        if sides == [false; 2] || !self.has_floats() { return false; }
+        if sides == [false; 2] && !beyond_letters || !self.has_floats() { return false; }
         let (y, before) = (self.flow.y, self.flow.strut);
         self.flow.strut = before.with(margin);
         let place = self.here();
         self.hang(place);
-        let cleared = place < self.lowest(sides);
+        let lowest = |engine: &Self| engine.lowest(sides).max(if beyond_letters { engine.below_letters() } else { i32::MIN });
+        let cleared = place < lowest(self);
         self.flow.strut = before;
         if !cleared { return false; }
         // The blocks around it do not move with this margin any more.
         self.settle();
-        (self.flow.y, self.flow.strut, self.flow.floor) = (y, before.with(margin), self.lowest(sides));
+        (self.flow.y, self.flow.strut, self.flow.floor) = (y, before.with(margin), lowest(self));
         true
     }
 
@@ -355,9 +443,14 @@ impl Engine<'_> {
     /// Lay out a floating box on its own and find its place. Only this short
     /// driver stays on the stack while the content is laid out.
     pub(super) fn float(&mut self, index: usize, link: Option<usize>, depth: usize) {
+        let letter = self.initials.holds(index);
+        let separator = self.pending_separator;
+        if letter { self.settle(); }
         let open = self.open_float(index, depth);
+        // A letter is a part of the text around it.
+        if letter { self.pending_separator = separator; }
         self.walk(index, link, depth);
-        self.close_float(index, open);
+        if letter { self.close_letter(index, open); } else { self.close_float(index, open); }
     }
 
     #[inline(never)]
@@ -398,21 +491,27 @@ impl Engine<'_> {
         })
     }
 
-    #[inline(never)]
-    fn close_float(&mut self, index: usize, open: Box<OpenFloat>) {
+    /// Return to the flow around a float, and give back what its box needs.
+    pub(super) fn end_float_flow(&mut self, index: usize, open: Box<OpenFloat>) -> EndedFloat {
         let OpenFloat { style, margin, sized, width, context, start, previous } = *open;
         self.finish_line(false, 0);
         let height = self.flow.y.max(0);
         let span = Span { start, end: self.mark() };
+        (self.flow, self.inline_context) = (previous, context);
+        self.styles[index] = style.clone();
+        EndedFloat { style, margin, sized, width, height, span }
+    }
+
+    #[inline(never)]
+    fn close_float(&mut self, index: usize, open: Box<OpenFloat>) {
+        let EndedFloat { style, margin, sized, width, height, span } = self.end_float_flow(index, open);
         // Pictures and controls find their width while they are placed.
         let [left, right] = sized.map_or([0, width], |edges| {
-            self.atoms[start.atoms..].last().map_or([0; 2], |atom| match atom.kind {
+            self.atoms[span.start.atoms..].last().map_or([0; 2], |atom| match atom.kind {
                 AtomKind::Image { .. } => [atom.x - edges[0], atom.x + atom.width + edges[1]],
                 _ => [atom.x, atom.x + atom.width],
             })
         });
-        self.flow = previous;
-        self.inline_context = context;
         // The rest of its word follows a first letter.
         if self.first_letter(index) { self.pending_separator = ""; } else { self.separate("\n"); }
         self.used_margins.insert(index, margin);
@@ -422,8 +521,8 @@ impl Engine<'_> {
         let float = Float {
             span, at: (0, 0), size, room: [self.flow.left, self.flow.right], right: style.float.sides(self.flow.rtl)[1],
             clear: style.clear.sides(self.flow.rtl), asked: 0, waits: false, reach: [i32::MIN; 2], taller: None, before: None,
+            letter: false, rows: Vec::new(), letters: [i32::MIN; 2],
         };
-        self.styles[index] = style;
         let y = self.here();
         // Beside a line that has begun it needs the room that is left there.
         let next = !self.flow.atoms.is_empty() && (!self.flow.late.is_empty()
@@ -432,7 +531,7 @@ impl Engine<'_> {
         if next {
             self.flow.late.push(float);
         } else {
-            self.stand(float, y);
+            if let Err(float) = self.stand_before_letter(float, y) { self.stand(float, y); }
             if self.flow.top.is_none() {
                 let index = self.floats.len() - 1;
                 self.floats[index].waits = true;

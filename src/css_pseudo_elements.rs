@@ -16,6 +16,31 @@ pub(crate) struct FirstLetter {
     pub(crate) range: Range<usize>,
     /// The styles of its boxes. The first is around the others.
     pub(crate) boxes: Vec<Arc<Style>>,
+    /// The punctuation before and behind it, if rules style that.
+    pub(crate) parts: [Option<Part>; 2],
+}
+
+/// The punctuation on one side of a letter, inside of its innermost box.
+#[derive(Clone, Debug)]
+pub(crate) struct Part { pub(crate) range: Range<usize>, pub(crate) boxes: Vec<Arc<Style>> }
+
+/// A block with the rules for its first letter, and for the punctuation
+/// before and behind that.
+pub(super) type AskedLetter = (usize, [Vec<(usize, (u16, u16, u16))>; 3]);
+
+/// The name of such a part right behind that of the letter in a selector.
+/// https://www.w3.org/TR/css-pseudo-4/#selectordef-first-letter-prefix
+pub(super) fn part_at(source: &str, mut at: usize) -> Option<(SelectorTarget, usize)> {
+    let bytes = source.as_bytes();
+    selector_comments::skip(bytes, &mut at);
+    for _ in 0..2 {
+        if bytes.get(at) != Some(&b':') { return None; }
+        at += 1;
+        selector_comments::skip(bytes, &mut at);
+    }
+    let (name, end) = syntax::name_at(source, at)?;
+    let target = if name.eq_ignore_ascii_case("prefix") { SelectorTarget::Prefix } else if name.eq_ignore_ascii_case("suffix") { SelectorTarget::Suffix } else { return None };
+    Some((target, end))
 }
 
 /// The rules that match the first letter or the first line of a block.
@@ -52,16 +77,18 @@ fn in_text(text: &[char], keeps_lines: bool, dutch: bool) -> Option<Found> {
     let mut end = text_graphemes::after(text, letter);
     if dutch && matches!(text[letter..], ['i', 'j', ..] | ['I', 'J', ..]) { end = text_graphemes::after(text, letter + 1); }
     let mut next = end;
+    let inner = letter..end;
     while let Some(&character) = text.get(next) {
         if punctuation(character) && !in_categories(character, &["Ps", "Pd"]) {
             next = text_graphemes::after(text, next);
             end = next;
         } else if space(character) && !matches!(character, ' ' | '\u{a0}') { next += 1; } else { break; }
     }
-    Some(Found::Letter(start..end))
+    Some(Found::Letter(start..end, inner))
 }
 
-enum Found { Letter(Range<usize>), Nothing }
+/// The letter with its punctuation, and without it.
+enum Found { Letter(Range<usize>, Range<usize>), Nothing }
 
 /// Whether the lines of an element can be the first ones of a block around it.
 pub(super) fn holds_lines(doc: &Document, styles: &[Arc<Style>], node: usize) -> bool {
@@ -88,7 +115,7 @@ pub(crate) fn keeps_lines(mode: WhiteSpace) -> bool {
 
 /// The first letter on the first line of a block.
 /// https://www.w3.org/TR/css-pseudo-4/#application-in-css
-fn find(doc: &Document, styles: &[Arc<Style>], block: usize) -> Option<(usize, Range<usize>)> {
+fn find(doc: &Document, styles: &[Arc<Style>], block: usize) -> Option<(usize, [Range<usize>; 2])> {
     if !holds_lines(doc, styles, block) { return None; }
     let mut steps: Vec<usize> = doc.nodes[block].children.iter().rev().copied().collect();
     while let Some(node) = steps.pop() {
@@ -101,7 +128,7 @@ fn find(doc: &Document, styles: &[Arc<Style>], block: usize) -> Option<(usize, R
                 let characters: Vec<char> = text.chars().skip_while(|character| !keeps_lines && character.is_ascii_whitespace()).take(256).collect();
                 let skipped = if keeps_lines { 0 } else { text.chars().take_while(char::is_ascii_whitespace).count() };
                 match in_text(&characters, keeps_lines, style.language == Some(*b"NLD ")) {
-                    Some(Found::Letter(range)) => return Some((node, range.start + skipped..range.end + skipped)),
+                    Some(Found::Letter(range, inner)) => return Some((node, [range, inner].map(|range| range.start + skipped..range.end + skipped))),
                     Some(Found::Nothing) => return None,
                     None => {}
                 }
@@ -129,33 +156,61 @@ fn applies(name: &str) -> bool {
     name.starts_with("--") || ["font", "background", "margin", "padding", "border", "text-"].iter().any(|start| name.starts_with(start))
         && !matches!(name, "border-collapse" | "border-spacing") && name != "text-align" && !name.starts_with("text-align-")
         || matches!(name, "all" | "color" | "opacity" | "float" | "line-height" | "letter-spacing" | "word-spacing" | "vertical-align" | "baseline-shift" | "baseline-source"
-            | "alignment-baseline" | "hanging-punctuation" | "visibility" | "line-break" | "word-break" | "overflow-wrap" | "hyphens" | "tab-size")
+            | "alignment-baseline" | "initial-letter" | "initial-letter-align" | "initial-letter-wrap" | "hanging-punctuation" | "visibility" | "line-break" | "word-break" | "overflow-wrap" | "hyphens" | "tab-size")
 }
+
+/// Sizes that only an initial letter takes. Others are boxes in a line.
+/// https://www.w3.org/TR/2024/WD-css-inline-3-20241218/#initial-letter-box
+fn sizes(name: &str) -> bool {
+    name == "box-sizing" || matches!(name.strip_prefix("min-").or_else(|| name.strip_prefix("max-")).unwrap_or(name), "width" | "height" | "inline-size" | "block-size")
+}
+
+fn applies_to_letter(name: &str) -> bool { applies(name) || sizes(name) }
 
 impl Sources<'_, '_> {
     /// Find the letters that these blocks ask for. Outer blocks come first.
     #[inline(never)]
-    pub(super) fn letters(&self, asked: &[Asked], budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<Vec<FirstLetter>, String> {
+    pub(super) fn letters(&self, asked: &[AskedLetter], budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<Vec<FirstLetter>, String> {
         let mut letters: Vec<FirstLetter> = Vec::new();
         let mut places: HashMap<usize, usize> = HashMap::new();
-        for asked in asked {
+        // The parts stand in the innermost box, so they come after all boxes.
+        let mut later: Vec<(usize, usize, Asked)> = Vec::new();
+        for (block, rules) in asked {
             charge(16)?;
-            let Some((text, range)) = find(self.doc, self.styles, asked.block) else { continue };
+            let Some((text, [range, inner])) = find(self.doc, self.styles, *block) else { continue };
             let Some(holder) = self.parents[text] else { continue };
-            let count = asked.rules.iter().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>();
+            let count = rules.iter().flatten().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>();
             charge(count.saturating_mul(8).saturating_add(range.end))?;
             let around = places.get(&text).map(|&at| &letters[at].boxes[letters[at].boxes.len() - 1]).unwrap_or(&self.styles[holder]).clone();
-            let style = Arc::new(self.letter_style(asked, &around, budget));
-            if let Some(&at) = places.get(&text) { letters[at].boxes.push(style); continue; }
-            places.insert(text, letters.len());
-            letters.push(FirstLetter { text, range, boxes: vec![style] });
+            let style = Arc::new(self.letter_style(&Asked { block: *block, rules: rules[0].clone() }, &around, budget));
+            let sides = [range.start..inner.start, inner.end..range.end];
+            let at = *places.entry(text).or_insert(letters.len());
+            if at == letters.len() { letters.push(FirstLetter { text, range, boxes: Vec::new(), parts: [None, None] }); }
+            letters[at].boxes.push(style);
+            for (side, range) in sides.into_iter().enumerate() {
+                if rules[side + 1].is_empty() || range.is_empty() { continue; }
+                if letters[at].parts[side].is_none() { letters[at].parts[side] = Some(Part { range, boxes: Vec::new() }); }
+                later.push((at, side, Asked { block: *block, rules: rules[side + 1].clone() }));
+            }
+        }
+        for (at, side, asked) in later {
+            let letter = &letters[at];
+            let Some(part) = &letter.parts[side] else { continue };
+            let around = part.boxes.last().unwrap_or(&letter.boxes[letter.boxes.len() - 1]).clone();
+            let style = Arc::new(self.letter_style(&asked, &around, budget));
+            if let Some(part) = &mut letters[at].parts[side] { part.boxes.push(style); }
         }
         Ok(letters)
     }
 
     fn letter_style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
-        let mut style = self.style(asked, parent, budget, applies);
+        let mut style = self.style(asked, parent, budget, applies_to_letter);
         style.display = if style.float == FloatSide::None { Display::Inline } else { Display::Block };
+        if style.initial.lines.is_none() || style.float != FloatSide::None {
+            let usual = Style::default();
+            (style.width, style.height, style.min_width, style.min_height) = (usual.width, usual.height, usual.min_width, usual.min_height);
+            (style.max_width, style.max_height, style.border_box, style.sized) = (usual.max_width, usual.max_height, usual.border_box, usual.sized);
+        }
         style
     }
 
@@ -254,6 +309,7 @@ impl Sources<'_, '_> {
         }
         image_placement::computed(&mut style, units);
         vertical_align::computed(&mut style, units);
+        initial_letter::computed(&mut style, units);
         if rounded {
             style.border_radius = settled.corners(|list| radius::cascade((parent.border_radius.clone(), parent.axes()), style.axes(), style.font_size, style.root_font_size, units,
                 list.iter().rev().map(|(priority, declaration)| (*declaration, priority.1)), &variables, budget));

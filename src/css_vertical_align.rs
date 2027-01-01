@@ -141,6 +141,20 @@ impl AlignmentBaseline {
     }
 }
 
+/// A computed length with the percentage that it still has.
+pub(super) fn length_text(length: &Length) -> Option<String> {
+    Some(match length {
+        Length::Px(value) => format!("{}px", number(*value)),
+        Length::Percent(value) => format!("{}%", number(*value)),
+        Length::Calc(value) if value.coefficients[2..].iter().all(|part| *part == 0.0) => {
+            let (pixels, percent) = (number(value.coefficients[0]), number(value.coefficients[1]));
+            let sign = if pixels < 0.0 { '-' } else { '+' };
+            format!("calc({percent}% {sign} {}px)", pixels.abs())
+        }
+        _ => return None,
+    })
+}
+
 /// The value that scripts read. The shorthand leaves out what is at its first
 /// value. Nothing, if a length is not known.
 pub(super) fn text(name: &str, (from, line, shift, main): (BaselineSource, AlignmentBaseline, &BaselineShift, AlignmentBaseline)) -> Option<String> {
@@ -149,14 +163,7 @@ pub(super) fn text(name: &str, (from, line, shift, main): (BaselineSource, Align
     let moved = match shift {
         BaselineShift::Sub => "sub".into(), BaselineShift::Super => "super".into(), BaselineShift::Top => "top".into(),
         BaselineShift::Center => "center".into(), BaselineShift::Bottom => "bottom".into(),
-        BaselineShift::Length(Length::Px(value)) => format!("{}px", number(*value)),
-        BaselineShift::Length(Length::Percent(value)) => format!("{}%", number(*value)),
-        BaselineShift::Length(Length::Calc(value)) if value.coefficients[2..].iter().all(|part| *part == 0.0) => {
-            let (pixels, percent) = (number(value.coefficients[0]), number(value.coefficients[1]));
-            let sign = if pixels < 0.0 { '-' } else { '+' };
-            format!("calc({percent}% {sign} {}px)", pixels.abs())
-        }
-        BaselineShift::Length(_) => return None,
+        BaselineShift::Length(length) => length_text(length)?,
     };
     Some(match name {
         "baseline-source" => source.into(),

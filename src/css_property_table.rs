@@ -70,6 +70,9 @@ table! {
     "ruby-align" YES {to, from => to.0.ruby.spread = from.0.ruby.spread};
     "ruby-merge" YES {to, from => to.0.ruby.merge = from.0.ruby.merge};
     "ruby-overhang" YES {to, from => to.0.ruby.inside = from.0.ruby.inside};
+    "initial-letter" NO {to, from => to.0.initial.lines = from.0.initial.lines};
+    "initial-letter-align" YES {to, from => to.0.initial.take("initial-letter-align", &from.0.initial)};
+    "initial-letter-wrap" YES {to, from => to.0.initial.take("initial-letter-wrap", &from.0.initial)};
     "text-indent" YES (text_indent, text_indent_known);
     "text-transform" YES {to, from => (to.0.math.auto, to.0.math.transform) = (from.0.math.auto, from.0.math.transform)};
     "text-shadow" YES;

@@ -146,6 +146,35 @@ pub struct Shape {
     places: std::sync::OnceLock<Vec<i32>>,
 }
 
+/// The rows of pixels that a text or several ones paint.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Ink {
+    pub(crate) top: i32,
+    /// The left and the right edge of each row. Rows without ink have none.
+    pub(crate) rows: std::collections::VecDeque<Option<[i32; 2]>>,
+}
+
+impl Ink {
+    pub(crate) fn add(&mut self, row: i32, edges: [i32; 2]) {
+        if self.rows.is_empty() { self.top = row; }
+        while row < self.top { self.rows.push_front(None); self.top -= 1; }
+        let at = (row - self.top) as usize;
+        if at >= self.rows.len() { self.rows.resize(at + 1, None); }
+        self.rows[at] = Some(self.rows[at].map_or(edges, |own| [own[0].min(edges[0]), own[1].max(edges[1])]));
+    }
+
+    pub(crate) fn join(&mut self, other: &Self, [x, y]: [i32; 2]) {
+        for (row, edges) in (other.top..).zip(&other.rows) { if let Some(edges) = edges { self.add(row + y, edges.map(|edge| edge + x)); } }
+    }
+
+    pub(crate) fn bottom(&self) -> i32 { self.top + self.rows.len() as i32 }
+
+    /// The left and the right edge of all rows.
+    pub(crate) fn sides(&self) -> Option<[i32; 2]> {
+        self.rows.iter().flatten().copied().reduce(|one, other| [one[0].min(other[0]), one[1].max(other[1])])
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Pen {
     x: f32,
@@ -405,6 +434,29 @@ impl FontSpec {
             .or_else(|| edges('x').map(|edges| edges[3]).filter(|height| *height > 0.0)).unwrap_or(0.5);
         let axis = edges('\u{2212}').map_or(letter, |edges| edges[1] + edges[3]);
         [letter, axis].map(|height| height as f32 * self.size)
+    }
+
+    /// How wide an ideograph is, for lengths that count them. Without one in
+    /// the fonts it is as wide as the text is high.
+    /// https://www.w3.org/TR/css-values-4/#ic
+    pub(crate) fn ideograph(&self) -> i32 { if self.face('\u{6c34}').is_some() { self.shape("\u{6c34}").width() } else { self.size.round() as i32 } }
+
+    /// The lines that large initials meet: the top of the capitals, the upper
+    /// and the lower side of ideographs, and the line that letters hang from.
+    /// All are heights above the baseline but the third, which is below it.
+    /// Those of the font that shows the character, or of the first one.
+    /// https://www.w3.org/TR/2024/WD-css-inline-3-20241218/#baseline-synthesis-fonts
+    pub(crate) fn initial_heights(&self, character: Option<char>) -> [f32; 4] {
+        let face = character.and_then(|character| self.face(character)).unwrap_or_else(|| self.primary.clone());
+        let font = &face.font;
+        let edges = |letter: char| Some(font.glyph_index(letter)).filter(|glyph| *glyph != 0).and_then(|glyph| font.bounds(glyph));
+        let capital = font.os2(88).filter(|height| *height > 0.0)
+            .or_else(|| edges('O').map(|edges| edges[3] + edges[1].min(0.0)).filter(|height| *height > 0.0)).unwrap_or(0.66);
+        let lines = face.metrics(self.size);
+        let ideographs = edges('\u{6c38}').map_or([lines.ascent, lines.descent], |edges| [edges[3] as f32 * self.size, -edges[1] as f32 * self.size]);
+        let first = match self.language.as_ref() { Some(b"BEN ") => '\u{995}', Some(b"PAN ") => '\u{a15}', Some(b"TIB ") => '\u{f40}', _ => '\u{915}' };
+        let hanging = [first, '\u{915}', '\u{995}', '\u{a15}', '\u{f40}'].into_iter().find_map(edges).map_or(0.6, |edges| edges[3]);
+        [capital as f32 * self.size, ideographs[0], ideographs[1], hanging as f32 * self.size]
     }
 
     pub fn height(&self) -> i32 {
@@ -1130,6 +1182,49 @@ impl Shape {
         }
         Self { glyphs, units, positions, size: (8 * scale) as f32, scale,
             ascent: GLYPH_HEIGHT * scale, descent: 2 * scale, central: 0, non_monotonic: false, rtl: false, waits: Default::default(), places: Default::default() }.with_word_spacing(spacing)
+    }
+
+    /// The rows of pixels that the text paints, from its upper side down: the
+    /// first row, and the left and the right edge of each one.
+    pub(crate) fn ink(&self) -> Ink {
+        let mut ink = Ink::default();
+        for (&origin, glyph) in self.places().iter().zip(&self.glyphs).filter(|(_, glyph)| !unseen(glyph.character) && !glyph.character.is_whitespace()) {
+            let up = glyph.y.round() as i32;
+            let Some(face) = &glyph.face else {
+                let slant = if glyph.shear != 0.0 { 2 } else { 0 };
+                let width = (crate::paint::GLYPH_WIDTH + slant) * self.scale + i32::from(glyph.bold);
+                for row in 0..GLYPH_HEIGHT * self.scale { ink.add(self.ascent - GLYPH_HEIGHT * self.scale - up + row, [origin, origin + width]); }
+                continue;
+            };
+            let color = face.color_glyph(glyph.id, self.size * glyph.scale, 0);
+            let bitmap = if color.is_some() { None } else { self.picture(face, glyph) };
+            let (left, top, width, height) = match (&color, &bitmap) {
+                (Some(picture), _) => (picture.left, picture.top, picture.width, picture.height),
+                (_, Some(bitmap)) => (bitmap.left, bitmap.top, bitmap.width, bitmap.height),
+                _ => continue,
+            };
+            let covered = |row: usize, column: usize| {
+                let at = row * width + if glyph.mirrored { width - 1 - column } else { column };
+                color.as_ref().map_or_else(|| bitmap.as_ref().is_some_and(|bitmap| bitmap.coverage[at] != 0), |picture| picture.pixels[at] >> 24 != 0)
+            };
+            for row in 0..height {
+                let Some(first) = (0..width).find(|&column| covered(row, column)) else { continue };
+                let last = (first..width).rev().find(|&column| covered(row, column)).unwrap_or(first);
+                let slant = (-(top + row as i32) as f32 * glyph.shear).round() as i32;
+                let bold = i32::from(glyph.bold && color.is_none());
+                if let Some([right, down]) = glyph.upright {
+                    // The letter stands in a line that runs down. Its columns
+                    // are rows of the line, and its right side is above.
+                    let along = origin.saturating_add(down.round() as i32).saturating_add(top).saturating_add(row as i32);
+                    let start = self.ascent - self.central - right.round() as i32 - left - slant;
+                    for column in first as i32..=last as i32 + bold { ink.add(start - 1 - column, [along, along + 1]); }
+                } else {
+                    let start = origin.saturating_add(self.side(glyph, left, width)).saturating_add(slant);
+                    ink.add(self.ascent + top - up + row as i32, [start + first as i32, start + last as i32 + 1 + bold]);
+                }
+            }
+        }
+        ink
     }
 
     /// Conservative actual ink, including synthetic bold/italic and the

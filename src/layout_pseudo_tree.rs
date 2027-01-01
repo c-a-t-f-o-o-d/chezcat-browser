@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 /// No parser gives these names to an element.
 pub(super) const FIRST_LETTER: &str = "::first-letter";
+/// The punctuation before and behind the letter, inside of its box.
+const PARTS: [&str; 2] = ["::prefix", "::suffix"];
 const FIRST_LINE: &str = "::first-line";
 
 pub(super) struct PseudoTree<'a> {
@@ -75,7 +77,7 @@ impl<'a> PseudoTree<'a> {
         }
         let count = doc.nodes.len();
         let mut nodes: Vec<Node> = Vec::new();
-        nodes.try_reserve_exact(count.saturating_add(letters.len().saturating_mul(3))).map_err(|_| "The layout has no room for first letters.")?;
+        nodes.try_reserve_exact(count.saturating_add(letters.len().saturating_mul(7))).map_err(|_| "The layout has no room for first letters.")?;
         for (node, style) in doc.nodes.iter().zip(styles) {
             // The sources of scripts and style sheets show nowhere.
             let hidden = style.display == Display::None && matches!(node.kind, NodeKind::Text(_) | NodeKind::Cdata(_));
@@ -97,13 +99,27 @@ impl<'a> PseudoTree<'a> {
                 nodes.len() - 1
             };
             // The text stands in the innermost box.
-            let inner = &letter.boxes[letter.boxes.len() - 1];
-            let plain = if inner.opacity == 1. { inner.clone() } else { Arc::new(Style { opacity: 1., ..Style::clone(inner) }) };
-            let mut child = add(text_node(text[from..to].to_string()), plain, None);
-            for style in letter.boxes.iter().rev() {
-                let kind = NodeKind::Element { tag: FIRST_LETTER.into(), expanded_name: Vec::new(), id: None, href: None, attrs: Vec::new() };
-                child = add(Node { kind, children: vec![child], namespace: Namespace::Html }, style.clone(), Some(style.opacity));
+            let mut boxed = |range: std::ops::Range<usize>, boxes: &[Arc<Style>], tag: &str, before: Vec<usize>, after: Vec<usize>| {
+                let inner = &boxes[boxes.len() - 1];
+                let plain = if inner.opacity == 1. { inner.clone() } else { Arc::new(Style { opacity: 1., ..Style::clone(inner) }) };
+                let own = add(text_node(text[range].to_string()), plain, None);
+                let mut children = before.into_iter().chain([own]).chain(after).collect();
+                for style in boxes.iter().rev() {
+                    let kind = NodeKind::Element { tag: tag.into(), expanded_name: Vec::new(), id: None, href: None, attrs: Vec::new() };
+                    children = vec![add(Node { kind, children, namespace: Namespace::Html }, style.clone(), Some(style.opacity))];
+                }
+                children
+            };
+            let mut middle = from..to;
+            let mut sides = [Vec::new(), Vec::new()];
+            for (side, part) in letter.parts.iter().enumerate() {
+                let Some(part) = part else { continue };
+                let (start, stop) = (end(part.range.start), end(part.range.end));
+                if side == 0 { middle.start = stop; } else { middle.end = start; }
+                sides[side] = boxed(start..stop, &part.boxes, PARTS[side], Vec::new(), Vec::new());
             }
+            let [before, after] = sides;
+            let child = boxed(middle, &letter.boxes, FIRST_LETTER, before, after)[0];
             let mut inserted = vec![child];
             if to < text.len() {
                 if let Some(style) = on_line.get(&letter.text).cloned() { on_line.insert(nodes.len(), style); }
@@ -330,7 +346,7 @@ impl Homes {
 impl Engine<'_> {
     /// Whether a node is the box of a first letter.
     pub(super) fn first_letter(&self, node: usize) -> bool {
-        matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == FIRST_LETTER)
+        matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == FIRST_LETTER || PARTS.contains(&tag.as_str()))
     }
 
     /// The block whose lines hold a text. A letter that floats is still a part

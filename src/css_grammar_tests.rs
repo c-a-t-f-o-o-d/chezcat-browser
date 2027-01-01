@@ -92,6 +92,9 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("ruby-align", &["start", "center", "space-between"], &["end", "left", "start center"]),
     ("ruby-merge", &["merge", "auto"], &["none", "collapse", "merge auto"]),
     ("ruby-overhang", &["none"], &["start", "auto none"]),
+    ("initial-letter", &["3", "2.5", "3 2", "3 drop", "RAISE 3", "drop 1.5", "calc(1 + 1) calc(3)", "calc(.5)"], &["0", ".9", "-2", "3 0", "3 2.5", "3 -1", "drop", "3 2 drop", "drop drop", "3px", "50%", "drop 2 3", "2 normal"]),
+    ("initial-letter-align", &["ideographic", "hanging", "leading", "border-box", "BORDER-BOX alphabetic"], &["alphabetic border-box", "border-box border-box", "hanging leading", "content-box", "baseline"]),
+    ("initial-letter-wrap", &["first", "all", "GRID", "3px", "-20%", "calc(10% - 1em)"], &["auto", "first all", "3", "1px 2px", "both"]),
 ];
 
 /// The value without the first one is refused as a whole, so the first stays.

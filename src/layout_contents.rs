@@ -95,7 +95,9 @@ impl Engine<'_> {
         let captions: Vec<_> = self.layout_children(index).iter()
             .filter(|&&child| self.styles[child].display_alias == Some("table-caption"))
             .filter_map(|&child| self.spans[child]).map(|span| span.start.atoms..span.end.atoms).collect();
-        let Some(first) = atoms.clone().find(|at| !captions.iter().any(|caption| caption.contains(at))) else { return fallback };
+        // A large letter at the beginning stands beside the line.
+        let letter = |at: usize| self.atoms[at].context.is_some_and(|context| self.initials.holds(context));
+        let Some(first) = atoms.clone().find(|at| !captions.iter().any(|caption| caption.contains(at)) && !letter(*at)) else { return fallback };
         // An inline block stands in its line as a whole.
         let whole = atoms.rev().find(|&at| matches!(self.atoms[at].kind, AtomKind::InlineBlock(span) if (span.start.atoms..span.end.atoms).contains(&first)));
         let atom = &self.atoms[whole.unwrap_or(first)];
