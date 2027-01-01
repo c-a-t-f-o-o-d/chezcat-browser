@@ -2599,6 +2599,8 @@ pub enum TeletexInitialCharacter {
     Ir87FirstKanji(u8),
     /// One assigned ideograph cell of ISO-IR 87 rows 17 through 84 in two-byte G0.
     Ir87Kanji { row: u8, cell: u8 },
+    /// One assigned ISO-IR 87 symbol, digit or Latin cell in rows 1 through 3.
+    Ir87NonKanji { row: u8, cell: u8 },
     Ir102(u8),
     /// ISO-IR 102 position 5/15, associated with a following graphic.
     Ir102NonSpacingUnderline,
@@ -2769,6 +2771,17 @@ fn ir87_remaining_kanji_cell(row: u8, cell: u8) -> bool {
     }
 }
 
+/// ISO-IR 87 rows 1 through 3. Every other position in these rows is vacant.
+fn ir87_non_kanji_cell(row: u8, cell: u8) -> bool {
+    match row {
+        0x21 => (0x21..=0x7e).contains(&cell),
+        0x22 => matches!(cell, 0x21..=0x2e | 0x3a..=0x41 | 0x4a..=0x50 |
+                              0x5c..=0x6a | 0x72..=0x79 | 0x7e),
+        0x23 => matches!(cell, 0x30..=0x39 | 0x41..=0x5a | 0x61..=0x7a),
+        _ => false,
+    }
+}
+
 /// An IR107 partial-line start must meet the opposite function later on the
 /// same line, without repeating the starting function in between.
 fn validate_teletex_partial_lines(
@@ -2845,6 +2858,7 @@ fn validate_teletex_underlines(
             TeletexInitialCharacter::Ir87BoxDrawing(_) |
             TeletexInitialCharacter::Ir87FirstKanji(_) |
             TeletexInitialCharacter::Ir87Kanji { .. } |
+            TeletexInitialCharacter::Ir87NonKanji { .. } |
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir103(_) |
             TeletexInitialCharacter::Ir156(_) => pending = false,
@@ -2943,7 +2957,8 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Ir87Cyrillic(_) |
             TeletexInitialCharacter::Ir87BoxDrawing(_) |
             TeletexInitialCharacter::Ir87FirstKanji(_) |
-            TeletexInitialCharacter::Ir87Kanji { .. } => Some(87),
+            TeletexInitialCharacter::Ir87Kanji { .. } |
+            TeletexInitialCharacter::Ir87NonKanji { .. } => Some(87),
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir102NonSpacingUnderline => Some(102),
             _ => None,
@@ -3038,6 +3053,18 @@ pub fn encode_teletex_initial_candidate(
             contents.extend_from_slice(&[*row, *cell]);
             continue;
         }
+        if let TeletexInitialCharacter::Ir87NonKanji { row, cell } = character {
+            if !ir87_non_kanji_cell(*row, *cell) {
+                return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 87 non-Kanji cell.".into()));
+            }
+            if contents.len().checked_add(2).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
+                return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
+            }
+            contents.try_reserve(2).map_err(|_| TeletexInitialError::Invalid(
+                "TeletexString allocation failed.".into()))?;
+            contents.extend_from_slice(&[*row, *cell]);
+            continue;
+        }
         let byte = match character {
             TeletexInitialCharacter::Space => b' ',
             TeletexInitialCharacter::Delete => 0x7f,
@@ -3048,7 +3075,8 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Ir87Cyrillic(_) |
             TeletexInitialCharacter::Ir87BoxDrawing(_) |
             TeletexInitialCharacter::Ir87FirstKanji(_) |
-            TeletexInitialCharacter::Ir87Kanji { .. } => unreachable!(),
+            TeletexInitialCharacter::Ir87Kanji { .. } |
+            TeletexInitialCharacter::Ir87NonKanji { .. } => unreachable!(),
             TeletexInitialCharacter::Ir102(byte) => *byte,
             TeletexInitialCharacter::Ir102NonSpacingUnderline => 0x5f,
             TeletexInitialCharacter::Ir103(byte) => *byte,
@@ -3126,6 +3154,7 @@ pub fn teletex_initial_candidate_value(
                 0x28 if ir87_box_drawing_cell(cell) => TeletexInitialCharacter::Ir87BoxDrawing(cell),
                 0x30 if ir87_first_kanji_cell(cell) => TeletexInitialCharacter::Ir87FirstKanji(cell),
                 row if ir87_remaining_kanji_cell(row, cell) => TeletexInitialCharacter::Ir87Kanji { row, cell },
+                row if ir87_non_kanji_cell(row, cell) => TeletexInitialCharacter::Ir87NonKanji { row, cell },
                 _ => return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 87 graphic.".into())),
             };
             index += 1;
@@ -3141,6 +3170,7 @@ pub fn teletex_initial_candidate_value(
                                              TeletexInitialCharacter::Ir87BoxDrawing(_) |
                                               TeletexInitialCharacter::Ir87FirstKanji(_) |
                                               TeletexInitialCharacter::Ir87Kanji { .. } |
+                                              TeletexInitialCharacter::Ir87NonKanji { .. } |
                                            TeletexInitialCharacter::Ir102(_) |
                                            TeletexInitialCharacter::Ir102NonSpacingUnderline);
         let g2_graphic = matches!(character, TeletexInitialCharacter::Ir103(_) |
@@ -5570,6 +5600,69 @@ mod tests {
         for contents in [
             vec![0x1b, 0x24, 0x42, 0x31],
             vec![0x1b, 0x24, 0x42, 0x31, 0x21, 0x1b, 0x24, 0x42, 0x31, 0x22],
+        ] {
+            let mut frame = vec![0x14, contents.len() as u8];
+            frame.extend_from_slice(&contents);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(), "accepted {frame:?}");
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir87_non_kanji_rows() {
+        let mut assigned = 0;
+        for row in 0x21..=0x23 {
+            for cell in 0x21..=0x7e {
+                if !ir87_non_kanji_cell(row, cell) {
+                    continue;
+                }
+                assigned += 1;
+                let value = TeletexInitialCandidate { characters: vec![
+                    TeletexInitialCharacter::Ir87NonKanji { row, cell },
+                ] };
+                let frame = [0x14, 5, 0x1b, 0x24, 0x42, row, cell];
+                assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+                assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+            }
+        }
+        assert_eq!(assigned, 209);
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir87NonKanji { row: 0x21, cell: 0x21 },
+            TeletexInitialCharacter::Ir87NonKanji { row: 0x22, cell: 0x7e },
+            TeletexInitialCharacter::Ir87NonKanji { row: 0x23, cell: 0x7a },
+            TeletexInitialCharacter::Ir87Kanji { row: 0x74, cell: 0x24 },
+            TeletexInitialCharacter::Ir102(b'A'),
+        ] };
+        let frame = [0x14, 15, 0x1b, 0x24, 0x42, 0x21, 0x21, 0x22, 0x7e,
+                     0x23, 0x7a, 0x74, 0x24, 0x1b, 0x28, 0x40, b'A'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_vacant_ir87_non_kanji_cells() {
+        for row in 0x21..=0x23 {
+            for cell in 0x21..=0x7e {
+                if ir87_non_kanji_cell(row, cell) {
+                    continue;
+                }
+                let value = TeletexInitialCandidate { characters: vec![
+                    TeletexInitialCharacter::Ir87NonKanji { row, cell },
+                ] };
+                assert!(encode_teletex_initial_candidate(&value).is_err(), "encoded {row:02x}{cell:02x}");
+                let frame = [0x14, 5, 0x1b, 0x24, 0x42, row, cell];
+                assert!(decode_teletex_initial_candidate(&frame).is_err(), "decoded {row:02x}{cell:02x}");
+            }
+        }
+        for row in 0x29..=0x2f {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir87NonKanji { row, cell: 0x21 },
+            ] };
+            assert!(encode_teletex_initial_candidate(&value).is_err());
+            assert!(decode_teletex_initial_candidate(&[0x14, 5, 0x1b, 0x24, 0x42, row, 0x21]).is_err());
+        }
+        for contents in [
+            vec![0x1b, 0x24, 0x42, 0x21],
+            vec![0x1b, 0x24, 0x42, 0x21, 0x21, 0x1b, 0x24, 0x42, 0x22, 0x21],
         ] {
             let mut frame = vec![0x14, contents.len() as u8];
             frame.extend_from_slice(&contents);
