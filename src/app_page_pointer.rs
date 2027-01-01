@@ -252,7 +252,6 @@ impl App {
     /// The word or the paragraph of the page at a place.
     pub(in crate::app) fn chosen_text(&self, x: i32, y: i32, clicks: u8) -> Option<crate::app::Selection> {
         use crate::app::TextPoint;
-        const REACH: usize = 32_768;
         let point = self.point_at(x, y)?;
         let (page, scroll) = self.displayed_pointer_layout(y)?;
         let run = page.text(point.run)?;
@@ -268,26 +267,9 @@ impl App {
             if (left..left.saturating_add(width)).contains(&x) { offset = first; }
             break;
         }
-        // The lines of one paragraph, with the spaces that stand between runs.
-        let first = (1..=point.run).rev().scan(0, |length, at| {
-            *length += page.text(at - 1)?.text().len();
-            (page.text(at)?.separator() != "\n" && *length <= REACH).then_some(at - 1)
-        }).last().unwrap_or(point.run);
-        let (mut text, mut places, mut place) = (Vec::new(), Vec::new(), 0);
-        for (index, run) in texts(page).skip(first) {
-            if index > first {
-                if index > point.run && (run.separator() == "\n" || text.len() - place > REACH) { break; }
-                text.extend(run.separator().chars());
-                places.resize(text.len(), None);
-            }
-            if index == point.run { place = text.len() + offset; }
-            text.extend(run.text().chars());
-            places.extend((0..text.len() - places.len()).map(|offset| Some(TextPoint { run: index, offset })));
-        }
-        let range = if clicks == 2 { crate::text_words::around(&text, place) } else { 0..text.len() };
-        let mut own = places.get(range)?.iter().flatten();
-        let start = *own.next()?;
-        let end = own.next_back().copied().unwrap_or(start);
+        let (own, place) = crate::app::selection_keys::Paragraph::around(page, TextPoint { offset, ..point })?;
+        let range = if clicks == 2 { crate::text_words::around(&own.text, place) } else { 0..own.text.len() };
+        let (start, end) = own.ends(range)?;
         Some(crate::app::Selection { start, end: TextPoint { offset: end.offset + 1, ..end } })
     }
 
@@ -322,6 +304,14 @@ impl App {
 #[cfg(test)]
 #[path = "app_page_pointer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "app_selection_place_tests.rs"]
+mod selection_place_tests;
+
+#[cfg(test)]
+#[path = "app_selection_keys_tests.rs"]
+mod selection_keys_tests;
 
 #[cfg(test)]
 #[path = "app_focusable_tests.rs"]

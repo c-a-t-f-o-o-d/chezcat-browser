@@ -471,8 +471,10 @@ pub(crate) enum Target {
 pub(crate) enum Effect {
     ContextLink{href:String,download:Option<String>},
     Clipboard(clipboard::Offer),
+    /// Moves the page or its selection.
     Scroll {
         key: u32,
+        ctrl: bool,
         shift: bool,
     },
     Address,
@@ -580,7 +582,7 @@ mod bytes {
     wire!(enum Target { Background, Control(node), Label { node, control }, Content(node), Link(node) });
     wire!(struct InputResult { id, outcome, effect });
     wire!(enum Effect {
-        ContextLink { href, download }, Clipboard(offer), Scroll { key, shift }, Address, KeepSelection, Reveal(top, bottom), Submit(form),
+        ContextLink { href, download }, Clipboard(offer), Scroll { key, ctrl, shift }, Address, KeepSelection, Reveal(top, bottom), Submit(form),
         HomeSearch { current, input }, Message(text), Validation(text), OpenPicker(node), PickerKey { node, key, shift },
         Anchor { href, download, input },
     });
@@ -1212,8 +1214,8 @@ impl InputState {
                             );
                         }
                     }
-                } else if !ctrl && matches!(key, 0x26 | 0x28 | 0x21 | 0x22 | 0x20 | 0x24 | 0x23 | 0x25 | 0x27) {
-                    result.effect = Some(Effect::Scroll { key, shift });
+                } else if if ctrl { matches!(key, 0x41 | 0x23..=0x28) } else { matches!(key, 0x20..=0x28) } {
+                    result.effect = Some(Effect::Scroll { key, ctrl, shift });
                 }
             }
             PageInput::Text { key, ch } => {
@@ -2451,8 +2453,10 @@ impl App {
             }
             Some(Effect::Address | Effect::Reveal(..)) => {}
             // The keys of the media controls come before those of the page view.
-            Some(Effect::Scroll { key: key @ (0x20 | 0x25 | 0x27), .. }) if self.media_key(key) => {}
-            Some(Effect::Scroll { key, shift }) => match key {
+            Some(Effect::Scroll { key: key @ (0x20 | 0x25 | 0x27), ctrl: false, .. }) if self.media_key(key) => {}
+            Some(Effect::Scroll { key, ctrl, shift }) if self.native_input_focused() && self.selection_key(key, ctrl, shift) => {}
+            Some(Effect::Scroll { ctrl: true, key: 0x25..=0x28 | 0x41, .. }) => {}
+            Some(Effect::Scroll { key, shift, .. }) => match key {
                 0x26 => self.scroll_by(-24),
                 0x28 => self.scroll_by(24),
                 0x21 => self.scroll_by(24 - self.viewport_height()),
