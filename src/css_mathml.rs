@@ -12,6 +12,8 @@ pub(crate) struct MathStyle {
     pub(crate) cramped: bool,
     /// text-transform: math-auto. A single letter becomes italic.
     pub(crate) auto: bool,
+    /// What text-transform says besides that.
+    pub(crate) transform: TextTransform,
 }
 
 /// The place of a child in its parent: its element position, counted from
@@ -49,7 +51,7 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
         "math" => {
             let block = doc.attr(node, "display").is_some_and(|value| value.eq_ignore_ascii_case("block"));
             if block { (style.display, style.display_alias) = (Display::Block, Some("block math")); }
-            style.math = MathStyle { depth: 0, compact: !block, cramped: false, auto: false };
+            style.math = MathStyle { depth: 0, compact: !block, cramped: false, auto: parent.math.auto, transform: parent.math.transform };
             style.font_families = vec!["math".into()];
             style.font_weight = 400;
             style.bold = false;
@@ -62,7 +64,7 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
             style.spacing_rtl = false;
             style.border_spacing = [const { Length::Px(0.0) }; 2];
         }
-        "mi" => style.math.auto = true,
+        "mi" => (style.math.auto, style.math.transform) = (true, TextTransform::NONE),
         "merror" => {
             style.border_width = [const { Length::Px(1.0) }; 4];
             style.border_solid = [true; 4];
@@ -168,7 +170,7 @@ pub(super) fn takes(name: &str, value: &str) -> bool {
     match value {
         "initial" | "inherit" | "unset" | "revert" | "revert-layer" => true,
         "normal" | "compact" => name == "math-style" || name == "math-shift",
-        "math-auto" | "none" | "uppercase" | "lowercase" | "capitalize" | "full-width" | "full-size-kana" => name == "text-transform",
+        _ if name == text_transform::NAME => value == "math-auto" || TextTransform::read(value).is_some(),
         _ => name == "math-depth" && (value == "auto-add" || depth(value).is_some()),
     }
 }
@@ -205,7 +207,7 @@ pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, sized: bool, declar
             ("math-style", _) if from.is_some() => math.compact = from.unwrap().compact,
             ("math-shift", _) if from.is_some() => math.cramped = from.unwrap().cramped,
             ("math-depth", _) if from.is_some() => math.depth = from.unwrap().depth,
-            ("text-transform", _) if from.is_some() => math.auto = from.unwrap().auto,
+            (text_transform::NAME, _) if from.is_some() => (math.auto, math.transform) = (from.unwrap().auto, from.unwrap().transform),
             ("math-style", "normal" | "compact") => math.compact = value == "compact",
             ("math-shift", "normal" | "compact") => math.cramped = value == "compact",
             ("math-depth", "auto-add") => math.depth = parent.math.depth + i16::from(parent.math.compact),
@@ -214,8 +216,8 @@ pub(super) fn cascade<'a>(style: &mut Style, parent: &Style, sized: bool, declar
                     math.depth = if added { parent.math.depth.saturating_add(number) } else { number };
                 }
             }
-            ("text-transform", "math-auto") => math.auto = true,
-            ("text-transform", "none" | "uppercase" | "lowercase" | "capitalize" | "full-width" | "full-size-kana") => math.auto = false,
+            (text_transform::NAME, "math-auto") => (math.auto, math.transform) = (true, TextTransform::NONE),
+            (text_transform::NAME, _) => if let Some(transform) = TextTransform::read(&value) { (math.auto, math.transform) = (false, transform); },
             _ => {}
         }
         math.depth = math.depth.clamp(-MAX_DEPTH, MAX_DEPTH);

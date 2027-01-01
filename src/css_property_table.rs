@@ -67,7 +67,7 @@ table! {
     "text-justify" YES (text_justify);
     "hanging-punctuation" YES (hanging);
     "text-indent" YES (text_indent, text_indent_known);
-    "text-transform" YES {to, from => to.0.math.auto = from.0.math.auto};
+    "text-transform" YES {to, from => (to.0.math.auto, to.0.math.transform) = (from.0.math.auto, from.0.math.transform)};
     "text-shadow" YES;
     "text-decoration-line" NO (underline);
     "white-space-collapse" YES {to, from => to.0.white_space = text_values::joined(from.0.white_space, to.0.white_space)};

@@ -422,6 +422,29 @@ fn open_letters(style: &str, body: &str, mapped: &[(u32, u32)]) -> App {
     app
 }
 
+/// The words of a formula show other letters where the page asks for it, and
+/// are found and copied with their own.
+#[test]
+fn words_of_formulas_show_the_letters_that_the_page_asks_for() {
+    let mapped = [(0x49, 3), (0x53, 4), (0x61, 5), (0x69, 1), (0x76, 6), (0xdf, 2)];
+    let drawn = |style: &str, body: &str| open_letters(style, &format!("<p><math style='font-family:Plain'>{body}</math></p>"), &mapped).draw().pixels;
+    let upper = "p{text-transform:uppercase}";
+    for (own, shown) in [("<mtext>a\u{df}v</mtext>", "<mtext>ASSV</mtext>"), ("<mrow><mn>a</mn><mo>v</mo><mi>ia</mi></mrow>", "<mrow><mn>A</mn><mo>V</mo><mi>ia</mi></mrow>"), ("<mtext lang=lt>i\u{307}a</mtext>", "<mtext>IA</mtext>")] {
+        assert!(drawn(upper, own) == drawn("", shown), "{own}");
+        assert!(drawn(upper, own) != drawn("", own), "{own}");
+    }
+    let mut app = open_letters(upper, "<p><math style='font-family:Plain'><mtext>a\u{df}v</mtext></math></p>", &mapped);
+    let plain = open_letters("", "<p><math style='font-family:Plain'><mtext>ASSV</mtext></math></p>", &mapped);
+    let run = |app: &App| app.page.runs.iter().position(|run| !run.text.is_empty()).unwrap();
+    let (own, shown) = (&app.page.runs[run(&app)], &plain.page.runs[run(&plain)]);
+    assert_eq!((own.text.as_str(), shown.text.as_str(), own.x, own.width()), ("a\u{df}v", "ASSV", shown.x, shown.width()));
+    for (at, place) in [(0, 0), (1, 1), (2, 3), (3, 4)] { assert_eq!(own.character_x(at), shown.character_x(place), "{at}"); }
+    app.search("\u{df}v");
+    assert_eq!(app.matches.len(), 1);
+    app.selection = app.matches.first().copied();
+    assert_eq!(app.selected_text(), "\u{df}v");
+}
+
 #[test]
 fn math_auto_changes_page_text_of_one_letter() {
     let italic = [(0x78, 2), (0x1d465, 4)];

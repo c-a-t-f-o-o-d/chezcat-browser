@@ -6,7 +6,7 @@ use crate::bidi;
 use crate::css::FontSettings;
 use crate::font::layout::Tag;
 use crate::font_shaping::Word as Shaped;
-use crate::text::FontSpec;
+use crate::text::{transform::{changed, Part as Change}, FontSpec};
 
 /// Neighbors of one direction from left to right, each with the place of its
 /// first character and of the one after it.
@@ -58,6 +58,14 @@ impl Formula<'_> {
         let metrics = self.metrics(style);
         let size = metrics.size;
         let color = self.color(style);
+        let (own, change) = (text, style.math.transform);
+        let shown = (change != crate::css::TextTransform::NONE).then(|| {
+            let text: Vec<char> = own.chars().collect();
+            let tongue = crate::font_shaping::capitals::Tongue::of(style.language);
+            changed(&text, &[Change { range: 0..text.len(), change, tongue, spaces: false, digits: 0 }])
+        });
+        let changed: Option<String> = shown.as_ref().map(|shown| shown.iter().map(|letter| letter.0).collect());
+        let text = changed.as_deref().unwrap_or(own);
         let characters: Vec<char> = text.chars().collect();
         let count = characters.iter().filter(|&&character| !invisible(character)).count();
         let waits = self.fonts.want(&style.font_families, &style.wanted_font(), text);
@@ -123,6 +131,10 @@ impl Formula<'_> {
             }
             places.resize(part.range.len() + 1, frame.width - left);
             frame.marks.push(Mark { ink: Ink::Letters(Letters { first: part.range.start, right: part.right, places }), x: left, y: 0.0, color: 0 });
+        }
+        if let Some(shown) = shown {
+            let count = own.chars().count();
+            for mark in &mut frame.marks { if let Ink::Letters(letters) = &mut mark.ink { letters.stand_for(&shown, count); } }
         }
         if count != 1 { frame.italic = 0.0; frame.accent = None; }
         // Text that could wrap is a block with the height of its line. All
@@ -193,6 +205,19 @@ impl Formula<'_> {
     pub(super) fn turned(&self, character: char, right: bool, style: &Style) -> char {
         if !right { return character; }
         Some(bidi::mirrored(character)).filter(|&other| other != character && self.face(style, other).is_some()).unwrap_or(character)
+    }
+}
+
+impl Letters {
+    /// The same places for the letters of a text that shows others, which come
+    /// with the places that they stand for. The text has `count` letters.
+    fn stand_for(&mut self, shown: &[(char, usize)], count: usize) {
+        let end = self.first + self.places.len() - 1;
+        let own = &shown[self.first..end];
+        let Some(first) = own.first().map(|letter| letter.1) else { return };
+        let last = shown.get(end).map_or(count, |next| next.1);
+        self.places = (first..=last).map(|at| self.places[own.partition_point(|letter| letter.1 < at)]).collect();
+        self.first = first;
     }
 }
 

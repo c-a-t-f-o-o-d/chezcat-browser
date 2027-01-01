@@ -18,6 +18,8 @@ mod places;
 mod vertical;
 #[path = "text_combine.rs"]
 mod combine;
+#[path = "text_transform.rs"]
+pub(crate) mod transform;
 pub(crate) use combine::{APART, CUT};
 
 pub(crate) const MAX_SHAPED_CHARACTERS: usize = 1_000_000;
@@ -60,6 +62,8 @@ pub struct FontSpec {
     pub scale: i32,
     /// Show the italic letters of mathematics, as text-transform: math-auto.
     math_auto: bool,
+    /// The letters that a whole text shows for its own.
+    transform: Option<(crate::css::TextTransform, Tongue)>,
     /// Whether letters may become one glyph where the font does so for looks.
     ligatures: bool,
     /// Whether all of the text is written from right to left.
@@ -222,6 +226,7 @@ impl FontSpec {
             size,
             scale: (size / 8.0).round().clamp(1.0, 16.0) as i32,
             math_auto: false,
+            transform: None,
             ligatures: true,
             rtl: false,
             split: false,
@@ -240,6 +245,13 @@ impl FontSpec {
 
     pub(crate) fn with_math_auto(mut self, math_auto: bool) -> Self {
         self.math_auto = math_auto;
+        self
+    }
+
+    /// Show other letters in lines that are shaped as a whole, such as those of
+    /// controls. Every place still counts in the letters of the text.
+    pub(crate) fn with_transform(mut self, change: crate::css::TextTransform, tongue: Tongue) -> Self {
+        self.transform = (change != crate::css::TextTransform::NONE).then_some((change, tongue));
         self
     }
 
@@ -740,10 +752,29 @@ impl FontSpec {
     /// The hyphen that shows where a line divides a word. Some fonts have only
     /// the one of keyboards.
     pub(crate) fn hyphen(&self) -> Shape {
-        self.shape(if self.primary.supports('\u{2010}') { "\u{2010}" } else { "-" })
+        self.shape_joined(if self.primary.supports('\u{2010}') { "\u{2010}" } else { "-" }, [false; 2])
     }
 
-    pub fn shape(&self, text: &str) -> Shape { self.shape_joined(text, [false; 2]) }
+    pub fn shape(&self, text: &str) -> Shape {
+        if self.transform.is_none() { return self.shape_joined(text, [false; 2]); }
+        let characters: Vec<char> = text.chars().take(MAX_SHAPED_CHARACTERS).collect();
+        self.shape_part(&characters, 0..characters.len(), &self.transformed(&characters))
+    }
+
+    pub(crate) fn transforms(&self) -> bool { self.transform.is_some() }
+
+    /// The letters that a text shows for its own, with their places in it.
+    pub(crate) fn transformed(&self, text: &[char]) -> Vec<(char, usize)> {
+        let Some((change, tongue)) = self.transform else { return text.iter().copied().zip(0..).collect() };
+        transform::changed(text, &[transform::Part { range: 0..text.len(), change, tongue, spaces: true, digits: 0 }])
+    }
+
+    /// Shape a part of a text with the letters that the whole text shows.
+    pub(crate) fn shape_part(&self, text: &[char], part: std::ops::Range<usize>, shown: &[(char, usize)]) -> Shape {
+        let own = &shown[shown.partition_point(|own| own.1 < part.start)..shown.partition_point(|own| own.1 < part.end)];
+        let places: Vec<usize> = own.iter().map(|own| own.1 - part.start).collect();
+        self.shape_joined(&own.iter().map(|own| own.0).collect::<String>(), [false; 2]).standing_for(&text[part], &places)
+    }
 
     /// Shape a part of a text. `joined` tells whether letters outside join to
     /// it, before it and after it.
@@ -937,7 +968,7 @@ impl FontSpec {
         // Joining a prefix and an ellipsis introduces a new kerning pair.
         while count > 0 {
             let joined: String = text.chars().take(count).chain(suffix.chars()).collect();
-            if self.measure(&joined) <= pixels { return joined; }
+            if if self.transform.is_some() { self.shape(&joined).width() } else { self.measure(&joined) } <= pixels { return joined; }
             count = whole(count - 1);
         }
         text.chars().take(count).chain(suffix.chars()).collect()
@@ -951,6 +982,10 @@ fn same(first: &Option<Arc<Face>>, second: &Option<Arc<Face>>) -> bool {
 impl Shape {
     #[cfg(test)]
     pub(crate) fn glyph_ids(&self) -> impl Iterator<Item = u16> + '_ { self.glyphs.iter().map(|glyph| glyph.id) }
+
+    /// The characters whose pictures it has.
+    #[cfg(test)]
+    pub(crate) fn pictures(&self) -> String { self.glyphs.iter().map(|glyph| glyph.character).collect() }
 
     /// Move each character by the space before it and all that came earlier.
     /// The space after a character belongs to its own part of the line.
@@ -991,6 +1026,28 @@ impl Shape {
 
     pub(crate) fn waiting(mut self, waits: std::collections::HashMap<char, crate::fonts::Wait>) -> Self {
         self.waits = waits;
+        self
+    }
+
+    /// The same picture for a text whose letters became these. `places` tells
+    /// for each character here which one of the text it stands for.
+    pub(crate) fn standing_for(mut self, text: &[char], places: &[usize]) -> Self {
+        let count = self.units.len().min(places.len());
+        let first = |own: usize| places[..count].partition_point(|&place| place < own);
+        let end = self.units.last().map_or(0.0, |last| last.x + last.advance);
+        let units = text.iter().enumerate().map(|(at, &character)| {
+            let own = &self.units[first(at)..first(at + 1)];
+            let x = own.first().or(self.units.get(first(at))).map_or(end, |unit| unit.x);
+            Unit { character, x, advance: own.last().map_or(0.0, |last| last.x + last.advance - x) }
+        }).collect();
+        self.positions = (0..=text.len()).map(|at| self.positions[first(at)]).collect();
+        for glyph in &mut self.glyphs {
+            let last = (glyph.first + glyph.count).min(count).saturating_sub(1);
+            let own = [glyph.first, last].map(|at| places.get(at).copied().unwrap_or(0));
+            (glyph.first, glyph.count) = (own[0], own[1] - own[0] + 1);
+        }
+        self.units = units;
+        self.non_monotonic = self.positions.windows(2).any(|pair| pair[1] < pair[0]);
         self
     }
 

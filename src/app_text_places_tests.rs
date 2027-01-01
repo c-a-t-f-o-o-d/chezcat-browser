@@ -136,6 +136,62 @@ fn hanging_signs_are_drawn_marked_and_selected_where_they_stand() {
     }
 }
 
+/// Letters that show as others are the text of the document for the pointer,
+/// marks, find, scripts and copies.
+#[test]
+fn transformed_letters_are_drawn_marked_and_selected_where_they_stand() {
+    for zoom in [0.75, 1., 1.5] {
+        for (style, fonts) in [("", true), ("text-align:justify-all;text-justify:inter-character", true), ("direction:rtl", true), ("", false), ("white-space:pre-wrap", true), ("writing-mode:vertical-rl;height:330px", true), ("writing-mode:vertical-rl;text-orientation:upright;height:330px", true)] {
+            for text in ["ofio \u{df}AV i\u{307}\u{301}o", "fi<b>\u{df}</b>o \u{5e9}\u{5dc}\u{5d5}\u{5dd} A", "\u{ff67}\u{4e2d}a 12"] {
+                for change in ["uppercase", "capitalize", "lowercase full-width full-size-kana"] {
+                    page_agrees(&format!("<p lang=lt style='width:330px;text-transform:{change};{style}'>{text}"), zoom, fonts);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn transformed_letters_have_the_picture_of_those_that_they_show() {
+    let drawn = |markup: &str, fonts: bool| app(markup, fonts).draw().pixels;
+    for fonts in [true, false] {
+        for style in ["", "letter-spacing:3px", "width:150px", "writing-mode:vertical-rl", "text-align:justify-all;text-justify:inter-character", "font-weight:700", "text-decoration:underline"] {
+            for (change, own, shown) in [("uppercase", "a\u{df}\u{fb01}v <b>v</b>a", "ASSFIV <b>V</b>A"), ("lowercase", "OFiO \u{130}", "ofio i\u{307}"), ("capitalize", "a<b>v</b> v\u{e9}", "A<b>v</b> V\u{e9}"), ("full-width", "a1 o", "\u{ff41}\u{ff11} \u{ff4f}")] {
+                let page = |change: &str, text: &str| drawn(&format!("<p style='text-transform:{change};{style}'>{text}"), fonts);
+                assert!(page(change, own) == page("none", shown), "{change} {style} {fonts}");
+                assert!(page(change, own) != page("none", own), "{change} {style} {fonts}");
+            }
+        }
+    }
+    // Controls start without it and take it from their own rules.
+    for (own, shown) in [("<button style='font:40px First;text-transform:uppercase'>a\u{df}v</button>", "<button style='font:40px First'>ASSV</button>"),
+        ("<input type=submit style='font:40px First;text-transform:uppercase' value='ofa'>", "<input type=submit style='font:40px First' value='OFA'>"),
+        ("<div style='text-transform:uppercase'><button style='font:40px First'>av</button></div>", "<div><button style='font:40px First'>av</button></div>"),
+        ("<input style='font:40px First;text-transform:uppercase' value='a\u{df}v'>", "<input style='font:40px First' value='ASSV'>"),
+        ("<textarea style='font:40px First;width:200px;height:150px;text-transform:uppercase'>a\u{df}v va\u{df}a</textarea>", "<textarea style='font:40px First;width:200px;height:150px'>ASSV VASSA</textarea>"),
+        // A word that is longer than a row has one large letter.
+        ("<textarea style='font:40px First;width:100px;height:250px;text-transform:capitalize'>vaaaaaaa va</textarea>", "<textarea style='font:40px First;width:100px;height:250px'>Vaaaaaaa Va</textarea>")] {
+        assert!(drawn(own, true) == drawn(shown, true), "{own}");
+    }
+}
+
+#[test]
+fn fields_with_transformed_letters_paint_select_and_copy_their_own() {
+    let (mut wrong, mut count) = (Vec::new(), 0);
+    for (start, end) in [("<input", ">"), ("<textarea", "></textarea>")] {
+        for zoom in [1., 1.5] {
+            for text in ["ofio \u{df}AV", "\u{fb01}a \u{5e9}\u{5dc} v", "ao\u{301}v \u{df}\u{df}"] {
+                for change in ["uppercase", "capitalize", "full-width"] {
+                    for style in ["width:500px", "width:160px", "width:500px;direction:rtl"] {
+                        count += field_agrees(&format!("{start} style='font:40px First,Second;height:140px;text-transform:{change};{style}'{end}"), text, zoom, true, &mut wrong);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty() && count > 300, "{count}, {} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// Text that runs down is the picture of ordinary text, turned, with its
 /// lines, marks and places.
 #[test]

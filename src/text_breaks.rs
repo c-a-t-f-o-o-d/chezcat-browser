@@ -14,6 +14,9 @@ const LINES: [Line; 49] = [AL, BK, CR, LF, NL, SP, ZW, WJ, GL, CM, ZWJ, OP, CL, 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Break {
     Never,
+    /// Between letters that stand for one letter of the text, which no line
+    /// divides, not even one that is too short for a word.
+    Inside,
     Allowed,
     /// Behind a soft hyphen, which shows if the line ends here.
     /// https://www.w3.org/TR/css-text-4/#hyphens-property
@@ -315,7 +318,7 @@ mod tests {
     fn show(text: &str) -> String {
         let text: Vec<char> = text.chars().collect();
         breaks(&text, &[]).into_iter().zip(text).fold(String::new(), |mut all, (at, character)| {
-            match at { Break::Never => {} Break::Allowed | Break::Hyphen => all.push('|'), Break::Forced => all.push('!') }
+            match at { Break::Never | Break::Inside => {} Break::Allowed | Break::Hyphen => all.push('|'), Break::Forced => all.push('!') }
             all.push(character);
             all
         })

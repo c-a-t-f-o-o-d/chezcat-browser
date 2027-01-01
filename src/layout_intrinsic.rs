@@ -101,7 +101,7 @@ impl Engine<'_> {
                         .saturating_add(Edge::between(Some(Edge::space(letter)), first)); }
                     line_width = line_width.saturating_add(width);
                     line_last = last;
-                    let undivided = !emergency && !breaks[1..].iter().any(|&at| at != Break::Never);
+                    let undivided = !emergency && breaks[1..].iter().all(|at| matches!(at, Break::Never | Break::Inside));
                     let mut parts = if undivided { vec![shown] } else { self.unbroken_widths(word, breaks, signs, at, style) };
                     if !undivided && signs.first() == Some(&(at, Sign::Opening)) { parts[0] = parts[0].saturating_sub(self.first_advance(word, style)); }
                     for (index, &part) in parts.iter().enumerate() {
@@ -230,7 +230,7 @@ impl Engine<'_> {
             let sign = signs.binary_search_by_key(&i, |sign| sign.0).ok().map(|at| signs[at].1);
             if character == '\t' { tabs = (tabs + 1).min(2); }
             // A line can end before this character, as after a space.
-            let divides = breaks.as_ref().is_some_and(|breaks| breaks[i] != Break::Never) && !text_breaks::blank(character);
+            let divides = breaks.as_ref().is_some_and(|breaks| !matches!(breaks[i], Break::Never | Break::Inside)) && !text_breaks::blank(character);
             ascii_word &= if breaks.is_some() { !divides && !text_breaks::blank(character) && !SEPARATORS.contains(&character) } else if bounded_wrap { collapsed_word_character(character) } else { character.is_ascii() && ascii_word_byte(character as u8) };
             // Reuse the same metrics for the existing word and placed
             // tab consumers, and retain the first tab's local prefix.
@@ -337,7 +337,8 @@ impl Engine<'_> {
                 let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
                 line = line.saturating_add(if matches!(sign, None | Some(Sign::End { always: false })) { placed_width } else { 0 });
                 let mut before = word;
-                if emergency && !hidden && (breaks.is_some() || collapsed_word_character(character)) {
+                let inside = breaks.as_ref().is_some_and(|breaks| breaks[i] == Break::Inside);
+                if emergency && !hidden && !inside && (breaks.is_some() || collapsed_word_character(character)) {
                     longest = longest.max(word);
                     before = 0;
                     let mut buffer = [0; 4];
