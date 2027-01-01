@@ -2562,8 +2562,8 @@ const TELETEX_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 20,
 };
 
-/// One registered graphic or admitted format function in the initial
-/// TeletexString transfer state. SPACE and DELETE are separate from G0.
+/// One registered graphic or control in the initial TeletexString transfer
+/// state. SPACE and DELETE are separate from G0.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TeletexFormatControl {
     Backspace,
@@ -2585,6 +2585,7 @@ pub enum TeletexInitialCharacter {
     Delete,
     Ir102(u8),
     Ir106Format(TeletexFormatControl),
+    Ir106Substitute,
     Ir107PartialLine(TeletexPartialLineControl),
 }
 
@@ -2609,6 +2610,8 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
         0x0a => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::LineFeed)),
         0x0c => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::FormFeed)),
         0x0d => Ok(TeletexInitialCharacter::Ir106Format(TeletexFormatControl::CarriageReturn)),
+        // ISO-IR 106, pages 2-3: SUB marks a character received in error.
+        0x1a => Ok(TeletexInitialCharacter::Ir106Substitute),
         // ISO-IR 107, pages 2-3: PLD and PLU have a same-line pairing rule.
         0x8b => Ok(TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Down)),
         0x8c => Ok(TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Up)),
@@ -2656,8 +2659,8 @@ fn validate_teletex_partial_lines(
     Ok(())
 }
 
-/// Encode source-established initial G0 graphics and nonshifting C0 format
-/// controls. The T61String alias names the same ASN.1 type; this candidate
+/// Encode source-established initial G0 graphics and nonshifting C0 controls.
+/// The T61String alias names the same ASN.1 type; this candidate
 /// does not admit schema values.
 pub fn encode_teletex_initial_candidate(
     value: &TeletexInitialCandidate,
@@ -2680,6 +2683,7 @@ pub fn encode_teletex_initial_candidate(
                 TeletexFormatControl::FormFeed => 0x0c,
                 TeletexFormatControl::CarriageReturn => 0x0d,
             },
+            TeletexInitialCharacter::Ir106Substitute => 0x1a,
             TeletexInitialCharacter::Ir107PartialLine(control) => match control {
                 TeletexPartialLineControl::Down => 0x8b,
                 TeletexPartialLineControl::Up => 0x8c,
@@ -4598,6 +4602,36 @@ mod tests {
         let frame = encode_teletex_initial_candidate(&value).unwrap();
         assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
         assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_keeps_ir106_substitute_identity() {
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir102(b'A'),
+            TeletexInitialCharacter::Ir106Substitute,
+            TeletexInitialCharacter::Ir102(b'B'),
+        ] };
+        let frame = [0x14, 3, b'A', 0x1a, b'B'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+
+        let repeated = TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Ir106Substitute; 128]
+        };
+        let frame = encode_teletex_initial_candidate(&repeated).unwrap();
+        assert_eq!(&frame[..4], &[0x14, 0x81, 0x80, 0x1a]);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), repeated);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_keeps_other_ir106_refusals_after_substitute() {
+        for byte in [0x09, 0x0b, 0x0e, 0x0f, 0x19, 0x1b, 0x1c] {
+            assert!(decode_teletex_initial_candidate(&[0x14, 1, byte]).is_err(),
+                "admitted unresolved control {byte:#x}");
+        }
+        assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Ir102(0x1a)]
+        }).is_err());
     }
 
     #[test]
