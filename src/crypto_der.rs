@@ -2619,7 +2619,7 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
         0x7f => Ok(TeletexInitialCharacter::Delete),
         // ISO-IR 102, pages 3, 4 and 6: these three positions carry a
         // T.61 qualification, so this candidate cannot establish admission.
-        0x22 | 0x24 | 0x5f => Err(TeletexInitialError::ConditionalCharacter(byte)),
+        0x23 | 0x24 | 0x5f => Err(TeletexInitialError::ConditionalCharacter(byte)),
         // Six positions in the registered 94-position chart have no character.
         0x5c | 0x5e | 0x60 | 0x7b | 0x7d | 0x7e =>
             Err(TeletexInitialError::Invalid("Unassigned ISO-IR 102 position.".into())),
@@ -4527,7 +4527,7 @@ mod tests {
         assert_eq!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
             characters: vec![] }).unwrap(), [0x14, 0]);
         for byte in 0x21..=0x7e {
-            if matches!(byte, 0x22 | 0x24 | 0x5f | 0x5c | 0x5e | 0x60 | 0x7b | 0x7d | 0x7e) {
+            if matches!(byte, 0x23 | 0x24 | 0x5f | 0x5c | 0x5e | 0x60 | 0x7b | 0x7d | 0x7e) {
                 continue;
             }
             let character = TeletexInitialCharacter::Ir102(byte);
@@ -4539,7 +4539,7 @@ mod tests {
 
     #[test]
     fn teletex_initial_candidate_refuses_unresolved_and_unassigned_positions() {
-        for byte in [0x22, 0x24, 0x5f] {
+        for byte in [0x23, 0x24, 0x5f] {
             let frame = [0x14, 1, byte];
             assert_eq!(decode_teletex_initial_candidate(&frame),
                 Err(TeletexInitialError::ConditionalCharacter(byte)));
@@ -4553,6 +4553,23 @@ mod tests {
         }
         assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
             characters: vec![TeletexInitialCharacter::Ir102(b' ')] }).is_err());
+    }
+
+    #[test]
+    fn teletex_initial_candidate_distinguishes_quotation_and_number_sign() {
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir102(b'A'),
+            TeletexInitialCharacter::Ir102(b'"'),
+            TeletexInitialCharacter::Ir102(b'B'),
+        ] };
+        let frame = [0x14, 3, b'A', b'"', b'B'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, b'#']),
+            Err(TeletexInitialError::ConditionalCharacter(b'#')));
+        assert_eq!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Ir102(b'#')]
+        }), Err(TeletexInitialError::ConditionalCharacter(b'#')));
     }
 
     #[test]
