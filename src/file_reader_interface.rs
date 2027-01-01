@@ -354,7 +354,7 @@ impl Runtime {
     }
 
     pub(crate) fn define_file_reader_interface(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let parent = self.native_constructor_prototypes[&(window, "EventTarget")];
             let parent_constructor = self.get_property(parent, "constructor")?;
@@ -403,7 +403,7 @@ impl Runtime {
             self.global_attributes.insert(INTERFACE.into(), (false, true, true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 }

@@ -172,7 +172,7 @@ impl Runtime {
 
     pub(super) fn materialize_native_property(&mut self, owner: usize, name: &str) -> Result<(), Fault> {
         let Some(StoredValue::DeferredNative(index)) = self.object(owner)?.properties.get(name).map(|property| &property.value) else { return Ok(()); };
-        let function = self.materialize_native_identity(*index)?;
+        let function = self.materialize_native_identity_for(owner, *index)?;
         // Preserve descriptor flags/order when realizing a conceptual data value.
         self.objects[owner].properties.get_mut(name).unwrap().value = StoredValue::Value(Value::Function(function));
         Ok(())
@@ -180,9 +180,17 @@ impl Runtime {
 
     pub(super) fn materialize_native_symbol(&mut self,owner:usize,key:usize)->Result<(),Fault>{
         let Some(StoredValue::DeferredNative(index))=self.object(owner)?.symbol_properties.get(&key).map(|p|&p.value)else{return Ok(())};
-        let function=self.materialize_native_identity(*index)?;
+        let function = self.materialize_native_identity_for(owner, *index)?;
         self.objects[owner].symbol_properties.get_mut(&key).unwrap().value=StoredValue::Value(Value::Function(function));
         Ok(())
+    }
+
+    /// Only the caller may hold the owner, for example while it reads a property.
+    fn materialize_native_identity_for(&mut self, owner: usize, index: usize) -> Result<usize, Fault> {
+        let marker = self.root_marker();
+        let result = self.push_transient_value(&Value::Object(owner)).and_then(|()| self.materialize_native_identity(index));
+        self.restore_root_marker(marker);
+        result
     }
 
     fn materialize_native_identity(&mut self,index:usize)->Result<usize,Fault>{

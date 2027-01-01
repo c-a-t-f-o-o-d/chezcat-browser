@@ -1531,7 +1531,8 @@ impl Runtime {
                     let mut add = |edge| graph.add(edge);
                     meter.charge(16 + match &self.functions[id] { Function::Bound(bound) => bound.reachability_cost(), _ => 0 })?;
                     let Some(&properties) = self.function_properties.get(id) else { add(Edge::Object(usize::MAX)); continue; };
-                    add(Edge::Object(properties));
+                    // A function that is being made has none at its first allocation.
+                    if properties != usize::MAX { add(Edge::Object(properties)); }
                     match &self.functions[id] {
                         Function::Script { environment, lexical_this, lexical_invocation, home_object, .. } => {
                             add(Edge::Environment(*environment));

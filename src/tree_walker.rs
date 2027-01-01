@@ -159,9 +159,9 @@ impl Arena {
 
 impl Runtime {
     pub(crate) fn define_tree_walker(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = self.define_tree_walker_interfaces(window);
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 

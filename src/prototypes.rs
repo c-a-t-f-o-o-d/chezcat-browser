@@ -256,9 +256,9 @@ impl Runtime {
     ) -> Result<(), Fault> {
         // Every factory enters here, including deferred native materialization.
         // Parallel function metadata is incomplete until initialization finishes.
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = self.initialize_function_properties_unpublished(allocation, name, length, constructible);
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 

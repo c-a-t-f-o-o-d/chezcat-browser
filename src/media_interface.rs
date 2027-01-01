@@ -16,7 +16,7 @@ impl Runtime {
     }
 
     pub fn define_media_interfaces(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let mut parent=*self.native_constructor_prototypes.get(&(window,"HTMLElement"))
                 .ok_or_else(||Fault::new("Media interfaces require the canonical HTMLElement interface."))?;
@@ -98,7 +98,7 @@ impl Runtime {
             self.global_attributes.insert("Audio".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 }

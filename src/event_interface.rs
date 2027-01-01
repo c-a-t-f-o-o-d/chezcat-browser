@@ -25,9 +25,9 @@ impl Runtime {
     }
 
     pub(crate) fn define_time_event_interface(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = self.define_described_interface(window, "TimeEvent", "Event");
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map(|_| ()).map_err(Fault::display)
     }
 
@@ -53,7 +53,7 @@ impl Runtime {
         &mut self, window: u32, interface: &'static str,
         fields: &[(&'static str, &'static str, Option<&'static str>)],
     ) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let parent = *self.native_constructor_prototypes.get(&(window, "Event"))
                 .ok_or_else(|| Fault::new(format!("{interface} requires the canonical Event interface.")))?;
@@ -73,7 +73,7 @@ impl Runtime {
             self.global_attributes.insert(interface.into(), (false, true, true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 }
@@ -111,7 +111,7 @@ impl Runtime {
     }
 
     pub fn define_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let allocation=self.allocate_host_function_with_length(window,"Event",1).map_err(Fault::new)?;
             if let Some(Function::Host {constructible,..})=self.functions.get_mut(allocation.id) {
@@ -156,12 +156,12 @@ impl Runtime {
             self.global_attributes.insert("Event".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub fn define_custom_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"Event"))
                 .ok_or_else(||Fault::new("CustomEvent requires the canonical Event interface."))?;
@@ -189,12 +189,12 @@ impl Runtime {
             self.global_attributes.insert("CustomEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub fn define_ui_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"Event"))
                 .ok_or_else(||Fault::new("UIEvent requires the canonical Event interface."))?;
@@ -224,12 +224,12 @@ impl Runtime {
             self.global_attributes.insert("UIEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub fn define_mouse_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"UIEvent"))
                 .ok_or_else(||Fault::new("MouseEvent requires the canonical UIEvent interface."))?;
@@ -272,12 +272,12 @@ impl Runtime {
             self.global_attributes.insert("MouseEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
     pub fn define_keyboard_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"UIEvent"))
                 .ok_or_else(||Fault::new("KeyboardEvent requires the canonical UIEvent interface."))?;
@@ -315,11 +315,11 @@ impl Runtime {
             self.global_attributes.insert("KeyboardEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);result.map_err(Fault::display)
+        self.release_hold(marker);result.map_err(Fault::display)
     }
 
     pub fn define_focus_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"UIEvent"))
                 .ok_or_else(||Fault::new("FocusEvent requires the canonical UIEvent interface."))?;
@@ -341,11 +341,11 @@ impl Runtime {
             self.global_attributes.insert("FocusEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);result.map_err(Fault::display)
+        self.release_hold(marker);result.map_err(Fault::display)
     }
 
     pub fn define_progress_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"Event"))
                 .ok_or_else(||Fault::new("ProgressEvent requires the canonical Event interface."))?;
@@ -369,11 +369,11 @@ impl Runtime {
             self.global_attributes.insert("ProgressEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);result.map_err(Fault::display)
+        self.release_hold(marker);result.map_err(Fault::display)
     }
 
     pub fn define_wheel_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"MouseEvent"))
                 .ok_or_else(||Fault::new("WheelEvent requires the canonical MouseEvent interface."))?;
@@ -400,11 +400,11 @@ impl Runtime {
             self.global_attributes.insert("WheelEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);result.map_err(Fault::display)
+        self.release_hold(marker);result.map_err(Fault::display)
     }
 
     pub fn define_error_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"Event"))
                 .ok_or_else(||Fault::new("ErrorEvent requires the canonical Event interface."))?;
@@ -428,11 +428,11 @@ impl Runtime {
             self.global_attributes.insert("ErrorEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);result.map_err(Fault::display)
+        self.release_hold(marker);result.map_err(Fault::display)
     }
 
     pub fn define_animation_event_interface(&mut self,window:u32)->Result<(),String> {
-        let marker=self.inhibit_transient_collection();
+        let marker=self.hold_from_here();
         let result=(|| {
             let parent=*self.native_constructor_prototypes.get(&(window,"Event"))
                 .ok_or_else(||Fault::new("AnimationEvent requires the canonical Event interface."))?;
@@ -456,7 +456,7 @@ impl Runtime {
             self.global_attributes.insert("AnimationEvent".into(),(false,true,true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);result.map_err(Fault::display)
+        self.release_hold(marker);result.map_err(Fault::display)
     }
 
     pub(super) fn event_unforgeable(&mut self,object:usize,owner:u32)->Result<(),Fault> {

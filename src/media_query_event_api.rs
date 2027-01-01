@@ -32,7 +32,7 @@ pub(super) static INTERFACE: Interface<Objects> = Interface {
 
 impl Runtime {
     pub(crate) fn define_media_query_event_interface(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             let parent = *self.native_constructor_prototypes.get(&(window, "Event")).ok_or_else(|| Fault::new("The Event interface is missing."))?;
             let Value::Function(parent_constructor) = *self.objects[parent].properties["constructor"].value.as_value()? else {
@@ -47,7 +47,7 @@ impl Runtime {
             self.global_attributes.insert(NAME.into(), (false, true, true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 

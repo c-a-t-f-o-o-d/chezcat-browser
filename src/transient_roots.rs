@@ -63,6 +63,10 @@ pub(super) struct Marker {
 // statement recursion must retain the existing one-MiB native-stack boundary.
 pub(super) struct RootMarker(usize);
 
+/// The start of a hold on new objects, for `release_hold`.
+#[must_use]
+pub(super) struct Hold { outer: Option<u64>, roots: RootMarker }
+
 impl Runtime {
     fn environment_index_bytes(&self) -> usize {
         self.environment_root_objects.as_ref()
@@ -166,11 +170,24 @@ impl Runtime {
     /// native work that builds several objects before one of them is reachable.
     /// It must not run author code, which can create any number of objects.
     pub(super) fn hold_new_objects<T>(&mut self, action: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.transient_roots.held_from;
-        self.transient_roots.held_from = outer.or(Some(self.objects.created()));
+        let hold = self.hold_from_here();
         let result = action(self);
-        self.transient_roots.held_from = outer;
+        self.release_hold(hold);
         result
+    }
+
+    /// The same for work that is not one closure. What the work has registered
+    /// as roots ends with the hold. Values that are older than the hold and that
+    /// nothing else keeps have to be registered.
+    pub(super) fn hold_from_here(&mut self) -> Hold {
+        let hold = Hold { outer: self.transient_roots.held_from, roots: self.root_marker() };
+        self.transient_roots.held_from = hold.outer.or(Some(self.objects.created()));
+        hold
+    }
+
+    pub(super) fn release_hold(&mut self, hold: Hold) {
+        self.transient_roots.held_from = hold.outer;
+        self.restore_root_marker(hold.roots);
     }
 
     /// Collect because a new object needs a slot.

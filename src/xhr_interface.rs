@@ -111,7 +111,7 @@ impl Runtime {
         Ok(Value::Function(allocation.id))
     }
     pub(crate) fn define_xhr_interfaces(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             for (name, parent, constructible) in [
                 ("XMLHttpRequestEventTarget", "EventTarget", false),
@@ -251,7 +251,7 @@ impl Runtime {
             }
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
     fn request_fault(&mut self, error: Error) -> Result<Fault, Fault> {

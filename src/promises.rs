@@ -3540,9 +3540,9 @@ Promise.resolve(4).then(function(){return 5;});queueMicrotask(function(){jobHits
                 let id = *runtime.object_assigned_closures.iter().next().unwrap();
                 runtime.retire_proven_inactive_candidate(id).unwrap();
             }
+            runtime.fill_object_slots(0);
             let before = (runtime.functions.len(), runtime.function_arena.occupied, runtime.value_bytes, runtime.function_arena.script_created);
             let closure = Closure::FinallyValue { value: Value::String("retained".into()), rejection: None };
-            runtime.limits.heap.objects = runtime.objects.len();
             assert!(runtime.promise_function(closure).is_err());
             assert_eq!((runtime.functions.len(), runtime.function_arena.occupied, runtime.function_arena.script_created), (before.0, before.1, before.3));
             assert_eq!(runtime.value_bytes, before.2);

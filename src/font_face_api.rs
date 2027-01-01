@@ -260,7 +260,7 @@ impl Runtime {
 
     /// The set and its events, whose objects are native ones.
     pub(crate) fn define_font_face_set_interfaces(&mut self, window: u32) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
             self.define_described_interface(window, "FontFaceSet", "EventTarget")?;
             let parent = *self.native_constructor_prototypes.get(&(window, "Event")).ok_or_else(|| Fault::new("The Event interface is missing."))?;
@@ -276,7 +276,7 @@ impl Runtime {
             self.global_attributes.insert(EVENT.into(), (false, true, true));
             Ok(())
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 

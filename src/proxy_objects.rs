@@ -98,8 +98,9 @@ impl Runtime {
     }
 
     pub(super) fn new_revocable_proxy(&mut self, args: &[Value]) -> Result<Value, Fault> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = (|| {
+            for value in args.iter().take(2) { self.push_transient_value(value)?; }
             let proxy = self.new_ordinary_proxy(args.first().unwrap_or(&Value::Undefined), args.get(1).unwrap_or(&Value::Undefined))?;
             let Value::Object(id) = proxy else { unreachable!() };
             let revoke = self.native_function(Builtin::ProxyRevoke(Some(id)), "")?;
@@ -108,7 +109,7 @@ impl Runtime {
             self.store_property(result, "revoke".into(), revoke, Some((true, true, true)))?;
             Ok(Value::Object(result))
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 

@@ -166,7 +166,7 @@ impl Runtime {
             return Ok(());
         }
         if self.crypto_key_constructor.is_none() {
-            let marker = self.inhibit_transient_collection_for("crypto-key-interface");
+            let marker = self.hold_from_here();
             let result = (|| {
                 let allocation = self.allocate_host_function_with_length(window, "CryptoKey", 0).map_err(Fault::new)?;
                 if let Some(Function::Host { constructible, illegal_interface_constructor, .. }) =
@@ -192,7 +192,7 @@ impl Runtime {
                 self.crypto_key_constructor = Some(allocation.id);
                 Ok::<(), Fault>(())
             })();
-            self.restore_transient_marker(marker);
+            self.release_hold(marker);
             result.map_err(Fault::display)?;
         }
         if !self.environment(self.global_environment).bindings.contains_key("CryptoKey") {
@@ -218,7 +218,7 @@ impl Runtime {
             Field::Type => self.checked_value(Value::String("secret".into())),
             Field::Extractable => Ok(Value::Bool(extractable)),
             Field::Algorithm => {
-                let marker = self.inhibit_transient_collection_for("crypto-key-algorithm-getter");
+                let marker = self.hold_from_here();
                 let result = (|| {
                     let algorithm = self.new_object(None)?;
                     match algorithm_kind {
@@ -240,7 +240,7 @@ impl Runtime {
                     }
                     Ok(Value::Object(algorithm))
                 })();
-                self.restore_transient_marker(marker);
+                self.release_hold(marker);
                 result
             }
             Field::Usages => {
@@ -637,7 +637,7 @@ impl Runtime {
         }
         // The key object is unpublished until Promise settlement.
         // Do not let pressure-driven plain-object retirement recycle their IDs.
-        let marker = self.inhibit_transient_collection_for("crypto-key-construction");
+        let marker = self.hold_from_here();
         let result = (|| {
             let id = self.new_object(None)?;
             let prototype = *self.native_constructor_prototypes.get(&(self.browser_global.ok_or_else(|| Fault::new("Browser global unavailable."))?.0, "CryptoKey"))
@@ -650,7 +650,7 @@ impl Runtime {
             self.objects[id].crypto_key = Some(key);
             Ok(Value::Object(id))
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
     fn hmac_generate(&mut self, args: &[Value], host: &mut dyn Host) -> Result<Value, Fault> {
@@ -749,8 +749,9 @@ impl Runtime {
         }
         if format == "jwk" { return self.hmac_export_jwk(id); }
         let length = key.bytes.len();
-        let marker = self.inhibit_transient_collection_for("crypto-key-export");
+        let marker = self.hold_from_here();
         let result = (|| {
+            self.push_transient_value(&Value::Object(id))?;
             let output = self.new_buffer(length)?;
             for index in 0..length {
                 let byte = self.object(id)?.crypto_key.as_ref().ok_or_else(|| Fault::new("HMAC key retired during export."))?.bytes[index];
@@ -758,7 +759,7 @@ impl Runtime {
             }
             Ok(Value::Object(output))
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 
@@ -774,7 +775,7 @@ impl Runtime {
         }};
         self.work(length)?;
         let encoded = jwk_encode(&self.object(id)?.crypto_key.as_ref().unwrap().bytes).map_err(Fault::new)?;
-        let marker = self.inhibit_transient_collection_for("crypto-key-jwk-export");
+        let marker = self.hold_from_here();
         let result = (|| {
             let object = self.new_object(None)?;
             let mut names = Vec::new();
@@ -790,7 +791,7 @@ impl Runtime {
             self.store_property(object, "ext".into(), Value::Bool(extractable), Some((true, true, true)))?;
             Ok(Value::Object(object))
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 
@@ -800,7 +801,7 @@ impl Runtime {
         let (usages, extractable, length) = (key.usages, key.extractable, key.bytes.len());
         self.work(length)?;
         let encoded = jwk_encode(&self.object(id)?.crypto_key.as_ref().unwrap().bytes).map_err(Fault::new)?;
-        let marker = self.inhibit_transient_collection_for("crypto-key-jwk-export");
+        let marker = self.hold_from_here();
         let result = (|| {
             let object = self.new_object(None)?;
             let mut names = Vec::new();
@@ -814,7 +815,7 @@ impl Runtime {
             self.store_property(object, "ext".into(), Value::Bool(extractable), Some((true, true, true)))?;
             Ok(Value::Object(object))
         })();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result
     }
 
@@ -1291,9 +1292,16 @@ impl Runtime {
             "unwrapKey" => self.aes_gcm_unwrap_key(args, host),
             _ => unreachable!(),
         };
-        let marker = self.inhibit_transient_collection_for("crypto-key-promise");
-        let promise = self.promise_from_native_result(result);
-        self.restore_transient_marker(marker);
+        let marker = self.hold_from_here();
+        let kept = match &result {
+            Ok(value) => self.push_transient_value(value),
+            Err(fault) => match fault.exception.as_deref() {
+                Some(super::Exception::Value(value)) => self.push_transient_value(value),
+                _ => Ok(()),
+            },
+        };
+        let promise = kept.and_then(|()| self.promise_from_native_result(result));
+        self.release_hold(marker);
         promise
     }
 }

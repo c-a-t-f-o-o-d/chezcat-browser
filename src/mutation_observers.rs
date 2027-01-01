@@ -154,9 +154,9 @@ fn attribute_operation_input<'a>(method: &str, args: &'a [Value]) -> Option<Nati
 
 impl Runtime {
     pub(crate) fn define_mutation_observers(&mut self) -> Result<(), String> {
-        let marker = self.inhibit_transient_collection();
+        let marker = self.hold_from_here();
         let result = self.define_mutation_observer_interfaces();
-        self.restore_transient_marker(marker);
+        self.release_hold(marker);
         result.map_err(Fault::display)
     }
 
