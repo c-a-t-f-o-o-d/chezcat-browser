@@ -29,6 +29,6 @@ fn generic_document_saved_child_factory_origin_precedes_author_conversion(){
 }
 
 #[test]
-fn generic_document_native_subclass_remains_explicitly_unsupported(){
- let(mut doc,mut forms,mut page)=fixture();let before=(doc.nodes.len(),page.state.dom_commits);assert_eq!(page.console_eval(&mut doc,&mut forms,"class Derived extends Document{};new Derived();").errors,1);assert!(page.report().contains("class base is not implemented"),"{}",page.report());assert_eq!((doc.nodes.len(),page.state.dom_commits),before);run(&mut doc,&mut forms,&mut page,"var ordinary=new Document();if(ordinary instanceof XMLDocument||ordinary.nodeType!==9)throw 'ordinary constructor remains usable';");
+fn generic_document_native_subclass_is_a_document_with_its_own_prototype(){
+ let(mut doc,mut forms,mut page)=fixture();let before=(doc.nodes.len(),page.state.dom_commits);run(&mut doc,&mut forms,&mut page,"class Derived extends Document{};var derived=new Derived();if(Object.getPrototypeOf(derived)!==Derived.prototype||!(derived instanceof Document)||derived.nodeType!==9)throw 'derived';");assert_eq!((doc.nodes.len(),page.state.dom_commits),before);run(&mut doc,&mut forms,&mut page,"var ordinary=new Document();if(ordinary instanceof XMLDocument||ordinary.nodeType!==9)throw 'ordinary constructor remains usable';");
 }

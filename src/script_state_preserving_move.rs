@@ -40,7 +40,6 @@ impl Bridge<'_>{
    if self.tree_walker_node_type(*node)==Some(1){
     let element=if parent==DOCUMENT{self.doc.nodes[0].children.iter().any(|&n|matches!(self.doc.nodes[n].kind,NodeKind::Element{..}))}else{self.inert_children(parent).unwrap().iter().any(|&n|self.inert_node_type(n)==Some(1))};if element{return Err(hierarchy());}
    }
-   if parent==DOCUMENT{return Err(("NotSupportedError","Displayed Document moving steps are not implemented.".into()));}
   }
   if self.state_move_parent(*node).is_none(){return Err(hierarchy());}
   if self.inert_mutation_receiver(parent){return self.validate_inert_mutation(parent,"insertBefore",&adjusted);}
@@ -50,7 +49,7 @@ impl Bridge<'_>{
   self.validate_state_preserving_move(parent,args).map_err(|(_,message)|message)?;
   let adjusted=self.state_move_arguments(args)?;
   if self.inert_mutation_receiver(parent){self.mutate_inert_children(parent,parent_node_interface::MOVE,&adjusted)?;return Ok(Value::Undefined);}
-  let Value::Host(handle)=adjusted[0]else{unreachable!()};let child=node_index(handle).ok_or("Native moving node index unavailable.")?;let parent=node_index(parent).ok_or("Native move parent index unavailable.")?;
+  let Value::Host(handle)=adjusted[0]else{unreachable!()};let child=node_index(handle).ok_or("Native moving node index unavailable.")?;let parent=self.changed_parent(parent).ok_or("Native move parent index unavailable.")?;
   let old=self.doc.nodes.parent(child).ok_or("Native move old parent unavailable.")?;
   self.text_child_mutation_ancestors(parent,child)?;self.text_child_mutation_ancestors(old,child)?;
   let descendants=self.checked_mutation_subtree(child,false,false)?;

@@ -143,7 +143,7 @@ impl Bridge<'_> {
     }
 
     fn publish_parsed_document(
-        &mut self, mut parsed: Document, url: String, roots: Roots,
+        &mut self, parsed: Document, url: String, roots: Roots,
         doctype_position: Option<usize>, count: usize,
     ) -> Result<Value, String> {
         if count != parsed_document_entries(&parsed.nodes)? || count > self.inert_remaining_entries() {
@@ -209,7 +209,7 @@ impl Bridge<'_> {
         let mut generated = Vec::new();
         generated.try_reserve_exact(parsed.nodes.len()-1).map_err(|_|"Cannot reserve parsed source nodes.")?;
         let document_children = children_for(&parsed.nodes[0].children)?;
-        let mut payload = url.capacity().checked_add(parsed.title.capacity())
+        let mut payload = Some(url.capacity())
             .and_then(|bytes|bytes.checked_add(document_children.capacity()*size_of::<u32>()))
             .ok_or("Parsed document payload overflow.")?;
         entries.push(Entry::Node(InertNode {
@@ -219,7 +219,6 @@ impl Bridge<'_> {
                 origin:WINDOW, allow_declarative_shadow_roots:false,
                 implementation, doctype:doctype_position.map(handle), url, base_url_override:None,
                 html:html.map(handle), head:head.map(handle), body:body.map(handle),
-                title:std::mem::take(&mut parsed.title),
             }), owner:document, parent:None, children:document_children,
         }));
         entries.push(Entry::Implementation);
@@ -287,7 +286,7 @@ mod tests {
     #[test]
     fn domparser_node_identity_exact_owned_capacities_joint_backing_and_projected_parent_records(){
         let(mut doc,mut forms,mut page)=identity_fixture();let mut b=Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state};let(parsed,dtype,roots)=identity_source();let count=parsed.nodes.len()+1;let before=(b.state.retained,b.template_import_backing(),b.state.inert_documents.generated.len());let Value::Host(owner)=b.publish_parsed_document(parsed,"https://parsed-storage.test/source".into(),roots,dtype,count).unwrap()else{panic!("real parsed document")};
-        let mut payload=0usize;let mut pending=vec![owner];let mut native=false;while let Some(handle)=pending.pop(){let node=b.state.inert_documents.node(handle).unwrap();assert_eq!(node.owner,owner);payload+=node.children.capacity()*size_of::<u32>();if let Kind::Document(record)=&node.kind{payload+=record.url.capacity()+record.title.capacity();assert_eq!(record.implementation,owner+1);assert!(record.html.is_some()&&record.doctype.is_some());}for &child in &node.children{assert_eq!(b.state.inert_documents.node(child).unwrap().parent,Some(handle));pending.push(child);}native|=node_index(handle).is_some();}
+        let mut payload=0usize;let mut pending=vec![owner];let mut native=false;while let Some(handle)=pending.pop(){let node=b.state.inert_documents.node(handle).unwrap();assert_eq!(node.owner,owner);payload+=node.children.capacity()*size_of::<u32>();if let Kind::Document(record)=&node.kind{payload+=record.url.capacity();assert_eq!(record.implementation,owner+1);assert!(record.html.is_some()&&record.doctype.is_some());}for &child in &node.children{assert_eq!(b.state.inert_documents.node(child).unwrap().parent,Some(handle));pending.push(child);}native|=node_index(handle).is_some();}
         let mut widened=false;for source in b.state.inert_documents.generated.iter().skip(before.2){payload+=node_bytes(&source.node)+size_of::<Node>()+2*size_of::<usize>();if let NodeKind::Element{tag,href,..}=&source.node.kind{payload+=tag.capacity()+href.as_ref().map_or(0,String::capacity);if tag=="a"{assert!(tag.capacity()>tag.len()&&href.as_ref().unwrap().capacity()>href.as_ref().unwrap().len());widened=true;}}}assert!(native&&widened);assert_eq!(b.state.retained-before.0,payload+b.template_import_backing()-before.1);
     }
     #[test]

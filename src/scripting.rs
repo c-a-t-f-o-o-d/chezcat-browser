@@ -5478,8 +5478,7 @@ impl Host for Bridge<'_> {
         if self.class_list_receiver(object){return Some(WINDOW);}
         if self.attr_receiver(object){return Some(WINDOW);}
         if self.character_data_author_receiver(object) {return Some(WINDOW);}
-        if self.inert_node_type(object)==Some(11) {return Some(WINDOW);}
-        if self.inert_node_type(object)==Some(1){return Some(WINDOW);}
+        if matches!(self.inert_node_type(object),Some(1|9|11)) {return Some(WINDOW);}
         if self.named_map_receiver(object){return Some(WINDOW);}
         if let Some(window)=self.collection_owner_window(object){return Some(window);}
         if self.inert_adopted_node(object) && self.inert_interface(object)
@@ -5515,7 +5514,7 @@ impl Host for Bridge<'_> {
             || self.processing_instruction_receiver(object) || self.doctype_receiver(object)
     }
     fn mutable_native_wrapper_prototype(&self, object: u32) -> bool {
-        self.fragment_receiver(object) || self.inert_node_type(object)==Some(11)
+        self.fragment_receiver(object) || matches!(self.inert_node_type(object),Some(9|11))
             || self.element_expando_receiver(object)
                 && matches!(self.concrete_html_interface(object), Some("HTMLElement" | "HTMLTemplateElement"))
             || self.ordinary_event_owner(object).is_some()
@@ -6601,7 +6600,7 @@ impl Host for Bridge<'_> {
             ||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItem"|"removeNamedItem")&&index==0||matches!(name,"getNamedItemNS"|"removeNamedItemNS")&&index==1)
             ||index==0&&(script_attr::factory_operation(method)==Some(true)||method=="createAttributeNS"||script_named_map::operation(method).is_some_and(|name|matches!(name,"getNamedItemNS"|"removeNamedItemNS")))
             ||index==0&&matches!(method,CREATE_CDATA_SECTION|script_inert_documents::parser::PARSE)
-            ||index==0&&method==xml_documents::CREATE
+            ||index==0&&matches!(method,xml_documents::CREATE|script_inert_documents::CREATE)
             ||index==0&&(element_names::namespace_method(method)||method=="isDefaultNamespace"&&self.namespace_receiver(object))
             ||index==0&&method=="createElementNS"&&(object==DOCUMENT||self.inert_document(object))
             ||index<3&&method==script_inert_documents::CREATE_DOCTYPE&&self.inert_implementation(object)
@@ -6935,7 +6934,7 @@ impl Host for Bridge<'_> {
         if method=="dispatchEvent"&&self.dispatch_receiver(object){return Some(1);}
         if object==DOCUMENT && matches!(method,"createAttributeNS"|"createElementNS") {return Some(2);}
         if object==DOCUMENT && method=="createAttribute" || self.attr_element_receiver(object)&&matches!(method,"setAttributeNode"|"setAttributeNodeNS") {return Some(1);}
-        if node_index(object).is_some() && method == "replaceChild" { return Some(2); }
+        if (object == DOCUMENT || node_index(object).is_some()) && method == "replaceChild" { return Some(2); }
         if object == HISTORY { return script_history::history_method_length(method); }
         if method == "scrollIntoView" && self.class_list_element_receiver(object) { return Some(0); }
         if matches!(method, "scrollTo" | "scrollBy") && self.class_list_element_receiver(object) { return Some(1); }
@@ -7236,7 +7235,7 @@ impl Host for Bridge<'_> {
     fn xml_text(&mut self, node: u32) -> Result<Value, String> { self.serialize_xml(node, script_inert_documents::xml_markup::Part::Whole) }
     fn parent_insertion_validity(&self,parent:u32,node:u32)->Result<(),(&'static str,String)>{
         self.native_node_access(parent)?;self.native_node_access(node)?;
-        if !matches!(self.tree_walker_node_type(node),Some(1|3|4|7|8|11))&&!(self.inert_document_children_receiver(parent)&&self.tree_walker_node_type(node)==Some(10)){return Err(("HierarchyRequestError","This Node cannot be inserted into this parent.".into()));}
+        if !matches!(self.tree_walker_node_type(node),Some(1|3|4|7|8|11))&&!((parent==DOCUMENT||self.inert_document_children_receiver(parent))&&self.tree_walker_node_type(node)==Some(10)){return Err(("HierarchyRequestError","This Node cannot be inserted into this parent.".into()));}
         if self.inert_mutation_receiver(parent){return self.parent_inert_insertion_cycle(parent,node);}
         let mut ancestor=node_index(parent);
         for _ in 0..=self.doc.nodes.len(){let Some(at)=ancestor else{break;};if node_handle(at)==node{return Err(("HierarchyRequestError","Insertion would create a cycle.".into()));}ancestor=self.doc.nodes.parent(at);}
@@ -7399,7 +7398,7 @@ impl Host for Bridge<'_> {
         if object == LOCATION && matches!(method, "assign" | "replace") {
             return 1;
         }
-        if node_index(object).is_some() && matches!(method, "insertBefore" | "replaceChild") {
+        if (object == DOCUMENT || node_index(object).is_some()) && matches!(method, "insertBefore" | "replaceChild") {
             2
         } else if (object == DOCUMENT || node_index(object).is_some() || matches!(self.inert_node_type(object),Some(1|9|11)))
             && matches!(
@@ -7411,7 +7410,7 @@ impl Host for Bridge<'_> {
                     method,
                     "getElementById" | "createElement" | "createTextNode" | "createComment"
                 )
-            || node_index(object).is_some()
+            || (object == DOCUMENT || node_index(object).is_some())
                 && matches!(
                     method,
                     "appendChild"
@@ -8553,8 +8552,8 @@ impl Host for Bridge<'_> {
                     || method=="replaceChild" && self.inert_replace_receiver(receiver)
                     || matches!(method,"appendChild"|"insertBefore"|"removeChild") && self.inert_mutation_receiver(receiver);
             }
-            let parent=|handle|node_index(handle).is_some_and(|node|self.dom_accessible(node)
-                && matches!(self.doc.nodes[node].kind,NodeKind::Element {..}|NodeKind::DocumentFragment));
+            let parent=|handle|self.changed_parent(handle).is_some_and(|node|
+                matches!(self.doc.nodes[node].kind,NodeKind::Element {..}|NodeKind::DocumentFragment));
             if parent(object) {return parent(receiver);}
         }
         if self.event_target_interface(object)&&method==crate::javascript::DOCUMENT_GET_ELEMENTS_NAME{return self.identifier_lookup_receiver(receiver,Some(true));}
@@ -8650,7 +8649,7 @@ impl Host for Bridge<'_> {
         }
         if matches!(method, "appendChild" | "insertBefore" | "replaceChild" | "removeChild") {
             let node = |handle| {
-                node_index(handle).is_some_and(|node| node > 0 && node < self.doc.nodes.len())
+                handle == DOCUMENT || node_index(handle).is_some_and(|node| node > 0 && node < self.doc.nodes.len())
             };
             return node(object) && node(receiver);
         }
@@ -11940,12 +11939,12 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
         }
         return Err("Background image mutation requires one supported URL or background-image keyword.".into());
     }
-    // The names of fonts and of their settings can be strings. The rest of the
-    // value is what the checks are about.
+    // The names of fonts, their settings and the marks of emphasized text can
+    // be strings. The rest of the value is what the checks are about.
     let outside;
     let named = matches!(name, "font" | "font-family");
     let checked = if value.len() <= string_limit && value.contains(['\'', '"'])
-        && (named || crate::css::font_settings::property(name)) {
+        && (named || crate::css::font_settings::property(name) || crate::css::text_emphasis::property(name)) {
         outside = without_strings(value).ok_or("A string must end on its line.")?;
         outside.as_str()
     } else { value };

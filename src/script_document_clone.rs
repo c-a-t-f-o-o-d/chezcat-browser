@@ -59,7 +59,7 @@ impl Bridge<'_>{
   let(kind,mode,encoding,origin)=if let Some(owner)=frame{let source=self.contains_child_document(owner)?;(source.kind,source.mode,source.encoding,owner)}else{(self.doc.kind,self.doc.mode,self.doc.encoding,WINDOW)};
   let content_type=if frame.is_some()||self.doc.content_type=="text/html"{std::borrow::Cow::Borrowed("text/html")}else{self.state.copies(self.doc.content_type.len())?;std::borrow::Cow::Owned(script_clone_node::copy_text(&self.doc.content_type)?)};
   let url=if frame.is_some()||self.state.location.is_none(){self.state.copies("about:blank".len())?;script_clone_node::copy_text("about:blank")?}else{let Value::String(url)=self.location_property("href")?else{return Err("Document clone URL is unavailable.".into());};url};
-  let record=DocumentNodes{xml_interface:false,kind,mode,content_type,encoding,origin,allow_declarative_shadow_roots:true,implementation:0,doctype:None,url,base_url_override:Some(base),html:None,head:None,body:None,title:String::new()};
+  let record=DocumentNodes{xml_interface:false,kind,mode,content_type,encoding,origin,allow_declarative_shadow_roots:true,implementation:0,doctype:None,url,base_url_override:Some(base),html:None,head:None,body:None};
   match frame{None=>self.clone_loaded_document(record,deep),Some(owner)=>self.clone_child_document(owner,record,deep)}
  }
  // An initial child document has its own small tree, without templates.
@@ -86,7 +86,7 @@ impl Bridge<'_>{
    if index==0{
     for &child in raw.children.iter().take(links){match self.contains_child_document(owner)?.nodes[child].kind{NodeKind::Element{..}=>record.html=Some(handle(child)),NodeKind::DocumentType(_)=>record.doctype=Some(handle(child)),_=>{}}}
     record.implementation=first+1;
-    let empty=DocumentNodes{url:String::new(),content_type:std::borrow::Cow::Borrowed(""),base_url_override:None,title:String::new(),..record};
+    let empty=DocumentNodes{url:String::new(),content_type:std::borrow::Cow::Borrowed(""),base_url_override:None,..record};
     staged.push(Entry::Node(InertNode{kind:Kind::Document(std::mem::replace(&mut record,empty)),owner:first,parent:None,children}));staged.push(Entry::Implementation);continue;
    }
    if raw.namespace==crate::html::Namespace::UnknownForeign{return Err("Document cloning requires known namespace provenance; no document was published.".into());}
@@ -155,7 +155,7 @@ impl Bridge<'_>{
   for (offset,&child) in self.inert_children(object).unwrap().iter().take(initial).enumerate(){pending.push(Step::Node{source:child,parent:Some(first),source_parent:Some(object),owner:first,source_owner:object,host:None});children.push(first+2+offset as u32);}
   let mut payload=url.capacity().checked_add(base.capacity()).and_then(|n|n.checked_add(if let std::borrow::Cow::Owned(text)=&content_type{text.capacity()}else{0})).and_then(|n|n.checked_add(children.capacity()*size_of::<u32>())).ok_or("Document clone payload overflow.")?;
   let mut staged=Vec::new();staged.try_reserve_exact(2).map_err(|_|"Cannot reserve document clone identities.")?;
-  staged.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface,kind,mode,content_type,encoding,origin,allow_declarative_shadow_roots,url,base_url_override:Some(base),implementation:first+1,doctype:None,html:None,head:None,body:None,title:String::new()}),owner:first,parent:None,children}));staged.push(Entry::Implementation);
+  staged.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface,kind,mode,content_type,encoding,origin,allow_declarative_shadow_roots,url,base_url_override:Some(base),implementation:first+1,doctype:None,html:None,head:None,body:None}),owner:first,parent:None,children}));staged.push(Entry::Implementation);
   let mut at=0usize;
   while let Some(&step)=pending.get(at){
    let handle=first+2+at as u32;staged.try_reserve(1).map_err(|_|"Cannot reserve document clone descendant record.")?;

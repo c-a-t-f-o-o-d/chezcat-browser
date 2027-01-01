@@ -89,6 +89,39 @@ fn waiting_ends_when_the_page_has_nothing_left_to_do() {
 }
 
 #[test]
+fn a_page_is_drawn_without_its_first_root_and_without_any() {
+    let folder = Folder::new("roots");
+    let drawn = |markup: &str, there: bool| {
+        run(browser(there), Some(folder.page(markup)), views(), folder.outputs(Duration::from_secs(20))).unwrap();
+        (std::fs::read(folder.0.join("picture.ppm")).unwrap(), folder.read("report.txt").unwrap())
+    };
+    let written = "<!doctype html><html><head><title>New</title></head><body><p style='color:#c02040'>written</p></body></html>";
+    let replaced = "<!doctype html><title>Old</title><style>p{color:#2040c0}</style><p>old<input value=x><script>onload=function(){\
+        var root=document.createElement('html');root.innerHTML=\"<head><title>New</title></head><body><p style='color:#c02040'>written</p></body>\";document.replaceChild(root,document.documentElement)}</script>";
+    let empty = "<!doctype html><title>Old</title><p>old<input value=x><script>onload=function(){document.documentElement.remove()}</script>";
+    let back = "<!doctype html><title>New</title><p style='color:#c02040'>written</p><script>onload=function(){\
+        var root=document.documentElement;document.querySelector('script').remove();root.remove();setTimeout(function(){document.append(root,document.createComment('end'))},0)}</script>";
+    for there in [false, true] {
+        let new = drawn(written, there).0;
+        for markup in [replaced, back] {
+            let (picture, report) = drawn(markup, there);
+            assert!(report.contains("Page title: New") && !report.contains("script error"), "elsewhere {there}: {report}");
+            assert!(picture == new, "another picture, elsewhere {there}: {markup}");
+        }
+        let (picture, report) = drawn(empty, there);
+        assert!(!report.contains("Page title: Old") && !report.contains("script error"), "elsewhere {there}: {report}");
+        assert!(picture != new && picture == drawn("<!doctype html><title></title>", there).0, "the page is not empty, elsewhere {there}");
+        let box_root = "<!doctype html><title>Old</title><p>old<script>onload=function(){var root=document.createElement('div');\
+            root.style.cssText='width:60px;height:40px;background:#c02040';document.replaceChild(root,document.documentElement)}</script>";
+        let (picture, report) = drawn(box_root, there);
+        assert!(!report.contains("script error"), "elsewhere {there}: {report}");
+        // Each pixel has three bytes behind the head of the file.
+        let pixels = &picture[picture.len() % 3..];
+        assert!(pixels.chunks_exact(3).filter(|pixel| *pixel == [0xc0, 0x20, 0x40]).count() >= 60 * 40, "no box, elsewhere {there}");
+    }
+}
+
+#[test]
 fn options_change_the_picture_of_a_page_elsewhere() {
     let folder = Folder::new("views");
     let address = folder.page(&format!("{PAGE}{}", "<p>line".repeat(80)));
@@ -120,7 +153,9 @@ fn options_change_the_picture_of_a_page_elsewhere() {
 #[test]
 fn a_page_whose_process_ends_is_an_error_without_a_picture() {
     let folder = Folder::new("ends");
-    let address = folder.page("<title>Before</title><script>setTimeout(function(){document.title='ends after this frame'},50)</script>");
+    // The page has more to do when its process ends. Without that, its last
+    // frame is all that there is to write.
+    let address = folder.page("<title>Before</title><script>setTimeout(function(){document.title='ends after this frame'},50);setInterval(function(){},10)</script>");
     let error = run(browser(true), Some(address), views(), folder.outputs(Duration::from_secs(20))).unwrap_err();
     assert!(error.contains("This page has ended unexpectedly."), "{error}");
     assert!(folder.read("report.txt").unwrap().contains(&error));

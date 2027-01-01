@@ -14,7 +14,7 @@ mod storage_tests{
 }
 impl Bridge<'_>{
  pub(in crate::scripting) fn validate_inert_direct_insertion(&self,receiver:u32,source:u32,method:&str,args:&[Value])->Result<(),(&'static str,String)>{
-  let parent=node_index(receiver).filter(|&node|self.dom_accessible(node)).ok_or(("TypeError","Inert insertion destination is unavailable.".into()))?;
+  let parent=self.changed_parent(receiver).ok_or(("TypeError","Inert insertion destination is unavailable.".into()))?;
   if !matches!(self.doc.nodes[parent].kind,NodeKind::Element{..}|NodeKind::DocumentFragment){return Err(("HierarchyRequestError","This Node cannot contain children.".into()));}
   if !matches!(self.inert_node_type(source),Some(1|3|4|7|8)){return Err(("HierarchyRequestError","This Node cannot be inserted under an Element or fragment.".into()));}
   if self.doc.nodes[parent].namespace==crate::html::Namespace::UnknownForeign||matches!(tag(self.doc,parent),"script"|"link"){return Err(("NotSupportedError","Direct inert insertion requires an ordinary element or native fragment destination.".into()));}
@@ -35,7 +35,7 @@ impl Bridge<'_>{
  }
  pub(in crate::scripting) fn inert_direct_insertion_changes(&mut self,receiver:u32,method:&str,args:&[Value])->Result<Vec<crate::javascript::NativeChildListChange>,String>{
   let Some(Value::Host(source))=args.first()else{return Ok(Vec::new());};self.validate_inert_direct_insertion(receiver,*source,method,args).map_err(|(_,message)|message)?;
-  let parent=node_index(receiver).unwrap();let reference=if method=="insertBefore"{if let Some(Value::Host(reference))=args.get(1){node_index(*reference)}else{None}}else{None};
+  let parent=self.changed_parent(receiver).unwrap();let reference=if method=="insertBefore"{if let Some(Value::Host(reference))=args.get(1){node_index(*reference)}else{None}}else{None};
   let siblings=&self.doc.nodes[parent].children;let length=siblings.len();let at=reference.and_then(|node|siblings.iter().position(|&child|child==node)).unwrap_or(length);let previous=at.checked_sub(1).map(|index|node_handle(siblings[index]));let next=siblings.get(at).copied().map(node_handle);
   self.state.work(length)?;self.state.copies(2*size_of::<crate::javascript::NativeChildListChange>()+2*size_of::<u32>())?;
   let mut changes=Vec::new();changes.try_reserve_exact(2).map_err(|_|"Cannot reserve direct insertion observations.")?;

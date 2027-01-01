@@ -23,18 +23,11 @@ impl Bridge<'_> {
     /// The nodes that leave a tree together with `root`. A script that has
     /// started goes on, and one that has not started yet still runs.
     /// https://dom.spec.whatwg.org/#concept-node-remove
-    pub(super) fn leaving_subtree(&mut self, root: usize) -> Result<Vec<usize>, String> { self.departing_subtree(root, false) }
-
-    fn departing_subtree(&mut self, root: usize, with_page: bool) -> Result<Vec<usize>, String> {
+    pub(super) fn leaving_subtree(&mut self, root: usize) -> Result<Vec<usize>, String> {
         let (mut nodes, mut stack) = (Vec::new(), vec![root]);
         while let Some(node) = stack.pop() {
             self.state.work(1)?;
             if !self.doc.nodes[node].children.is_empty() { self.own_template_children(node)?; }
-            // The page cannot do without its root.
-            if !with_page && self.doc.nodes[node].namespace == crate::html::Namespace::Html && tag(self.doc, node) == "html" {
-                let name = prefix(tag(self.doc, node), 64).to_owned();
-                return Err(self.state.exception("NotSupportedError", format!("Removing a {name:?} element from the document is not implemented; no tree was changed.")));
-            }
             nodes.try_reserve(1).map_err(|_| "Cannot reserve the removed nodes.")?;
             nodes.push(node);
             let children = &self.doc.nodes[node].children;
@@ -132,7 +125,7 @@ impl Bridge<'_> {
         self.state.work(self.doc.nodes.len())?;
         let roots = self.doc.nodes[0].children.clone();
         let mut leaving = Vec::new();
-        for &root in &roots { leaving.extend(self.departing_subtree(root, true)?); }
+        for &root in &roots { leaving.extend(self.leaving_subtree(root)?); }
         // What the old parser has not reached never comes into the document.
         let parsing = self.state.startup.is_some() || self.state.writing.rest.is_some();
         let unparsed: Vec<usize> = (1..self.doc.nodes.len())

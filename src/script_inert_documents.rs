@@ -126,13 +126,12 @@ struct DocumentNodes {
     html: Option<u32>,
     head: Option<u32>,
     body: Option<u32>,
-    title: String,
 }
 
 impl DocumentNodes {
     fn owned_bytes(&self) -> usize {
         let content_type = if let std::borrow::Cow::Owned(text) = &self.content_type { text.capacity() } else { 0 };
-        self.url.capacity() + self.title.capacity() + content_type + self.base_url_override.as_ref().map_or(0, String::capacity)
+        self.url.capacity() + content_type + self.base_url_override.as_ref().map_or(0, String::capacity)
     }
 }
 
@@ -1650,23 +1649,13 @@ impl Bridge<'_> {
     }
 
     pub(in crate::scripting) fn create_generic_document(&mut self)->Result<Value,String>{
-        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("application/xml"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,url,base_url_override:None,implementation:first+1,doctype:None,html:None,head:None,body:None,title:String::new()}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
+        let first=FIRST_ENTRY.checked_add(u32::try_from(self.state.inert_documents.entries.len()).map_err(|_|"Document identity count overflow.")?).ok_or("Document identity overflow.")?;let url=script_clone_node::copy_text("about:blank")?;self.state.copies(url.len())?;let payload=url.capacity();let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot stage generic Document.")?;entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:false,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("application/xml"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,url,base_url_override:None,implementation:first+1,doctype:None,html:None,head:None,body:None}),owner:first,parent:None,children:Vec::new()}));entries.push(Entry::Implementation);let committed=self.reserve_inert_entries(2,payload,0)?;debug_assert_eq!(committed,first);self.state.inert_documents.entries.extend(entries);Ok(Value::Host(first))
     }
     pub(super) fn create_inert_document(&mut self, args: &[Value]) -> Result<Value, String> {
         let title = match args.first() {
             None | Some(Value::Undefined) => None,
-            Some(value) => Some(self.text(value)?),
+            Some(value) => Some(self.dom_text(value)?),
         };
-        let title_capacity = title.as_ref().map_or(0, String::capacity);
-        self.state.work(title_capacity)?;
-        self.state.copies(title_capacity)?;
-        let mut normalized = String::new();
-        for word in title.as_deref().unwrap_or("").split_ascii_whitespace() {
-            normalized.try_reserve(word.len() + usize::from(!normalized.is_empty()))
-                .map_err(|_| "Cannot reserve the inert document title.")?;
-            if !normalized.is_empty() { normalized.push(' '); }
-            normalized.push_str(word);
-        }
         let count = if title.is_some() { 8 } else { 6 };
         let document = FIRST_ENTRY + self.state.inert_documents.entries.len() as u32;
         let implementation = document + 1;
@@ -1692,7 +1681,7 @@ impl Bridge<'_> {
         entries.extend([
             node(Kind::Document(DocumentNodes {
                 xml_interface:false,kind:crate::html::DocumentKind::Html,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed("text/html"),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,
-                implementation, doctype: Some(doctype), url: text_copy("about:blank")?, base_url_override:None, html:Some(html), head:Some(head), body:Some(body), title: normalized,
+                implementation, doctype: Some(doctype), url: text_copy("about:blank")?, base_url_override:None, html:Some(html), head:Some(head), body:Some(body),
             }), None, links(&[doctype, html])?),
             Entry::Implementation,
             node(Kind::Doctype(crate::html::DocumentTypeData::html()?), Some(document), Vec::new()),
@@ -1703,13 +1692,13 @@ impl Bridge<'_> {
         if let Some(title) = title {
             entries.extend([
                 node(Kind::Element(text_copy("title")?), Some(head), links(&[text])?),
-                node(Kind::Text(title.into()), Some(title_element), Vec::new()),
+                node(Kind::Text(title), Some(title_element), Vec::new()),
             ]);
         }
         let payload = entries.iter().try_fold(0usize, |bytes, entry| {
             let Entry::Node(node) = entry else { return Ok::<_, String>(bytes); };
             let text = match &node.kind {
-                Kind::Document(doc) => doc.url.capacity().checked_add(doc.title.capacity()),
+                Kind::Document(doc) => Some(doc.url.capacity()),
                 Kind::Element(text) => Some(text.capacity()),
                 Kind::Text(data) => Some(data.capacity()),
                 Kind::Doctype(data)=>Some(data.capacity()),
@@ -2014,12 +2003,6 @@ impl Bridge<'_> {
             "body" => host(document.and_then(|doc| doc.body)),
             "doctype" => host(document.and_then(|doc| doc.doctype)),
             "implementation" => host(document.map(|doc| doc.implementation).or(template_implementation)),
-            "title" if template_implementation.is_some() => string(""),
-            "title" if document.is_some() => {
-                self.state.copies(document.unwrap().title.len())?;
-                let Kind::Document(document) = &self.state.inert_documents.node(object).unwrap().kind else { unreachable!() };
-                string(&document.title)
-            }
             "URL" | "documentURI" if html_document => string(document.map_or("about:blank", |doc| &doc.url)),
             "contentType" if html_document => string(document.map_or("application/xml",|doc|&doc.content_type)),
             "compatMode" if html_document => string(document.map_or(crate::html::DocumentMode::NoQuirks,|doc|doc.mode).compat_mode()),

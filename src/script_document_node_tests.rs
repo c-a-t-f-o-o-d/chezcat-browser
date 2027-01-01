@@ -49,7 +49,7 @@ if(document.nodeType!==9||p.nodeType!==1||nameGetter.call(document)!=='#document
 "#);
     let commits=page.state.dom_commits;
     let out=page.console_eval(&mut doc,&mut forms,"document.appendChild(document.createElement('div'));");
-    assert_eq!(out.errors,1,"Document mutation remains explicitly unsupported");
+    assert_eq!(out.errors,1,"A document has one element");assert!(page.report().contains("HierarchyRequestError"),"{}",page.report());
     assert_eq!(page.state.dom_commits,commits);
     evaluate(&mut page,&mut doc,&mut forms,"if(document.nodeType!==9||document.nodeName!=='#document'||document.childNodes.length!==1)throw 'metadata failure recovery';");
 }
