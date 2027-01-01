@@ -49,7 +49,7 @@ pub(super) enum Typed {
     AlignContent(FlexPack),
     AlignItems(FlexAlign),
     AlignSelf(Option<FlexAlign>),
-    Underline(bool),
+    Decoration(Option<std::sync::Arc<text_decoration::TextDecoration>>),
     ListStyle(ListStyle),
     CaptionBottom(bool),
     FontSize(FontSize),
@@ -144,9 +144,11 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
         "align-items" => flex_align(value).map(Typed::AlignItems),
         "align-self" if value == "auto" => Some(Typed::AlignSelf(None)),
         "align-self" => flex_self_align(value).map(|value| Typed::AlignSelf(Some(value))),
-        "text-decoration" | "text-decoration-line" if value == "none" => Some(Typed::Underline(false)),
-        // Without an underline of its own the parent's value counts.
-        "text-decoration" | "text-decoration-line" => shorthand_names::line(name, value).filter(|underline| *underline).map(Typed::Underline),
+        "text-decoration" => text_decoration::read(name, value).map(|read| {
+            let mut own = None;
+            text_decoration::take(&mut own, Some(&read), name);
+            Typed::Decoration(own)
+        }),
         "list-style-type" => list_style_type_value(value).map(Typed::ListStyle),
         "list-style" => list_style::shorthand(value).map(Typed::ListStyle),
         "caption-side" => match value { "top" => Some(Typed::CaptionBottom(false)), "bottom" => Some(Typed::CaptionBottom(true)), _ => None },
@@ -264,7 +266,7 @@ impl Typed {
             Self::AlignContent(value) => style.align_content = *value,
             Self::AlignItems(value) => style.align_items = *value,
             Self::AlignSelf(value) => style.align_self = *value,
-            Self::Underline(value) => style.underline = *value,
+            Self::Decoration(value) => style.decoration.clone_from(value),
             Self::ListStyle(value) => style.list_style = *value,
             Self::CaptionBottom(value) => style.caption_bottom = *value,
         }

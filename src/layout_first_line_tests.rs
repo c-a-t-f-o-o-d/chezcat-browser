@@ -102,7 +102,7 @@ fn colors(page: &ViewportLayout) -> Vec<String> {
         PaintItem::Text(run) => {
             let run = &page.runs[*run];
             if run.text.is_empty() { return None; }
-            format!("{:?} {} {} {} {} {:x} {}", run.shaped.as_ref().map_or_else(|| run.text.clone(), |shape| shape.pictures()), run.x, run.y, run.width(), run.height(), run.color, run.underline)
+            format!("{:?} {} {} {} {} {:x} {}", run.shaped.as_ref().map_or_else(|| run.text.clone(), |shape| shape.pictures()), run.x, run.y, run.width(), run.height(), run.color, run.lines.is_some())
         }
         PaintItem::Rect { x, y, width, height, color, .. } => format!("{x} {y} {width} {height} {color:x}"),
         PaintItem::HitBox { .. } => return None,

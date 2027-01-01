@@ -38,7 +38,7 @@ pub(super) struct Pass<'a> {
 /// Whether a property has an effect on a first line.
 /// https://www.w3.org/TR/css-pseudo-4/#first-line-styling
 pub(super) fn applies(name: &str) -> bool {
-    name.starts_with("--") || ["font", "background", "text-decoration", "white-space", "text-wrap"].iter().any(|start| name.starts_with(start))
+    name.starts_with("--") || ["font", "background", "text-decoration", "text-underline", "white-space", "text-wrap"].iter().any(|start| name.starts_with(start))
         || matches!(name, "all" | "color" | "opacity" | "line-height" | "letter-spacing" | "word-spacing" | "text-transform" | "text-shadow" | "vertical-align" | "baseline-shift"
             | "baseline-source" | "alignment-baseline" | "dominant-baseline" | "line-break" | "word-break" | "overflow-wrap" | "word-wrap" | "hyphens")
 }
@@ -90,8 +90,6 @@ fn inherited_on(block: &Style, line: &Style) -> Style {
     for longhand in property_table::LONGHANDS.iter().filter(|longhand| longhand.inherited) {
         if let Some(take) = longhand.take { take((&mut style, &mut status), (line, &property_table::Status::INITIAL)); }
     }
-    // Lines under the text go through all that stands on it.
-    style.underline = line.underline;
     style
 }
 

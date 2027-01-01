@@ -266,7 +266,7 @@ impl Found {
                 let note = level.notes[0].0;
                 let text: String = bases.iter().map(|base| base.0.text.as_str()).collect();
                 if hidden(tree, note, &text) { tree.hide(note); continue; }
-                tree.note(note, &style, side);
+                tree.note(note, side);
                 let single = count == 1 || side == Side::Between;
                 if side == Side::Between { columns[count - 1].1.push(note); } else if single { columns[0].0.push(note); } else { over_all.push(note); (grouped, spanned) = (true, true); }
                 self.notes.insert(note, Note { segment, column: single.then_some(count - 1), level: at, side, spread: tree.styles[note].ruby.spread });
@@ -288,7 +288,7 @@ impl Found {
                 if !inside.iter().any(|&node| matches!(tree.nodes[node].kind, NodeKind::Element { .. })) { continue; }
                 for &node in &inside { tree.edit(node, |style| style.display_alias = None); }
                 let all = tree.element(first, first, inside);
-                tree.note(all, &style, side);
+                tree.note(all, side);
                 over_all.push(all);
                 shared.push((all, starts));
                 grouped = true;
@@ -298,7 +298,7 @@ impl Found {
             for (column, (note, _, behind)) in level.notes.into_iter().enumerate() {
                 if !behind.is_empty() && bases[column].1.is_empty() && column + 1 < count { columns[column].2 = Some(note); }
                 if hidden(tree, note, &bases[column].0.text) { tree.hide(note); continue; }
-                tree.note(note, &style, side);
+                tree.note(note, side);
                 if side == Side::Between { columns[column].1.push(note); } else { columns[column].0.push(note); }
                 self.notes.insert(note, Note { segment, column: Some(column), level: at, side, spread: tree.styles[note].ruby.spread });
             }
@@ -597,13 +597,10 @@ impl Tree<'_> {
     }
 
     /// Make an element an annotation. It is a box of its own behind its base.
-    fn note(&mut self, node: usize, container: &Style, side: Side) {
+    fn note(&mut self, node: usize, side: Side) {
         self.unbroken(node);
-        let underlined = container.underline;
         let mut steps = vec![node];
         while let Some(at) = steps.pop() {
-            // The lines of the base do not go on in the annotation.
-            if underlined { self.edit(at, |style| style.underline = false); }
             let ends = matches!(&self.nodes[at].kind, NodeKind::Element { tag, .. } if tag == "br");
             if let Some(text) = self.text(at).filter(|text| text.contains(['\n', '\r'])) {
                 let text = text.replace(['\n', '\r'], " ");
@@ -685,7 +682,7 @@ pub(super) struct Ruby {
     /// The texts in those parts.
     inside: HashMap<usize, usize>,
     /// The boxes of annotations.
-    atoms: HashSet<usize>,
+    pub(super) atoms: HashSet<usize>,
     filling: bool,
 }
 

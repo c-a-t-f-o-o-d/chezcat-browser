@@ -16,7 +16,7 @@ fn underlined(sheet: &str, body: &str) -> bool {
     let doc = crate::html::parse(&format!("<style>{sheet}</style>{body}"));
     let styles = compute(&doc, &HashMap::new());
     let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("target")).unwrap();
-    styles[node].underline
+    styles[node].decoration.as_ref().is_some_and(|own| own.lines & text_decoration::UNDER != 0)
 }
 
 #[test]
@@ -61,13 +61,13 @@ fn shorthand_names_accept_backgrounds_that_are_not_painted_here() {
 #[test]
 fn shorthand_names_follow_the_grammar_of_the_decoration() {
     for (value, expected) in [("underline", Some(true)), ("overline underline dotted red 2px", Some(true)), ("navy dotted underline", Some(true)),
-        ("wavy oklch(60% 0.2 20) from-font line-through", Some(false)), ("none", Some(false)), ("none solid", Some(false)), ("red", Some(false)),
+        ("wavy oklch(60% 0.2 20) from-font line-through", Some(false)), ("underline 10%", Some(true)), ("underline red wavy 1px calc(1px + 2%)", None), ("none", Some(false)), ("none solid", Some(false)), ("red", Some(false)),
         ("auto", Some(false)), ("grammar-error", Some(false)), ("underline underline", None), ("none underline", None), ("underline red overline", None),
         ("underline potato", None), ("solid dashed", None), ("red blue", None), ("spelling-error underline", None), ("underline, red", None)] {
-        assert_eq!(line("text-decoration", value), expected, "{value}");
+        assert_eq!(text_decoration::read("text-decoration", value).map(|read| read.lines & text_decoration::UNDER != 0), expected, "{value}");
     }
-    assert_eq!(line("text-decoration-line", "underline overline"), Some(true));
-    assert_eq!(line("text-decoration-line", "underline red"), None);
+    assert_eq!(text_decoration::read("text-decoration-line", "underline overline").map(|read| read.lines), Some(text_decoration::UNDER | text_decoration::OVER));
+    assert!(text_decoration::read("text-decoration-line", "underline red").is_none());
 }
 
 #[test]
@@ -94,11 +94,12 @@ fn text_decoration_resets_a_line_that_it_does_not_name() {
 }
 
 #[test]
-fn text_decoration_of_an_ancestor_still_goes_through_other_lines() {
+fn text_decoration_belongs_to_the_element_that_asks_for_it() {
     let body = "<p><span id=target>x</span></p>";
-    for value in ["line-through", "inherit", "initial", "dotted red"] {
-        assert!(underlined(&format!("p{{text-decoration:underline}}span{{text-decoration:{value}}}"), body), "{value}");
+    for (value, own) in [("line-through", false), ("inherit", true), ("initial", false), ("unset", false), ("dotted red", false)] {
+        assert_eq!(underlined(&format!("p{{text-decoration:underline}}span{{text-decoration:{value}}}"), body), own, "{value}");
     }
+    assert!(!underlined("p{text-decoration:underline}", body));
 }
 
 #[test]

@@ -76,7 +76,13 @@ table! {
     "text-indent" YES (text_indent, text_indent_known);
     "text-transform" YES {to, from => (to.0.math.auto, to.0.math.transform) = (from.0.math.auto, from.0.math.transform)};
     "text-shadow" YES;
-    "text-decoration-line" NO (underline);
+    "text-decoration-line" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-line")};
+    "text-decoration-style" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-style")};
+    "text-decoration-color" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-color")};
+    "text-decoration-thickness" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-thickness")};
+    "text-decoration-skip-ink" YES {to, from => to.0.underlining.take("text-decoration-skip-ink", &from.0.underlining)};
+    "text-underline-position" YES {to, from => to.0.underlining.take("text-underline-position", &from.0.underlining)};
+    "text-underline-offset" YES {to, from => to.0.underlining.take("text-underline-offset", &from.0.underlining)};
     "white-space-collapse" YES {to, from => to.0.white_space = text_values::joined(from.0.white_space, to.0.white_space)};
     "white-space-trim" NO (white_space_trim);
     "text-wrap-mode" YES {to, from => to.0.white_space = text_values::joined(to.0.white_space, from.0.white_space)};
@@ -269,7 +275,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("scroll-margin", &["scroll-margin-top", "scroll-margin-right", "scroll-margin-bottom", "scroll-margin-left"]),
     ("scroll-padding", &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"]),
     ("text-align", text_align::PARTS),
-    ("text-decoration", &["text-decoration-line"]),
+    ("text-decoration", shorthand_names::DECORATION),
     ("vertical-align", vertical_align::PARTS),
     ("white-space", &["white-space-collapse", "text-wrap-mode", "white-space-trim"]),
 ];

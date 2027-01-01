@@ -12,6 +12,8 @@ use crate::text_joining::{places_between, script_joins};
 use crate::text_letter_spacing::Letters;
 use std::sync::Arc;
 
+#[path = "text_decoration.rs"]
+pub(crate) mod decoration;
 #[path = "text_places.rs"]
 mod places;
 #[path = "text_vertical.rs"]
@@ -173,6 +175,15 @@ impl Ink {
     pub(crate) fn sides(&self) -> Option<[i32; 2]> {
         self.rows.iter().flatten().copied().reduce(|one, other| [one[0].min(other[0]), one[1].max(other[1])])
     }
+}
+
+/// Whether lines go on below a letter unless the page asks for more. That of
+/// an ideograph or of a sign beside it reaches so low everywhere that little
+/// of a line would be left.
+/// https://www.w3.org/TR/css-text-decor-4/#text-decoration-skip-ink-property
+fn keeps_lines(character: char) -> bool {
+    matches!(crate::font_shaping::script(character).as_ref(), Some(b"hani" | b"kana" | b"hira" | b"bopo" | b"hang"))
+        || matches!(character, '\u{3000}'..='\u{303f}' | '\u{30fb}' | '\u{30fc}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff01}'..='\u{ffee}')
 }
 
 #[derive(Clone, Default)]
@@ -434,6 +445,16 @@ impl FontSpec {
             .or_else(|| edges('x').map(|edges| edges[3]).filter(|height| *height > 0.0)).unwrap_or(0.5);
         let axis = edges('\u{2212}').map_or(letter, |edges| edges[1] + edges[3]);
         [letter, axis].map(|height| height as f32 * self.size)
+    }
+
+    /// Where the first font wants a line under the text and one through it: how
+    /// far their upper side is below and above the baseline, each with its
+    /// thickness behind it. A font can leave them out.
+    pub(crate) fn line_places(&self) -> [[Option<f32>; 2]; 2] {
+        let font = &self.primary.font;
+        let size = |value: Option<f64>| value.map(|value| value as f32 * self.size);
+        let thick = |value: Option<f64>| size(value.filter(|value| *value > 0.0));
+        [[size(font.underline_position().map(|place| -place)), thick(font.underline_thickness())], [size(font.os2(28).filter(|place| *place > 0.0)), thick(font.os2(26))]]
     }
 
     /// How wide an ideograph is, for lengths that count them. Without one in
@@ -1188,12 +1209,35 @@ impl Shape {
     /// first row, and the left and the right edge of each one.
     pub(crate) fn ink(&self) -> Ink {
         let mut ink = Ink::default();
-        for (&origin, glyph) in self.places().iter().zip(&self.glyphs).filter(|(_, glyph)| !unseen(glyph.character) && !glyph.character.is_whitespace()) {
+        self.each_row(|_| true, |_, row, edges| ink.add(row, edges));
+        ink
+    }
+
+    /// The parts that the letters cover in some rows, in order from the left.
+    /// What is between two edges of the same letter counts too.
+    pub(crate) fn crossed(&self, [first, last]: [i32; 2], all: bool) -> Vec<[i32; 2]> {
+        let mut letters: Vec<(usize, [i32; 2])> = Vec::new();
+        self.each_row(|character| all || !keeps_lines(character), |glyph, row, edges| {
+            if row < first || row >= last { return; }
+            match letters.last_mut().filter(|own| own.0 == glyph) {
+                Some((_, own)) => *own = [own[0].min(edges[0]), own[1].max(edges[1])],
+                None => letters.push((glyph, edges)),
+            }
+        });
+        let mut parts: Vec<[i32; 2]> = letters.into_iter().map(|letter| letter.1).collect();
+        parts.sort_unstable();
+        parts
+    }
+
+    /// The left and the right edge of each row that a glyph paints, glyph
+    /// after glyph, for the characters that count.
+    fn each_row(&self, counts: impl Fn(char) -> bool, mut add: impl FnMut(usize, i32, [i32; 2])) {
+        for (number, (&origin, glyph)) in self.places().iter().zip(&self.glyphs).enumerate().filter(|(_, (_, glyph))| !unseen(glyph.character) && !glyph.character.is_whitespace() && counts(glyph.character)) {
             let up = glyph.y.round() as i32;
             let Some(face) = &glyph.face else {
                 let slant = if glyph.shear != 0.0 { 2 } else { 0 };
                 let width = (crate::paint::GLYPH_WIDTH + slant) * self.scale + i32::from(glyph.bold);
-                for row in 0..GLYPH_HEIGHT * self.scale { ink.add(self.ascent - GLYPH_HEIGHT * self.scale - up + row, [origin, origin + width]); }
+                for row in 0..GLYPH_HEIGHT * self.scale { add(number, self.ascent - GLYPH_HEIGHT * self.scale - up + row, [origin, origin + width]); }
                 continue;
             };
             let color = face.color_glyph(glyph.id, self.size * glyph.scale, 0);
@@ -1217,14 +1261,13 @@ impl Shape {
                     // are rows of the line, and its right side is above.
                     let along = origin.saturating_add(down.round() as i32).saturating_add(top).saturating_add(row as i32);
                     let start = self.ascent - self.central - right.round() as i32 - left - slant;
-                    for column in first as i32..=last as i32 + bold { ink.add(start - 1 - column, [along, along + 1]); }
+                    for column in first as i32..=last as i32 + bold { add(number, start - 1 - column, [along, along + 1]); }
                 } else {
                     let start = origin.saturating_add(self.side(glyph, left, width)).saturating_add(slant);
-                    ink.add(self.ascent + top - up + row as i32, [start + first as i32, start + last as i32 + 1 + bold]);
+                    add(number, self.ascent + top - up + row as i32, [start + first as i32, start + last as i32 + 1 + bold]);
                 }
             }
         }
-        ink
     }
 
     /// Conservative actual ink, including synthetic bold/italic and the

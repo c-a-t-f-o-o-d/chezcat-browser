@@ -93,6 +93,8 @@ pub(crate) mod pseudo_elements;
 pub(crate) mod first_line;
 #[path = "css_hanging_punctuation.rs"]
 mod hanging_punctuation;
+#[path = "css_text_decoration.rs"]
+pub(crate) mod text_decoration;
 #[path = "css_ruby.rs"]
 pub(crate) mod ruby;
 #[path = "css_initial_letter.rs"]
@@ -765,7 +767,9 @@ pub struct Style {
     pub font_weight: u16,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    /// The lines that the element itself asks for.
+    pub(crate) decoration: Option<std::sync::Arc<text_decoration::TextDecoration>>,
+    pub(crate) underlining: text_decoration::Underlining,
     pub(crate) font_choice: FontChoice,
     /// Nothing if both properties are "normal".
     pub(crate) font_settings: Option<std::sync::Arc<FontSettings>>,
@@ -890,7 +894,8 @@ impl Default for Style {
             font_weight: 400,
             bold: false,
             italic: false,
-            underline: false,
+            decoration: None,
+            underlining: text_decoration::Underlining::default(),
             font_choice: FontChoice::default(),
             font_settings: None,
             math: MathStyle::default(),
@@ -983,7 +988,8 @@ impl Style {
             font_weight: parent.font_weight,
             bold: parent.bold,
             italic: parent.italic,
-            underline: parent.underline,
+            decoration: None,
+            underlining: parent.underlining.clone(),
             font_choice: parent.font_choice,
             font_settings: parent.font_settings.clone(),
             math: parent.math,
@@ -1701,7 +1707,11 @@ fn cascade_pass(
         style.root_font_size = root_font_size;
         let hidden_until_found = tag != "embed" && doc.is_hidden_until_found(index);
         user_agent(&mut style, tag, doc.attr(index, "href").is_some());
-        if let Some(language) = doc.attr(index, "lang") { initial_letter::defaults(&mut style, language); }
+        text_decoration::defaults(&mut style, tag, doc.attr(index, "href").is_some(), doc.attr(index, "title").is_some());
+        if let Some(language) = doc.attr(index, "lang") {
+            initial_letter::defaults(&mut style, language);
+            text_decoration::language(&mut style, language);
+        }
         if matches!(tag.as_str(), "ruby" | "rt" | "rp" | "rb" | "rtc" | "rbc") {
             let inside = parents[index].is_some_and(|parent| matches!(&doc.nodes[parent].kind, NodeKind::Element { tag, .. } if tag == "rtc"));
             ruby::defaults(&mut style, tag, inside);
@@ -2411,6 +2421,7 @@ fn cascade_pass(
         image_placement::computed(&mut style, units);
         vertical_align::computed(&mut style, units);
         initial_letter::computed(&mut style, units);
+        text_decoration::computed(&mut style, units);
         // Height inherits its computed length, not a parent's em/rem token.
         // Percentages and auto retain their containing-block/used-value role.
         if matches!(style.height, Length::Em(_) | Length::Rem(_)) {
@@ -2592,7 +2603,7 @@ fn cascade_pass(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,decoration:(style.decoration.clone(),style.underlining.clone()),initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
 }
@@ -2729,9 +2740,6 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
     if matches!(tag, "em" | "i" | "cite" | "address") {
         style.set_slant(crate::fonts::Slant::Italic);
     }
-    if tag == "u" {
-        style.underline = true;
-    }
     if matches!(tag, "small" | "sub" | "sup") {
         style.font_size *= 0.8;
     }
@@ -2760,7 +2768,6 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
     }
     if tag == "a" && link {
         style.color = 0x1569b6;
-        style.underline = true;
     }
 }
 
@@ -3249,6 +3256,7 @@ pub(crate) fn specified_font_component(value: &str, name: &str, meter: &mut CssB
 
 
 /// The represented font longhands share one finite shorthand grammar.
+pub(crate) use shorthand_names::DECORATION as DECORATION_COMPONENT_NAMES;
 pub(crate) const FONT_COMPONENT_NAMES: [&str; 6] = [
     "font-style", "font-weight", "font-width", "font-size", "line-height", "font-family",
 ];
@@ -4281,7 +4289,7 @@ fn finite_inline_value(name: &str, lower: &str, raw: &str) -> bool {
     if name == TEXT_TRANSFORM { return lower == "math-auto" || TextTransform::read(lower).is_some(); }
     if let Some(initial) = text_reset_keyword(name) { return lower == initial; }
     match name{
-                "background"|"font"|"text-decoration"|"text-decoration-line"=>shorthand_names::valid(name,raw),
+                "background"|"font"|"text-decoration"=>shorthand_names::valid(name,raw),
                 // Only keywords for every property and variables.
                 "all"=>false,
                 "display"=>display::parse(lower).is_some(),
@@ -5046,17 +5054,10 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
             "inherit" | "unset" => (style.italic, style.font_choice.angle) = (parent.italic, parent.font_choice.angle),
             _ => if let Some(slant) = font_slant(&value) { style.set_slant(slant); },
         },
-        // A line that is not named is reset, which leaves only the one that the
-        // parent draws through its content.
-        "text-decoration" | "text-decoration-line" => match value.as_str() {
-            "none" => style.underline = false,
-            "inherit" | "initial" | "unset" => custom_properties::reset_box(style, parent, "text-decoration", false),
-            _ => if let Some(underline) = shorthand_names::line(&declaration.name, &value) {
-                style.underline = underline || parent.underline;
-            },
-        }
         "text-align" | "text-align-all" | "text-align-last" | "text-justify" | "hanging-punctuation" | "ruby-position" | "ruby-align" | "ruby-merge" | "ruby-overhang" | "initial-letter" | "initial-letter-align" | "initial-letter-wrap" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size"
-        | "vertical-align" | "baseline-source" | "alignment-baseline" | "baseline-shift" | "dominant-baseline" => {
+        | "vertical-align" | "baseline-source" | "alignment-baseline" | "baseline-shift" | "dominant-baseline"
+        | "text-decoration" | "text-decoration-line" | "text-decoration-style" | "text-decoration-color" | "text-decoration-thickness"
+        | "text-underline-position" | "text-underline-offset" | "text-decoration-skip-ink" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }
         "line-height" => {

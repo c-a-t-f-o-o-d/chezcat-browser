@@ -62,6 +62,8 @@ mod margin_tests;
 mod justify;
 #[path = "layout_ruby.rs"]
 mod ruby;
+#[path = "layout_text_decoration.rs"]
+mod text_decoration;
 pub(crate) use justify::{half_rooms, joint, Group};
 #[cfg(test)]
 #[path = "layout_justify_tests.rs"]
@@ -449,7 +451,8 @@ pub struct TextRun {
     pub color: u32,
     pub bold: bool,
     pub italic: bool,
-    pub underline: bool,
+    /// The lines under, over and through it, the outermost first.
+    pub(crate) lines: Option<Box<[crate::text::decoration::TextLine]>>,
     /// Text-stream separation; wrapping and font changes do not create spaces.
     pub separator_before: &'static str,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1753,6 +1756,7 @@ struct Engine<'a> {
     justifies: bool,
     breaks: line_breaks::LineBreaks,
     ruby: ruby::Ruby,
+    text_lines: text_decoration::TextLines,
     spaces: white_space::Spaces,
     /// Where the lines of the text that is being placed can end, and how many
     /// of its characters have their place.
@@ -2308,6 +2312,7 @@ fn format_in(
         justifies: styles.iter().any(|style| style.text_justify != css::TextJustify::Auto),
         breaks: line_breaks::LineBreaks::new(doc, &styles),
         ruby: ruby::Ruby::new(lines.ruby.clone()),
+        text_lines: text_decoration::TextLines::prepare(&styles),
         spaces: white_space::Spaces::new(doc, &styles),
         text_breaks: None,
         text_at: 0,

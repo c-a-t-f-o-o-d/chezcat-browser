@@ -884,7 +884,7 @@ impl Engine<'_> {
             color: style.color,
             bold: style.bold,
             italic: style.italic,
-            underline: style.underline,
+            lines: None,
             separator_before: "",
             link,
             pixel_width,
@@ -1081,7 +1081,7 @@ impl Engine<'_> {
             let mirror = self.mirrored.then(|| self.flow.y.saturating_mul(2).saturating_add(height));
             let sides = from_right.then(|| self.flow.line_left().saturating_add(self.flow.x));
             self.boxes.close_places(self.inline_context, self.flow.y.saturating_add(self.flow.ascent), shift, self.flow.x, sides, mirror, &self.flow.sides);
-            for (at, index) in line_atoms.into_iter().enumerate() {
+            for (at, &index) in line_atoms.iter().enumerate() {
                 let atom = &mut self.atoms[index];
                 let old_x = atom.x;
                 let old_y = atom.y;
@@ -1111,6 +1111,7 @@ impl Engine<'_> {
                     }
                 }
             }
+            self.decorate_text(&line_atoms);
             self.flow.y = self.flow.y.saturating_add(height).min(MAX_HEIGHT);
             self.line_number += 1;
         }

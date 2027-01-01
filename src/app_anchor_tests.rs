@@ -89,18 +89,18 @@ fn anchor_app_live_href_mutation_rebuilds_rendered_destination_and_removal_revok
 fn anchor_app_live_href_presence_controls_user_agent_link_style_and_inert_metadata() {
     let files=Files::new();let mut app=files.page("");let anchor=node(&app,"a");
     let linked=crate::css::compute(&app.document,&app.styles)[anchor].clone();
-    assert!(linked.underline,"The fixture must start with genuine link styling");
+    assert!(linked.decoration.is_some(),"The fixture must start with genuine link styling");
     eval(&mut app,"a.removeAttribute('href');");
     let plain=crate::css::compute(&app.document,&app.styles)[anchor].clone();
-    assert!(!plain.underline,"An anchor without href must lose UA link decoration");
+    assert!(plain.decoration.is_none(),"An anchor without href must lose UA link decoration");
     assert_ne!(plain.color,linked.color,"Link color must follow actual attribute presence");
     eval(&mut app,"a.setAttributeNS('urn:anchor-metadata','m:href','other.html');a.setAttributeNS(null,'HREF','other.html');");
     let metadata=crate::css::compute(&app.document,&app.styles)[anchor].clone();
-    assert_eq!((metadata.color,metadata.underline),(plain.color,plain.underline),
+    assert_eq!((metadata.color,&metadata.decoration),(plain.color,&plain.decoration),
         "Namespaced and uppercase metadata must not create a live HTML link");
     eval(&mut app,"a.setAttribute('href','');");
     let restored=crate::css::compute(&app.document,&app.styles)[anchor].clone();
-    assert_eq!((restored.color,restored.underline),(linked.color,linked.underline));
+    assert_eq!((restored.color,&restored.decoration),(linked.color,&linked.decoration));
 }
 struct Files(PathBuf);
 impl Files{

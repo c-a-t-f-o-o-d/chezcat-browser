@@ -284,7 +284,8 @@ fn controls_place_their_lines_like_the_blocks_of_a_page() {
 fn vertical_text_is_drawn_marked_and_measured_like_its_twin() {
     const LENGTH: i32 = 330;
     const DEPTH: i32 = 200;
-    let content = "o<u>fio</u> A<b>V</b> <span style='background:#fed;padding-block:2px;padding-inline:5px'>AV</span> <i>io</i> <span style='opacity:.5'>of AV</span> שלום fio";
+    // An underline has the same place in both directions only where the font wants it.
+    let content = "o<u style='text-underline-position:from-font'>fio</u> A<b>V</b> <span style='background:#fed;padding-block:2px;padding-inline:5px'>AV</span> <i>io</i> <span style='opacity:.5'>of AV</span> שלום fio";
     for fonts in [true, false] {
         let page = |mode: &str| {
             let mut app = app(&format!("<div style='position:absolute;left:0;top:0;inline-size:{LENGTH}px;block-size:{DEPTH}px;line-height:50px;text-orientation:sideways;writing-mode:{mode}'>{content}</div>"), fonts);

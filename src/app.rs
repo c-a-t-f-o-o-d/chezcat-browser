@@ -4674,47 +4674,31 @@ fn highlight_text(
     start: usize,
     end: usize,
 ) {
+    const COLOR: u32 = 0x182b3b;
+    let (left, width) = run.part(start, end);
+    let left = left.saturating_sub(run.x);
+    let lines = |canvas: &mut Canvas, above: bool| crate::text::decoration::draw(run.lines.as_deref().unwrap_or_default(), run.shaped.as_ref(), canvas,
+        [run.x, y], above, Some([left, left.saturating_add(width)]), |line| line.color & 0xff00_0000 | COLOR);
+    lines(canvas, false);
     if run.text == "\t" {
-        if run.underline {
-            canvas.fill_rect(run.x + run.character_x(start), y + run.ascent() + 2,
-                run.character_x(end) - run.character_x(start), 1, 0x182b3b);
+        // It has no letter.
+    } else if let Some(shape) = &run.shaped {
+        shape.draw_range(canvas, run.x, y, COLOR, start, end);
+    } else {
+        let text: String = run
+            .text
+            .chars()
+            .skip(start)
+            .take(end - start)
+            .map(|c| if c == '\u{a0}' { ' ' } else { c })
+            .collect();
+        let x = run.x + start as i32 * GLYPH_ADVANCE * run.scale;
+        canvas.styled_text(x, y, &text, run.scale, COLOR, run.italic);
+        if run.bold {
+            canvas.styled_text(x + 1, y, &text, run.scale, COLOR, run.italic);
         }
-        return;
     }
-    if let Some(shape) = &run.shaped {
-        shape.draw_range(canvas, run.x, y, 0x182b3b, start, end);
-        if run.underline {
-            canvas.fill_rect(
-                run.x + shape.x(start),
-                y + shape.ascent + 2,
-                shape.x(end) - shape.x(start),
-                1,
-                0x182b3b,
-            );
-        }
-        return;
-    }
-    let text: String = run
-        .text
-        .chars()
-        .skip(start)
-        .take(end - start)
-        .map(|c| if c == '\u{a0}' { ' ' } else { c })
-        .collect();
-    let x = run.x + start as i32 * GLYPH_ADVANCE * run.scale;
-    canvas.styled_text(x, y, &text, run.scale, 0x182b3b, run.italic);
-    if run.bold {
-        canvas.styled_text(x + 1, y, &text, run.scale, 0x182b3b, run.italic);
-    }
-    if run.underline {
-        canvas.fill_rect(
-            x,
-            y + GLYPH_HEIGHT * run.scale + 2,
-            (end - start) as i32 * GLYPH_ADVANCE * run.scale,
-            1,
-            0x182b3b,
-        );
-    }
+    lines(canvas, true);
 }
 
 /// Scroll the text of a field so far that its caret is inside.
@@ -5219,6 +5203,9 @@ fn fit_text(text: &str, max_chars: usize) -> String {
 #[path = "app_chrome_tests.rs"]
 mod chrome_tests;
 
+#[cfg(test)]
+#[path = "app_text_decoration_tests.rs"]
+mod text_decoration_tests;
 #[cfg(test)]
 #[path = "app_font_tests.rs"]
 mod font_tests;

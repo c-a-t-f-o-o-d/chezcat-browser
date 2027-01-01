@@ -119,7 +119,7 @@ impl Engine<'_> {
             let shape = Shape::placed(word.places.clone(), word.right_to_left, word.ascent, word.descent);
             self.text_leaf_at(TextRun {
                 node: word.node, x: x + word.x, y: y + word.y, text: word.text.clone(), scale: 1, color: style.color,
-                bold: false, italic: false, underline: false,
+                bold: false, italic: false, lines: None,
                 separator_before: "",
                 link, pixel_width: shape.width(), quarters: 0, shaped: Some(shape),
             }, place);

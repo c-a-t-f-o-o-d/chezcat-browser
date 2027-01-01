@@ -113,6 +113,8 @@ impl Leaves {
         LeafCounts { runs: self.runs.len(), controls: self.controls.len(), images: self.images.len(), anchors: self.anchors.len() }
     }
 
+    /// The element that a link of the page belongs to.
+    pub(super) fn link_node(&self, link: usize) -> Option<usize> { self.links.get(link).map(|link| link.1) }
     pub(super) fn links(&self) -> usize {
         self.links.len()
     }

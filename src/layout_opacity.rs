@@ -251,6 +251,11 @@ impl Engine<'_> {
 }
 
 impl TextRun {
+    /// The rows that its lines reach, from its upper side.
+    pub(crate) fn line_rows(&self) -> Option<[i32; 2]> {
+        self.lines.iter().flatten().map(crate::text::decoration::TextLine::rows).reduce(|one, other| [one[0].min(other[0]), one[1].max(other[1])])
+    }
+
     /// Bounds relative to the run origin. Include logical highlight rectangles
     /// and underline as well as real glyph overhang, without guessing metrics.
     pub(crate) fn opacity_paint_bounds(&self) -> ClipRect {
@@ -260,6 +265,10 @@ impl TextRun {
             self.length(),
             self.thickness().max(self.ascent() + 3) + 1,
         );
+        if let Some([above, below]) = self.line_rows() {
+            (bounds.top, bounds.bottom) = (bounds.top.min(above), bounds.bottom.max(below));
+            for line in self.lines.iter().flatten() { (bounds.left, bounds.right) = (bounds.left.min(line.from), bounds.right.max(line.to)); }
+        }
         let mut include = |rect: ClipRect| {
             if rect.left < rect.right && rect.top < rect.bottom {
                 bounds.left = bounds.left.min(rect.left);

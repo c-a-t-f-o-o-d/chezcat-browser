@@ -95,7 +95,7 @@ fn pixels(content: &layout::ForeignContent, around: Surroundings<'_>, images: &I
             video_retired: false,
             backdrop,
             background_color: &|color| color,
-            text_color: &|run| run.color,
+            text_color: &|_, color| color,
             area: None,
         };
         painter.paint(|_, _, _| {}, interrupt).filter(|paint| !paint.refused).map(|paint| paint.canvas)

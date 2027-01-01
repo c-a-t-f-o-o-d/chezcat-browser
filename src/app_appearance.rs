@@ -96,7 +96,7 @@ impl App {
 
     #[cfg(test)]
     pub(super) fn page_text_color(&self, run: &layout::TextRun) -> u32 {
-        text_color(self.profile.data().settings.dark_pages, &self.link_paint, run)
+        text_color(self.profile.data().settings.dark_pages, &self.link_paint, run.link, run.color)
     }
 }
 
@@ -116,11 +116,10 @@ pub(super) fn background_color(dark: bool, color: u32) -> u32 {
     }
 }
 
-pub(super) fn text_color(dark: bool, link_paint: &HashMap<usize, u32>, run: &layout::TextRun) -> u32 {
-    if let Some(color) = run.link.and_then(|id| link_paint.get(&id)).copied() {
+pub(super) fn text_color(dark: bool, link_paint: &HashMap<usize, u32>, link: Option<usize>, color: u32) -> u32 {
+    if let Some(color) = link.and_then(|id| link_paint.get(&id)).copied() {
         return color;
     }
-    let color = run.color;
     if !dark || luminance(color) >= 165 {
         return color;
     }

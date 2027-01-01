@@ -160,7 +160,7 @@ fn loose_exclamation(value: &str) -> bool {
 /// The existing represented value grammar is shared by mutation and raw readback.
 pub(super) fn finite_value_property(name: &str) -> bool {
     matches!(name, "grid-column" | "grid-column-start" | "grid-column-end" | "math-depth" | "math-shift" | "math-style")
-        || logical_names::known(name) || font_component(name) || crate::css::font_settings::property(name) || matches!(name, "direction" | "unicode-bidi" | "writing-mode" | "text-orientation" | "text-combine-upright") || crate::css::vertical_align::property(name) || crate::css::aligns_text(name) || name == crate::css::HANGING_PUNCTUATION || crate::css::ruby::property(name) || crate::css::initial_letter::property(name) || name == crate::css::TEXT_TRANSFORM || matches!(name, "overflow-wrap" | "word-wrap") || crate::css::word_break::property(name) || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
+        || logical_names::known(name) || font_component(name) || crate::css::font_settings::property(name) || matches!(name, "direction" | "unicode-bidi" | "writing-mode" | "text-orientation" | "text-combine-upright") || crate::css::vertical_align::property(name) || crate::css::aligns_text(name) || name == crate::css::HANGING_PUNCTUATION || crate::css::ruby::property(name) || crate::css::initial_letter::property(name) || crate::css::text_decoration::property(name) || name == crate::css::TEXT_TRANSFORM || matches!(name, "overflow-wrap" | "word-wrap") || crate::css::word_break::property(name) || crate::css::text_reset_keyword(name).is_some() || matches!(name, "border" | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height" | "margin-top" | "margin-right" | "margin-bottom" | "margin-left" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" | "top" | "right" | "bottom" | "left" | "inset" | "font-family" | "font-style" | "font-weight" | "font-size" | "line-height" | "flex-direction" | "flex-flow" | "flex-wrap" | "flex-grow" | "flex-shrink" | "flex-basis" | "display" | "box-sizing" | "align-content" | "align-items" | "align-self" | "justify-content" | "background-clip" | "background-origin" | "background-position" | "background-repeat" | "background-size" | "gap" | "row-gap" | "column-gap" | "margin" | "padding" | "scroll-margin" | "scroll-margin-top" | "scroll-margin-right" | "scroll-margin-bottom" | "scroll-margin-left" | "scroll-padding" | "scroll-padding-top" | "scroll-padding-right" | "scroll-padding-bottom" | "scroll-padding-left" | "flex" | "text-align" | "text-indent" | "word-spacing" | "letter-spacing" | "position" | "border-style" | "border-color" | "border-top-style" | "border-top-color" | "border-right-style" | "border-right-color" | "border-bottom-style" | "border-bottom-color" | "border-left-style" | "border-left-color" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-radius" | "border-top-left-radius" | "border-top-right-radius" | "border-bottom-right-radius" | "border-bottom-left-radius" | "border-spacing" | "caption-side" | "border-width" | "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" | "list-style-type" | "overflow" | "overflow-x" | "overflow-y" | "object-fit" | "image-rendering" | "object-position" | "place-content" | "place-items" | "place-self")
 }
 
 pub(super) fn finite_value_valid(name: &str, value: &str, state: &mut State) -> Result<bool, String> {
@@ -424,15 +424,14 @@ pub(super) fn font_declaration(style: &str, name: &str, state: &mut State) -> Re
 
 /// Remove the logical longhand, including every retained shorthand reset.
 /// Build the complete replacement before the caller commits the attribute.
-/// Clear the represented font shorthand and every stored component together.
+/// Clear a shorthand and every stored component of it together.
 /// No component expansion is needed when the whole shorthand is removed.
-fn remove_font_shorthand(existing: &str, limit: usize, state: &mut State) -> Result<Option<String>, String> {
-    let components = crate::css::FONT_COMPONENT_NAMES;
-    let is_font = |item: &str| declaration(item).is_some_and(|(key, _)| {
-        same_name(key, "font") || components.iter().any(|name| same_name(key, name))
+fn remove_shorthand(existing: &str, shorthand: &str, components: &[&str], limit: usize, state: &mut State) -> Result<Option<String>, String> {
+    let is_part = |item: &str| declaration(item).is_some_and(|(key, _)| {
+        same_name(key, shorthand) || components.iter().any(|name| same_name(key, name))
     });
     state.work(existing.len().saturating_mul(8).saturating_add(1))?;
-    if !crate::css::declaration_items(existing).any(is_font) { return Ok(None); }
+    if !crate::css::declaration_items(existing).any(is_part) { return Ok(None); }
     let mut result = String::new();
     let mut append = |text: &str, state: &mut State| -> Result<(), String> {
         if result.len().saturating_add(text.len()) > limit {
@@ -449,7 +448,7 @@ fn remove_font_shorthand(existing: &str, limit: usize, state: &mut State) -> Res
         offset += item.len();
         let separator = offset < existing.len();
         if separator { offset += 1; }
-        if is_font(item) { continue; }
+        if is_part(item) { continue; }
         append(item, state)?;
         if separator { append(";", state)?; }
     }
@@ -971,10 +970,13 @@ pub(super) fn replace(
     }
     if name == "font" {
         return if value.is_empty() {
-            remove_font_shorthand(existing, limit, state)
+            remove_shorthand(existing, name, &crate::css::FONT_COMPONENT_NAMES, limit, state)
         } else {
             replace_font_shorthand(existing, value, priority, limit, state)
         };
+    }
+    if value.is_empty() && name == "text-decoration" {
+        return remove_shorthand(existing, name, crate::css::DECORATION_COMPONENT_NAMES, limit, state);
     }
     if value.is_empty() && font_component(name) {
         return remove_font_component(existing, name, limit, state);
@@ -1724,6 +1726,9 @@ mod css_first_letter_tests;
 #[cfg(test)]
 #[path = "script_css_first_line_tests.rs"]
 mod css_first_line_tests;
+#[cfg(test)]
+#[path = "script_css_decoration_tests.rs"]
+mod css_decoration_tests;
 #[cfg(test)]
 #[path = "script_css_ruby_tests.rs"]
 mod css_ruby_tests;

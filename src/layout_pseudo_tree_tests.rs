@@ -16,7 +16,7 @@ fn picture(page: &ViewportLayout) -> Vec<String> {
         Some(match item {
             PaintItem::Text(run) => {
                 let run = &page.runs[*run];
-                format!("{:?} {} {} {} {} {:x} {} {clip:?}", run.shaped.as_ref().map_or_else(|| run.text.clone(), |shape| shape.pictures()), run.x, run.y, run.width(), run.height(), run.color, run.underline)
+                format!("{:?} {} {} {} {} {:x} {} {clip:?}", run.shaped.as_ref().map_or_else(|| run.text.clone(), |shape| shape.pictures()), run.x, run.y, run.width(), run.height(), run.color, run.lines.is_some())
             }
             PaintItem::Rect { x, y, width, height, color, .. } => format!("{x} {y} {width} {height} {color:x} {clip:?}"),
             PaintItem::RoundedRect { x, y, width, height, color, radius, .. } => format!("{x} {y} {width} {height} {color:x} {radius} {clip:?}"),
