@@ -2653,6 +2653,11 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
             Ok(TeletexInitialCharacter::Ir103NonSpacingDiacritic(byte)),
         0xc0 | 0xc9 | 0xcc | 0xd0..=0xdf =>
             Err(TeletexInitialError::Invalid("Unassigned ISO-IR 103 position.".into())),
+        // ISO-IR 103, page 5: the assigned column 6 and 7 graphics are
+        // single-byte G2 characters. Position 6/5 shall not be used and
+        // position 7/15 has no registered graphic.
+        0xe0..=0xe4 | 0xe6..=0xfe => Ok(TeletexInitialCharacter::Ir103(byte)),
+        0xe5 => Err(TeletexInitialError::Invalid("Forbidden ISO-IR 103 position.".into())),
         0x1b | 0x80..=0xff => Err(TeletexInitialError::UnsupportedTransfer),
         _ => Err(TeletexInitialError::Invalid("TeletexString control byte.".into())),
     }
@@ -4716,6 +4721,38 @@ mod tests {
         let frame = encode_teletex_initial_candidate(&value).unwrap();
         assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
         assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir103_column_six_and_seven() {
+        for byte in (0xe0..=0xe4).chain(0xe6..=0xfe) {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir102(b'A'),
+                TeletexInitialCharacter::Ir103(byte),
+                TeletexInitialCharacter::Ir102(b'B'),
+            ] };
+            let frame = [0x14, 3, b'A', byte, b'B'];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_ir103_column_six_and_seven_gaps() {
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, 0xe5]),
+                   Err(TeletexInitialError::Invalid(
+                       "Forbidden ISO-IR 103 position.".into())));
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, 0xff]),
+                   Err(TeletexInitialError::UnsupportedTransfer));
+        for byte in [0xe5, 0xff] {
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+                characters: vec![TeletexInitialCharacter::Ir103(byte)],
+            }).is_err());
+        }
+        assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Ir102(0xe0)],
+        }).is_err());
+        assert!(decode_teletex_initial_candidate(&[0x34, 1, 0xe0]).is_err());
     }
 
     #[test]
