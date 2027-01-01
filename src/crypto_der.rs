@@ -2331,6 +2331,95 @@ pub fn descriptor_exclamation_mark(association: Option<u16>)
     }
 }
 
+/// Constraints apply to the abstract ObjectDescriptor value, not its transfer
+/// octets. The caller supplies the constraints selected by its ASN.1 type.
+pub enum ObjectDescriptorConstraint<'a> {
+    Size { min: usize, max: usize },
+    PermittedAlphabet(&'a [DescriptorGraphic]),
+    SingleValue(&'a [DescriptorGraphic]),
+}
+
+fn same_descriptor_character(a: DescriptorGraphic, b: DescriptorGraphic) -> bool {
+    match (a.source_character_name(), b.source_character_name()) {
+        (Some(left), Some(right)) => left == right,
+        _ => a == b,
+    }
+}
+
+fn validate_constraint_characters(graphics: &[DescriptorGraphic])
+    -> Result<(), ObjectDescriptorError>
+{
+    if graphics.len() > MAX_VALUE_BYTES {
+        return Err(ObjectDescriptorError::Invalid("ObjectDescriptor constraint character limit exceeded.".into()));
+    }
+    for graphic in graphics {
+        match *graphic {
+            DescriptorGraphic::Space | DescriptorGraphic::Ir102ExclamationMark => {},
+            DescriptorGraphic::Ir6(position) if (0x21..=0x7e).contains(&position) => {},
+            DescriptorGraphic::Ir100(position) if (0xa0..=0xff).contains(&position) => {},
+            DescriptorGraphic::UnsupportedAssociation(_, _) =>
+                return Err(ObjectDescriptorError::UnsupportedAssociation),
+            _ => return Err(ObjectDescriptorError::Invalid("Invalid ObjectDescriptor constraint character.".into())),
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_object_descriptor_constraints(
+    value: &ObjectDescriptor,
+    constraints: &[ObjectDescriptorConstraint<'_>],
+) -> Result<(), ObjectDescriptorError> {
+    // This also checks the concrete entry associations and bounded transfer.
+    descriptor_contents(value)?;
+    for constraint in constraints {
+        match constraint {
+            ObjectDescriptorConstraint::Size { min, max } => {
+                if min > max {
+                    return Err(ObjectDescriptorError::Invalid("Invalid ObjectDescriptor SIZE bounds.".into()));
+                }
+                if value.graphics.len() < *min || value.graphics.len() > *max {
+                    return Err(ObjectDescriptorError::Invalid("ObjectDescriptor SIZE constraint failed.".into()));
+                }
+            }
+            ObjectDescriptorConstraint::PermittedAlphabet(alphabet) => {
+                validate_constraint_characters(alphabet)?;
+                if value.graphics.iter().any(|&character| !alphabet.iter().any(|&allowed|
+                    same_descriptor_character(character, allowed)))
+                {
+                    return Err(ObjectDescriptorError::Invalid("ObjectDescriptor alphabet constraint failed.".into()));
+                }
+            }
+            ObjectDescriptorConstraint::SingleValue(expected) => {
+                validate_constraint_characters(expected)?;
+                if value.graphics.len() != expected.len() ||
+                    !value.graphics.iter().zip(expected.iter()).all(|(&actual, &wanted)|
+                        same_descriptor_character(actual, wanted))
+                {
+                    return Err(ObjectDescriptorError::Invalid("ObjectDescriptor single-value constraint failed.".into()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_object_descriptor_constrained(
+    value: &ObjectDescriptor,
+    constraints: &[ObjectDescriptorConstraint<'_>],
+) -> Result<Vec<u8>, ObjectDescriptorError> {
+    validate_object_descriptor_constraints(value, constraints)?;
+    encode_object_descriptor(value)
+}
+
+pub fn decode_object_descriptor_constrained(
+    input: &[u8],
+    constraints: &[ObjectDescriptorConstraint<'_>],
+) -> Result<ObjectDescriptor, ObjectDescriptorError> {
+    let value = decode_object_descriptor(input)?;
+    validate_object_descriptor_constraints(&value, constraints)?;
+    Ok(value)
+}
+
 /// The selected eight-bit profile starts with ISO-IR 6 in G0/GL. ISO-IR 100
 /// is a 96-position G1/GR set and requires both designation and invocation.
 /// Other registrations need their own source-bound descriptors before use.
@@ -4074,6 +4163,42 @@ mod tests {
         assert_eq!(encode_object_descriptor(&designated).unwrap(), [7, 4, 0x1b, 0x28, 0x75, b'!']);
         assert_eq!(decode_object_descriptor(&[7, 1, b'!']).unwrap(), direct);
         assert_eq!(decode_object_descriptor(&[7, 4, 0x1b, 0x28, 0x75, b'!']).unwrap(), designated);
+    }
+
+    #[test]
+    fn object_descriptor_constraints_count_abstract_characters_not_transfer_bytes() {
+        let value = ObjectDescriptor { graphics: vec![DescriptorGraphic::Ir102ExclamationMark] };
+        let size_one = [ObjectDescriptorConstraint::Size { min: 1, max: 1 }];
+        let size_two = [ObjectDescriptorConstraint::Size { min: 2, max: 2 }];
+        let frame = [7, 4, 0x1b, 0x28, 0x75, b'!'];
+        assert_eq!(encode_object_descriptor_constrained(&value, &size_one).unwrap(), frame);
+        assert_eq!(decode_object_descriptor_constrained(&frame, &size_one).unwrap(), value);
+        assert!(encode_object_descriptor_constrained(&value, &size_two).is_err());
+        assert!(decode_object_descriptor_constrained(&frame, &size_two).is_err());
+        let empty = ObjectDescriptor { graphics: Vec::new() };
+        assert_eq!(encode_object_descriptor_constrained(&empty,
+                   &[ObjectDescriptorConstraint::Size { min: 0, max: 0 }]).unwrap(), [7, 0]);
+        assert!(validate_object_descriptor_constraints(&empty,
+                &[ObjectDescriptorConstraint::Size { min: 2, max: 1 }]).is_err());
+    }
+
+    #[test]
+    fn object_descriptor_alphabet_and_single_value_use_known_source_identity() {
+        let ir6 = [DescriptorGraphic::Ir6(b'!')];
+        let ir102 = ObjectDescriptor { graphics: vec![DescriptorGraphic::Ir102ExclamationMark] };
+        let allowed = [ObjectDescriptorConstraint::PermittedAlphabet(&ir6),
+                       ObjectDescriptorConstraint::SingleValue(&ir6)];
+        assert_eq!(encode_object_descriptor_constrained(&ir102, &allowed).unwrap(),
+                   [7, 4, 0x1b, 0x28, 0x75, b'!']);
+        assert_eq!(decode_object_descriptor_constrained(&[7, 4, 0x1b, 0x28, 0x75, b'!'],
+                   &allowed).unwrap(), ir102);
+        let other = ObjectDescriptor { graphics: vec![DescriptorGraphic::Ir6(b'A')] };
+        assert!(encode_object_descriptor_constrained(&other, &allowed).is_err());
+        assert!(decode_object_descriptor_constrained(&[7, 1, b'A'], &allowed).is_err());
+        let unsupported = [DescriptorGraphic::UnsupportedAssociation(102, b'A')];
+        assert_eq!(validate_object_descriptor_constraints(&ir102,
+                   &[ObjectDescriptorConstraint::PermittedAlphabet(&unsupported)]),
+                   Err(ObjectDescriptorError::UnsupportedAssociation));
     }
 
     #[test]
