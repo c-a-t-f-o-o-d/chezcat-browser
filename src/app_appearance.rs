@@ -1,5 +1,18 @@
 //! User appearance preferences affect painting, not script-visible styles.
 use super::*;
+use std::collections::HashSet;
+
+/// The colors that the user chose for links and for visited ones.
+#[derive(Clone, PartialEq)]
+pub(super) struct LinkMarks {
+    /// What the addresses of the links are relative to.
+    pub(super) base: Location,
+    pub(super) unvisited: Option<u32>,
+    pub(super) visited: Option<u32>,
+    /// Only addresses that the last frame of the document has links to.
+    pub(super) visited_urls: HashSet<String>,
+}
+crate::wire::wire!(struct LinkMarks { base, unvisited, visited, visited_urls });
 
 impl App {
     pub(super) fn browser_palette(&self) -> ui::Palette {
@@ -32,31 +45,48 @@ impl App {
             .insert(visit_key(&self.location.display()).to_owned());
     }
 
-    pub(super) fn rebuild_link_colors(&mut self) {
-        self.link_paint.clear();
-        if self.view != View::Page || self.home_search_authorized() {
-            return;
-        }
+    /// The user has set a color for links, and the page that is shown has any.
+    fn colors_links(&self) -> bool {
         let settings = &self.profile.data().settings;
-        if settings.link_color.is_none() && settings.visited_color.is_none() {
-            return;
-        }
-        // Saved history is consulted only while recording is enabled. This
-        // cache is browser-owned and is never reflected into the document,
+        self.view == View::Page && !self.home_search_authorized() && (settings.link_color.is_some() || settings.visited_color.is_some())
+    }
+
+    /// Whether the user has been at an address, without its fragment. Saved
+    /// history counts only while it is recorded.
+    fn visits(&self) -> impl Fn(&str) -> bool + '_ {
+        let history: HashSet<&str> = Some(self.browsing_history.data()).filter(|data| data.policy.enabled).into_iter()
+            .flat_map(|data| data.entries.iter().map(|entry| visit_key(&entry.url))).collect();
+        move |key| self.visited.contains(key) || history.contains(key)
+    }
+
+    /// The visited ones among the links of the last frame of this document.
+    /// Its page learns of no others, because its process may not be trusted.
+    fn visited_links(&self) -> HashSet<String> {
+        let Some(links) = self.links_of_the_page() else { return HashSet::new() };
+        let visited = self.visits();
+        links.iter().filter_map(|(_, href)| {
+            let address = navigation::resolve(href, &self.base_location).ok()?.display();
+            visited(visit_key(&address)).then(|| visit_key(&address).to_owned())
+        }).collect()
+    }
+
+    pub(super) fn link_marks(&self) -> Option<LinkMarks> {
+        let settings = &self.profile.data().settings;
+        self.colors_links().then(|| LinkMarks {
+            base: self.base_location.clone(), unvisited: settings.link_color, visited: settings.visited_color, visited_urls: self.visited_links(),
+        })
+    }
+
+    pub(super) fn rebuild_link_colors(&mut self) {
+        self.update_visited_links();
+        self.link_paint.clear();
+        // This cache is browser-owned and is never reflected into the document,
         // selectors, getComputedStyle, or element geometry.
-        let history: std::collections::HashSet<&str> =
-            if self.browsing_history.data().policy.enabled {
-                self.browsing_history
-                    .data()
-                    .entries
-                    .iter()
-                    .map(|entry| visit_key(&entry.url))
-                    .collect()
-            } else {
-                std::collections::HashSet::new()
-            };
-        self.link_paint = link_colors(&self.page, &self.base_location, settings.link_color,
-            settings.visited_color, |key| self.visited.contains(key) || history.contains(key));
+        if self.colors_links() {
+            let (unvisited, visited) = (self.profile.data().settings.link_color, self.profile.data().settings.visited_color);
+            let paint = link_colors(&self.page, &self.base_location, unvisited, visited, self.visits());
+            self.link_paint = paint;
+        }
     }
 
     #[cfg(test)]
@@ -174,5 +204,33 @@ mod tests {
         assert!(app.link_paint.values().all(|color| *color == 0x00ddaa));
         assert!(!app.browsing_history.data().policy.enabled);
         assert!(app.browsing_history.data().entries.is_empty());
+    }
+
+    #[test]
+    fn saved_history_colors_links_only_while_it_is_recorded_and_only_in_pages() {
+        let mut app = App::new();
+        app.raw = "<a href='https://example.com/read'>Read</a>".into();
+        app.document = html::parse(&app.raw);
+        app.forms = Forms::new(&app.document);
+        let mut data = app.profile.data().clone();
+        (data.settings.link_color, data.settings.visited_color) = (Some(0x123456), Some(0x789abc));
+        app.profile.save(data).unwrap();
+        let now = crate::history::now();
+        for enabled in [true, false] {
+            let policy = crate::history::Policy { enabled, retention_days: None, clear_on_exit: false };
+            app.configure_browsing_history(&app.browsing_history.policy_token(), policy, now).unwrap();
+            if enabled { app.browsing_history.record(now, "Read", "https://example.com/read#part").unwrap(); }
+            app.reflow();
+            assert_eq!(app.browsing_history.data().entries.len(), 1);
+            assert_eq!(app.link_paint.get(&0), Some(if enabled { &0x789abc } else { &0x123456 }));
+        }
+        assert!(app.link_marks().is_some());
+        app.view = View::Source;
+        assert!(app.link_marks().is_none(), "the source of a page has no links");
+        app.view = View::Page;
+        app.location = navigation::Location::home();
+        app.home_location = app.location.clone();
+        app.raw = crate::app::START.into();
+        assert!(app.home_search_authorized() && app.link_marks().is_none(), "the start page keeps its colors");
     }
 }

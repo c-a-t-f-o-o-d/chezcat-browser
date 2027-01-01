@@ -2358,9 +2358,6 @@ impl App {
             }
             self.remember_visit();
             if self.location.fragment.is_some() { self.jump_fragment(true); }
-            if self.profile.data().settings.visited_color.is_some() || self.profile.data().settings.link_color.is_some() {
-                self.request_native_presentation();
-            }
             return true;
         }
         let start = if self.document.scripting_enabled { Some(page_document::start_scripting(&self.document)) } else { None };
