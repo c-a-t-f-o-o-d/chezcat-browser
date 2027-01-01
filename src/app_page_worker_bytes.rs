@@ -144,26 +144,51 @@ fn nothing(_: &mut Input<'_>) -> Result<(), Broken> { Err(Broken::Value) }
 /// says about its own address is compared with them. The window asks before a
 /// document is there, so the page never knows of one first.
 #[derive(Clone, Default)]
-struct Opened(Arc<Mutex<Vec<Location>>>);
+struct Opened(Arc<Mutex<Known>>);
+
+#[derive(Default)]
+struct Known {
+    sources: Vec<Location>,
+    /// Where each document came from, and whether a sandbox took its origin.
+    origins: Vec<(Location, bool)>,
+}
 
 impl Opened {
-    fn list(&self) -> MutexGuard<'_, Vec<Location>> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
+    fn known(&self) -> MutexGuard<'_, Known> { self.0.lock().unwrap_or_else(PoisonError::into_inner) }
 
     fn add(&self, location: &Location) {
-        let mut list = self.list();
+        let list = &mut self.known().sources;
         if !list.iter().any(|known| known.same_source(location)) { list.push(location.clone()); }
+    }
+
+    fn add_origin(&self, location: &Location, policy: &PolicySet) {
+        let (list, sandboxed) = (&mut self.known().origins, policy.takes_origin());
+        if !list.iter().any(|(known, taken)| *taken == sandboxed && known.same_source(location)) { list.push((location.clone(), sandboxed)); }
     }
 
     fn follow(&self, command: &Command<PageStartup<'static>>) {
         match command {
             Command::AdmitNavigation { location, .. } => self.add(location),
-            Command::InstallNavigation(next) => self.add(&next.location),
+            Command::InstallNavigation(next) => { self.add(&next.location); self.add_origin(&next.location, &next.policy); }
+            Command::Install { policy, context, .. } | Command::StartAdmitted { policy, context, .. } => self.add_origin(context.document_location(), policy),
             _ => {}
         }
     }
 
-    fn has(&self, location: &Location) -> bool { self.list().iter().any(|known| known.same_source(location)) }
-    fn has_origin(&self, origin: &Origin) -> bool { self.list().iter().any(|known| origin.may_be_of(known)) }
+    fn has(&self, location: &Location) -> bool { self.known().sources.iter().any(|known| known.same_source(location)) }
+    fn has_origin(&self, origin: &Origin) -> bool { self.known().origins.iter().any(|(known, sandboxed)| origin.may_be_of(known, *sandboxed)) }
+}
+
+#[cfg(test)]
+#[test]
+fn a_sandboxed_document_has_no_channel_of_its_server() {
+    let page = crate::navigation::address("https://example.test/a", &Location::home()).unwrap();
+    let sandbox = PolicySet::of_answer(&page, &["sandbox allow-scripts".into()], &[]);
+    let opened = Opened::default();
+    opened.add_origin(&page, &sandbox);
+    assert!(opened.has_origin(&Origin::sandboxed(&page)) && !opened.has_origin(&Origin::of(&page)));
+    opened.add_origin(&page, &PolicySet::new(&page));
+    assert!(opened.has_origin(&Origin::of(&page)));
 }
 
 /// The history of a tab as its page has told it. The page has the one that

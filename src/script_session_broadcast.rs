@@ -88,6 +88,12 @@ impl PageEnd {
             let report = match report {
                 Report::Opened { route, group, channel, name, .. } if name.to_string() == "names another site" =>
                     Report::Opened { route, group, channel, name, origin: Origin::tuple(false, "other.test", 80) },
+                Report::Opened { route, group, channel, name, origin } if name.to_string() == "names a sandbox" => {
+                    let own = origin.parts().unwrap();
+                    let url = format!("http://{}:{}/", own.host, own.port);
+                    let own = crate::navigation::address(&url, &crate::navigation::Location::home()).unwrap();
+                    Report::Opened { route, group, channel, name, origin: Origin::sandboxed(&own) }
+                }
                 report => report,
             };
             window.say(&report);

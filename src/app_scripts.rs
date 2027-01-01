@@ -758,17 +758,18 @@ impl App {
     }
 
     /// Whether each request of the page says that it comes from the document
-    /// of this tab. A request decides by its origin what it may read, and the
-    /// page wrote it.
+    /// of this tab, and has the content policies of that one. A request decides
+    /// by its origin and its policies what it may read, and the page wrote it.
     fn requests_are_of_the_document(&self, batch: &crate::scripting::BrowserRequests) -> bool {
-        let own = &self.location;
+        let (own, policies) = (&self.location, &self.document_policy);
         let from_here = |origin: &crate::navigation::Location, target: &crate::navigation::Location| origin.same_source(own) && own.may_name(target);
         let web = |url: &crate::url::HttpUrl| own.url.as_ref().is_some_and(|own| own.same_origin(url));
-        batch.scripts.iter().all(|order| from_here(&order.origin, &order.target))
-            && batch.stylesheets.iter().flat_map(|(_, orders)| orders).all(|order| from_here(&order.origin, &order.target))
-            && batch.images.iter().flat_map(|(_, _, orders)| orders).all(|order| from_here(&order.origin, &order.base))
-            && batch.native.as_ref().is_none_or(|order| order.may_be_of(own))
+        batch.scripts.iter().all(|order| from_here(&order.origin, &order.target) && order.policy.only_adds_to(policies))
+            && batch.stylesheets.iter().flat_map(|(_, orders)| orders).all(|order| from_here(&order.origin, &order.target) && order.policy.only_adds_to(policies))
+            && batch.images.iter().flat_map(|(_, _, orders)| orders).all(|order| from_here(&order.origin, &order.base) && order.policy.only_adds_to(policies))
+            && batch.native.as_ref().is_none_or(|order| order.may_be_of(own, policies))
             && batch.navigation.as_ref().is_none_or(|next| own.may_name(&next.target)
+                && next.form_policy.as_ref().map_or(!next.request.is_post(), |policy| policy.only_adds_to(policies))
                 && !matches!(&next.request, crate::http::Request::FormPost { origin: Some(origin), .. } if !web(origin)))
     }
 

@@ -44,14 +44,18 @@ impl TransferOrder {
     pub(crate) fn name(&mut self, origin: crate::url::Origin) { self.origin = origin; }
 
     #[cfg(test)]
+    pub(crate) fn forget_policies(&mut self) { self.policy = self.policy.forgotten(); }
+
+    #[cfg(test)]
     pub(crate) fn refer(&mut self, source: &HttpUrl) {
         let spec = http::script_referrer::Spec::from_request(http::script_referrer::Policy::SameOrigin, "about:client".into());
         self.referrer = Some((spec, source.clone()));
     }
 
-    /// Whether a document from `location` can have made this request.
-    pub(crate) fn may_be_of(&self, location: &crate::navigation::Location) -> bool {
-        self.origin.may_be_of(location) && self.referrer.as_ref()
+    /// Whether a document from `location` with these policies can have made
+    /// this request.
+    pub(crate) fn may_be_of(&self, location: &crate::navigation::Location, policies: &crate::csp::PolicySet) -> bool {
+        self.policy.only_adds_to(policies) && self.origin.may_be_of(location, policies.takes_origin()) && self.referrer.as_ref()
             .is_none_or(|(_, source)| location.url.as_ref().is_some_and(|own| own.same_origin(source)))
     }
 }

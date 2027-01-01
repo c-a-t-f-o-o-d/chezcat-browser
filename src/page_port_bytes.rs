@@ -93,7 +93,7 @@ impl Network<'_, '_> {
         // No answer means that the load is stopped.
         let stop = || if !told.replace(true) { answers.say(&None::<Answer>); };
         self.attend(&inbox, deliver, &stop, &|answer| { answers.say(&Some(answer)); });
-        if self.elsewhere { link.refuse(); return Err(link.reason().into()); }
+        if self.another { link.refuse(); return Err(link.reason().into()); }
         let end = end.lock().unwrap().take();
         end.unwrap_or_else(|| Err(link.reason().into()))
     }
@@ -101,7 +101,11 @@ impl Network<'_, '_> {
 
 #[cfg(test)]
 fn with_lies(mut ask: Ask, body: &[u8]) -> Ask {
+    if let Ask::Policies(policies) = &mut ask {
+        if body.ends_with(b"<p data-test-load=tells-less>") { **policies = policies.forgotten(); }
+    }
     if let Ask::Deliver(Part::Document(loaded)) = &mut ask {
+        if body.ends_with(b"<p data-test-load=brings-less>") { loaded.csp = loaded.csp.forgotten(); }
         if body.ends_with(b"<p data-test-load=elsewhere>") { loaded.location.url.as_mut().unwrap().host = "other.test".into(); }
         if body.ends_with(b"<p data-test-load=facts>") {
             loaded.cookie_same_site = !loaded.cookie_same_site;
@@ -140,7 +144,11 @@ pub(in crate::loader) fn begin_there(link: &Link, input: &mut Input<'_>) -> Resu
         // A page side that only computes, for as long as nobody stops it.
         let waits = start.0.body.ends_with(b"<p data-test-load=waits>");
         while waits && !port.stopped().load(Ordering::Relaxed) { std::thread::sleep(STOP_CHECK); }
+        #[cfg(test)]
+        let hangs = start.0.body.ends_with(b"<p data-test-load=tells-less>");
         let end = super::super::page_load::load(start.0, &start.1, &start.2, &port);
+        #[cfg(test)]
+        while hangs && !port.stopped().load(Ordering::Relaxed) { std::thread::sleep(STOP_CHECK); }
         RUNNING.fetch_sub(1, Ordering::Relaxed);
         asks.say(&Err::<Ask, End>(end));
     });
