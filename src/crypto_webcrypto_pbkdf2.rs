@@ -1,5 +1,44 @@
-//! Native PBKDF2 Derive Bits over held key material and captured salt bytes.
+//! Native PBKDF2 import and Derive Bits over held key material and captured salt bytes.
 //! The binding owns parameter conversion, hash normalization, key usage and realm.
+
+use super::{AlgorithmMetadata, KeyMaterial, KeyUsage, NativeKey};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Pbkdf2ImportError {
+    NotSupported,
+    Syntax,
+}
+
+impl Pbkdf2ImportError {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::NotSupported => "NotSupportedError",
+            Self::Syntax => "SyntaxError",
+        }
+    }
+}
+
+/// Import captured raw PBKDF2 password bytes into native secret-key authority.
+/// The caller owns generic empty-usage admission, conversion and realm handling.
+pub(crate) fn import_pbkdf2_key(
+    format: &str,
+    key_data: &[u8],
+    extractable: bool,
+    usages: &[KeyUsage],
+) -> Result<NativeKey, Pbkdf2ImportError> {
+    if format != "raw" {
+        return Err(Pbkdf2ImportError::NotSupported);
+    }
+    if usages.iter().any(|usage| !matches!(usage, KeyUsage::DeriveKey | KeyUsage::DeriveBits)) {
+        return Err(Pbkdf2ImportError::Syntax);
+    }
+    if extractable {
+        return Err(Pbkdf2ImportError::Syntax);
+    }
+    Ok(NativeKey::new(false, AlgorithmMetadata {
+        name: "PBKDF2".into(), hash: None, named_curve: None, length: None,
+    }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Pbkdf2Error {
@@ -55,6 +94,58 @@ pub(crate) fn derive_pbkdf2_bits(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto_x25519::key_authority::KeyType;
+
+    #[test]
+    fn native_pbkdf2_import_retains_exact_password_and_allows_derivation() {
+        let mut raw = b"password\0bytes".to_vec();
+        let key = import_pbkdf2_key("raw", &raw, false,
+                                    &[KeyUsage::DeriveBits, KeyUsage::DeriveKey]).unwrap();
+        raw.fill(0);
+        assert_eq!(key.key_type(), KeyType::Secret);
+        assert!(!key.extractable());
+        assert_eq!(key.algorithm_view(), AlgorithmMetadata {
+            name: "PBKDF2".into(), hash: None, named_curve: None, length: None,
+        });
+        assert_eq!(key.usages_view(), [KeyUsage::DeriveBits, KeyUsage::DeriveKey]);
+        let mut view = key.algorithm_view();
+        view.name.clear();
+        let mut usages = key.usages_view();
+        usages.clear();
+        assert_eq!(key.algorithm_view().name, "PBKDF2");
+        assert_eq!(key.usages_view(), [KeyUsage::DeriveBits, KeyUsage::DeriveKey]);
+        let bits = key.with_material(|password| {
+            derive_pbkdf2_bits("SHA-256", password, b"salt", 2, Some(256)).unwrap()
+        });
+        assert_eq!(bits, derive_pbkdf2_bits("SHA-256", b"password\0bytes", b"salt", 2, Some(256)).unwrap());
+        assert_ne!(bits, derive_pbkdf2_bits("SHA-256", b"password", b"salt", 2, Some(256)).unwrap());
+    }
+
+    #[test]
+    fn native_pbkdf2_import_accepts_empty_raw_at_algorithm_step() {
+        let key = import_pbkdf2_key("raw", &[], false, &[]).unwrap();
+        assert_eq!(key.key_type(), KeyType::Secret);
+        assert_eq!(key.usages_view(), []);
+        assert!(key.with_material(|secret| secret.is_empty()));
+    }
+
+    #[test]
+    fn native_pbkdf2_import_refuses_in_spec_order() {
+        for format in ["jwk", "pkcs8", "spki", "RAW", ""] {
+            assert_eq!(import_pbkdf2_key(format, &[1], true, &[KeyUsage::Encrypt])
+                .err().unwrap().name(), "NotSupportedError");
+        }
+        for usage in [KeyUsage::Encrypt, KeyUsage::Decrypt, KeyUsage::Sign,
+                      KeyUsage::Verify, KeyUsage::WrapKey, KeyUsage::UnwrapKey] {
+            assert_eq!(import_pbkdf2_key("raw", &[1], true,
+                                          &[KeyUsage::DeriveBits, usage])
+                .err().unwrap().name(), "SyntaxError");
+        }
+        assert_eq!(import_pbkdf2_key("raw", &[1], true, &[KeyUsage::DeriveBits])
+            .err().unwrap().name(), "SyntaxError");
+        assert_eq!(import_pbkdf2_key("raw", &[], false, &[KeyUsage::DeriveKey])
+            .unwrap().usages_view(), [KeyUsage::DeriveKey]);
+    }
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
