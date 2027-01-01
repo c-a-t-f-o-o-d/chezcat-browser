@@ -2,17 +2,23 @@
 use super::*;
 
 #[test]
+fn scripts_read_and_change_marks() {
+    run("text-emphasis:open dot", r#"
+same(style.textEmphasis,'open dot');same(style.textEmphasisStyle,'open dot');same(style.textEmphasisColor,'rgb(1, 2, 3)');same(style.textEmphasisPosition,'over');same(style.getPropertyValue('text-emphasis'),'open dot');
+var high=t.getBoundingClientRect().height;same(high>20,true);
+t.style.textEmphasis='none';same(t.getBoundingClientRect().height,20);same(getComputedStyle(b).textEmphasisStyle,'none');
+t.setAttribute('style','text-emphasis:"Ab" red');same(t.style.textEmphasis,'"Ab" red');same(getComputedStyle(b).textEmphasis,'"Ab" rgb(255, 0, 0)');
+t.style.textEmphasis='triangle red';same(t.style.textEmphasis,'triangle red');same(getComputedStyle(b).textEmphasis,'triangle rgb(255, 0, 0)');
+t.style.textEmphasisStyle='nonsense';t.style.textEmphasisStyle='sesame';same(style.textEmphasis,'sesame rgb(255, 0, 0)');
+t.style.textEmphasisPosition='left under';same(getComputedStyle(b).textEmphasisPosition,'under left');same(t.getBoundingClientRect().height,high);
+t.style.textEmphasis='';same(style.textEmphasis,'open dot');same(t.style.cssText,'text-emphasis-position: left under;');
+var yes=[['text-emphasis','dot red'],['text-emphasis','"x"'],['text-emphasis-style','open'],['text-emphasis-color','rgb(0 0 0 / 50%)'],['text-emphasis-position','under left']];
+var no=[['text-emphasis','dot dot'],['text-emphasis-style','square'],['text-emphasis-position','left'],['text-emphasis-skip','spaces']];"#);
+}
+
+#[test]
 fn scripts_read_and_change_the_lines_of_text() {
-    let mut doc = crate::html::parse("<!doctype html><html><head><style>p{margin:0;font:16px/20px serif;color:#010203;text-decoration:underline}</style></head><body><p id=target>a<b id=b>b</b><s id=s>c</s></p></body></html>");
-    doc.scripting_enabled = true;
-    let mut forms = Forms::new(&doc);
-    let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
-    page.set_geometry(crate::script_geometry::Geometry::new(640, 480, 1.0, &HashMap::new(), HashMap::new(), &crate::fonts::Book::empty()));
-    assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
-    let result = page.console_eval(&mut doc, &mut forms, r#"try{
-var t=document.getElementById('target'),b=document.getElementById('b'),s=document.getElementById('s');
-function same(found,wanted){if(found!==wanted)throw 'found '+found+', wanted '+wanted;}
-var style=getComputedStyle(t);
+    run("text-decoration:underline", r#"
 same(style.textDecoration,'underline');same(style.textDecorationLine,'underline');same(style.textDecorationStyle,'solid');same(style.textDecorationColor,'rgb(1, 2, 3)');same(style.textDecorationThickness,'auto');
 same(style.textDecorationSkipInk,'auto');same(style.textUnderlinePosition,'auto');same(style.textUnderlineOffset,'auto');
 same(getComputedStyle(b).textDecorationLine,'none');same(getComputedStyle(s).getPropertyValue('text-decoration'),'line-through');
@@ -24,9 +30,23 @@ t.style.textUnderlinePosition='right under';same(getComputedStyle(b).textUnderli
 t.style.textDecorationSkipInk='none';same(getComputedStyle(b).textDecorationSkipInk,'none');
 t.style.textDecoration='';same(style.textDecoration,'underline');t.style.textDecorationStyle='dotted';same(t.style.cssText.indexOf('text-decoration-style: dotted')>=0,true);
 var yes=[['text-decoration','line-through'],['text-decoration','underline wavy red 2px'],['text-decoration-line','overline underline'],['text-decoration-style','double'],['text-decoration-color','transparent'],['text-decoration-thickness','from-font'],['text-underline-offset','calc(1px + 2%)'],['text-underline-position','under left'],['text-decoration-skip-ink','all']];
-var no=[['text-decoration','blink'],['text-decoration-line','underline blink'],['text-decoration-line','underline red'],['text-decoration-style','solid double'],['text-decoration-thickness','2'],['text-underline-position','auto under']];
+var no=[['text-decoration','blink'],['text-decoration-line','underline blink'],['text-decoration-line','underline red'],['text-decoration-style','solid double'],['text-decoration-thickness','2'],['text-underline-position','auto under']];"#);
+}
+
+fn run(rule: &str, script: &str) {
+    let mut doc = crate::html::parse(&format!("<!doctype html><html><head><style>p{{margin:0;font:16px/20px serif;color:#010203;{rule}}}</style></head><body><p id=target>a<b id=b>b</b><s id=s>c</s></p></body></html>"));
+    doc.scripting_enabled = true;
+    let mut forms = Forms::new(&doc);
+    let mut page = Page::with_limits(crate::javascript::limits::BROWSER);
+    page.set_geometry(crate::script_geometry::Geometry::new(640, 480, 1.0, &HashMap::new(), HashMap::new(), &crate::fonts::Book::empty()));
+    assert_eq!(page.start(&mut doc, &mut forms, &[]).errors, 0);
+    let result = page.console_eval(&mut doc, &mut forms, &[r#"try{
+var t=document.getElementById('target'),b=document.getElementById('b'),s=document.getElementById('s');
+function same(found,wanted){if(found!==wanted)throw 'found '+found+', wanted '+wanted;}
+var style=getComputedStyle(t);
+"#, script, r#"
 for(var e of yes)same(e+CSS.supports(e[0],e[1]),e+'true');for(var e of no)same(e+CSS.supports(e[0],e[1]),e+'false');
 document.title='done';}catch(error){document.title=String(error);}
-"#);
+"#].concat());
     assert_eq!((result.errors, doc.title.as_str()), (0, "done"), "{:?}", page.report());
 }

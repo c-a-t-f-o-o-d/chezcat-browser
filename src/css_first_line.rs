@@ -38,7 +38,7 @@ pub(super) struct Pass<'a> {
 /// Whether a property has an effect on a first line.
 /// https://www.w3.org/TR/css-pseudo-4/#first-line-styling
 pub(super) fn applies(name: &str) -> bool {
-    name.starts_with("--") || ["font", "background", "text-decoration", "text-underline", "white-space", "text-wrap"].iter().any(|start| name.starts_with(start))
+    name.starts_with("--") || ["font", "background", "text-decoration", "text-emphasis", "text-underline", "white-space", "text-wrap"].iter().any(|start| name.starts_with(start))
         || matches!(name, "all" | "color" | "opacity" | "line-height" | "letter-spacing" | "word-spacing" | "text-transform" | "text-shadow" | "vertical-align" | "baseline-shift"
             | "baseline-source" | "alignment-baseline" | "dominant-baseline" | "line-break" | "word-break" | "overflow-wrap" | "word-wrap" | "hyphens")
 }

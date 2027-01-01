@@ -37,6 +37,29 @@ fn the_window_shows_lines_where_the_layout_has_them() {
 }
 
 #[test]
+fn the_window_shows_marks_where_the_layout_has_them() {
+    // The letter H fills the room of a letter but for one column at its end
+    // and two rows below it, each twice as large here.
+    for zoom in [1.0, 1.5] {
+        for style in ["", "text-emphasis-position:under", "writing-mode:vertical-rl;height:200px", "text-decoration:line-through"] {
+            let mut app = app(&format!("<p style='text-emphasis:\"H\" red;{style}'>abc"));
+            app.set_zoom(zoom);
+            let run = &app.page.runs[0];
+            let marks = run.marks.as_ref().unwrap();
+            let [left, top, right, bottom] = marks.bounds();
+            let scale = marks.shape.width() / 6;
+            let wanted = run.quarters_at(run.y).out(crate::paint::ClipRect::new(run.x + left, run.y + top, right - left - scale, bottom - top - 2 * scale));
+            assert_eq!(area(&app, RED), Some([wanted.left, wanted.top, wanted.right, wanted.bottom]), "{style} at {zoom}");
+        }
+    }
+    // They show when the text below them has scrolled away, and follow the
+    // color of links that the user chose.
+    let mut app = app("<p style='text-emphasis:\"H\" red;text-emphasis-position:under'>abc<p style=height:2000px>");
+    app.set_scroll(app.page.runs[0].y + app.page.runs[0].height());
+    assert!(area(&app, RED).is_some());
+}
+
+#[test]
 fn a_line_outside_of_its_text_shows_when_the_text_has_scrolled_away() {
     let mut app = app("<p style='text-decoration:underline red;text-underline-offset:90px'>abc<p style=height:2000px>");
     app.set_scroll(80);
@@ -77,7 +100,7 @@ fn a_selection_takes_its_part_of_the_lines() {
 
 #[test]
 fn lines_of_links_have_the_color_that_the_user_chose() {
-    let mut app = app("<a href='https://example.com/one'>one</a> <a href='https://example.com/two' style='text-decoration-color:red'>two</a>");
+    let mut app = app("<a href='https://example.com/one'>one</a> <a href='https://example.com/two' style='text-decoration-color:red;text-emphasis:\"H\"'>two</a>");
     let mut data = app.profile.data().clone();
     data.settings.link_color = Some(0x00ddaa);
     app.profile.save(data).unwrap();
@@ -88,4 +111,9 @@ fn lines_of_links_have_the_color_that_the_user_chose() {
         canvas.pixels[((run.y + run.lines.as_ref().unwrap()[0].top + app.content_top()) * app.width + run.x + 1) as usize] & 0xffffff
     }).collect();
     assert_eq!(colors, [0x00ddaa, RED]);
+    // The marks have that color too.
+    let run = app.page.runs.iter().find(|run| run.text == "two").unwrap();
+    let marks = run.marks.as_ref().unwrap();
+    let x = run.x + marks.middles[0] - marks.shape.width() / 2;
+    assert_eq!(canvas.pixels[((run.y + marks.top + 2 + app.content_top()) * app.width + x) as usize] & 0xffffff, 0x00ddaa);
 }

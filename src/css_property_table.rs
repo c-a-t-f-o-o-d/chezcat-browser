@@ -82,6 +82,9 @@ table! {
     "text-decoration-thickness" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-thickness")};
     "text-decoration-skip-ink" YES {to, from => to.0.underlining.take("text-decoration-skip-ink", &from.0.underlining)};
     "text-underline-position" YES {to, from => to.0.underlining.take("text-underline-position", &from.0.underlining)};
+    "text-emphasis-style" YES {to, from => text_emphasis::take(&mut to.0.emphasis, from.0.emphasis.as_deref(), "text-emphasis-style")};
+    "text-emphasis-color" YES {to, from => text_emphasis::take(&mut to.0.emphasis, from.0.emphasis.as_deref(), "text-emphasis-color")};
+    "text-emphasis-position" YES {to, from => text_emphasis::take(&mut to.0.emphasis, from.0.emphasis.as_deref(), "text-emphasis-position")};
     "text-underline-offset" YES {to, from => to.0.underlining.take("text-underline-offset", &from.0.underlining)};
     "white-space-collapse" YES {to, from => to.0.white_space = text_values::joined(from.0.white_space, to.0.white_space)};
     "white-space-trim" NO (white_space_trim);
@@ -276,6 +279,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("scroll-padding", &["scroll-padding-top", "scroll-padding-right", "scroll-padding-bottom", "scroll-padding-left"]),
     ("text-align", text_align::PARTS),
     ("text-decoration", shorthand_names::DECORATION),
+    (text_emphasis::WHOLE, text_emphasis::PARTS),
     ("vertical-align", vertical_align::PARTS),
     ("white-space", &["white-space-collapse", "text-wrap-mode", "white-space-trim"]),
 ];
