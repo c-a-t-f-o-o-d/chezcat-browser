@@ -63,7 +63,7 @@ impl Bridge<'_> {
             self.caption_owner_at(Some(parent))?
         } else { None };
         self.checked_replacement_ancestors(parent, passive_text_roots, caption_owner)?;
-        if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[parent]) && !self.fragment_receiver(node_handle(parent)) {
+        if parent != 0 && !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[parent]) && !self.fragment_receiver(node_handle(parent)) {
             return Err("Fragment insertion requires a known HTML, SVG or fragment container; no tree was changed.".into());
         }
         if matches!(tag(self.doc,parent),"link"|"iframe") {

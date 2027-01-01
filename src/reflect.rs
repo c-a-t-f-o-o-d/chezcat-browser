@@ -122,7 +122,7 @@ impl Runtime {
                     if new_target==target {new_target=bound.target;}
                     target=bound.target;
                 }
-                Some(Function::Script{..})=>return Ok(()),
+                Some(Function::Script{..} | Function::Host{method:"Document",constructible:true,..})=>return Ok(()),
                 Some(Function::Native(Builtin::Blob(blob_api::Op::Constructor | blob_api::Op::FileConstructor)))=>return Ok(()),
                 Some(Function::Native(Builtin::MediaSource(media_source::Op::Constructor)))=>return Ok(()),
                 Some(Function::Native(Builtin::FetchBodyStream(fetch_body_stream::Op::ReaderConstructor(_))))

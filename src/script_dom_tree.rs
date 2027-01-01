@@ -381,7 +381,10 @@ impl Bridge<'_> {
             "appendChild"=>Some("appendChild"),"insertBefore"=>Some("insertBefore"),
             "replaceChild"=>Some("replaceChild"),"removeChild"=>Some("removeChild"),_=>None,
         };}
-        if object==DOCUMENT {match property {"createAttribute"=>return Some("createAttribute"),"createAttributeNS"=>return Some("createAttributeNS"),_=>{}}}
+        if object==DOCUMENT {match property {
+            "createAttribute"=>return Some("createAttribute"),"createAttributeNS"=>return Some("createAttributeNS"),
+            _=>if let Some(&(method,_))=crate::javascript::NODE_MUTATION_METHODS.iter().find(|(method,_)|*method==property){return Some(method);}
+        }}
         if self.namespace_receiver(object) {
             match property {
                 "isDefaultNamespace" => return Some("isDefaultNamespace"),
@@ -451,6 +454,7 @@ impl Bridge<'_> {
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
+        if object==DOCUMENT&&node_mutation_method(method){return self.validate_page_children(method,args);}
         if self.doctype_receiver(object)&&matches!(method,"appendChild"|"insertBefore"|"replaceChild"|"removeChild"){
             return Err(if method=="removeChild"{("NotFoundError","A DocumentType has no children.".into())}else{("HierarchyRequestError","A DocumentType cannot contain children.".into())});
         }
@@ -543,14 +547,14 @@ impl Bridge<'_> {
         Ok(())
     }
 
-    fn validate_inert_fragment_insertion(
+    pub(super) fn validate_inert_fragment_insertion(
         &self,
         object: u32,
         template: Option<u32>,
         method: &str,
         args: &[Value],
     ) -> Result<(), (&'static str, String)> {
-        let parent = node_index(object).filter(|&node| self.dom_accessible(node))
+        let parent = self.changed_parent(object)
             .ok_or_else(|| ("TypeError", "Fragment destination is unavailable.".into()))?;
         if !matches!(self.doc.nodes[parent].kind, NodeKind::Element { .. } | NodeKind::DocumentFragment) {
             return Err(("HierarchyRequestError", "This Node cannot contain children.".into()));
@@ -1060,7 +1064,6 @@ impl Bridge<'_> {
                 forms::validate_button_caption(self.doc,node)?;
             }
             if forms::kind(self.doc, node).is_some() && !matches!(name, "select" | "textarea") && !self.hidden_input(node) && !self.owned_fragment_text_input(node) && !self.owned_native_checkbox(node) && !self.owned_native_radio(node) && !self.owned_native_textarea(node) && !self.fresh_text_input(node) && !self.created_file_input(node) && !self.native_button(node) && !self.fresh_button(node)
-                || name == "html"
                 || name == "video" && self.unowned_created_video(node)
                 // Native form ownership is staged by the existing subtree
                 // transaction. Foreign hosts and explicit external form-ID
@@ -1208,7 +1211,7 @@ impl Bridge<'_> {
         self.validate_resource_children(parent,&incoming_nodes)?;
         self.validate_native_control_resource_batch(&incoming_nodes)?;
         let outgoing_nodes = self.leaving_subtree(old)?;
-        if !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
+        if parent != 0 && !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
             || matches!(tag(self.doc, parent), "link" | "iframe")
             || incoming_nodes.iter().any(|&node|
                 self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
@@ -1741,6 +1744,10 @@ impl Bridge<'_> {
                     attrs: Vec::new(),
                 })
                 .map(Some);
+        }
+        if object == DOCUMENT && node_mutation_method(method) {
+            self.state.rebuild(self.doc)?;
+            return if method == "replaceChild" { self.replace_dom_child(0, args) } else { self.mutate_dom_tree(0, method, args) }.map(Some);
         }
         if node_index(object).is_none() {
             return Ok(None);

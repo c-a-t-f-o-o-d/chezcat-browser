@@ -115,6 +115,7 @@ impl Bridge<'_>{
  /// The children of a node of any document.
  pub(in crate::scripting) fn children_of_any(&self,node:u32)->Vec<u32>{
   if let Some(children)=self.inert_children(node){return children.to_vec();}
+  if node==DOCUMENT{return self.doc.nodes[0].children.iter().copied().map(node_handle).collect();}
   node_index(node).filter(|&index|self.dom_accessible(index)).map_or_else(Vec::new,|index|self.doc.dom_children(index).iter().copied().map(node_handle).collect())
  }
  /// The nodes that an insertion places: the children of a fragment, or the

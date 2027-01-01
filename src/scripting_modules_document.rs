@@ -57,6 +57,8 @@ mod made_document_tests;
 #[cfg(test)]
 #[path="script_xml_doctype_adoption_tests.rs"]
 mod xml_doctype_adoption_tests;
+#[path="script_page_document_children.rs"]
+mod page_document_children;
 #[cfg(test)]
 #[path="script_document_children_tests.rs"]
 mod document_children_tests;

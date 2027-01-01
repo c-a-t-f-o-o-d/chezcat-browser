@@ -23,10 +23,10 @@ impl Bridge<'_>{
  pub(in crate::scripting) fn inert_document_children_receiver(&self,parent:u32)->bool{
   self.state.inert_documents.node(parent).is_some_and(|node|matches!(node.kind,Kind::Document(_)|Kind::TemplateDocument{..}))
  }
- pub(super) fn validate_document_children(&self,parent:u32,method:&str,args:&[Value])->Result<(),(&'static str,String)>{
-  if !self.inert_document_children_receiver(parent)||method=="removeChild"{return Ok(());}
+ pub(in crate::scripting) fn validate_document_children(&self,parent:u32,method:&str,args:&[Value])->Result<(),(&'static str,String)>{
+  if parent!=DOCUMENT&&!self.inert_document_children_receiver(parent)||method=="removeChild"{return Ok(());}
   let Some(Value::Host(incoming))=args.first()else{return Ok(());};
-  let children=self.inert_children(parent).unwrap();
+  let children=self.children_of_any(parent);
   let reference=if matches!(method,"insertBefore"|"replaceChild"){args.get(1).and_then(|v|if let Value::Host(handle)=v{Some(*handle)}else{None})}else{None};
   let insertion=reference.and_then(|reference|children.iter().position(|&child|child==reference)).unwrap_or(children.len());
   let outgoing=if method=="replaceChild"{reference}else{None};
@@ -40,7 +40,9 @@ impl Bridge<'_>{
    for node in self.children_of_any(*incoming){match self.tree_walker_node_type(node){Some(1) if !element=>element=true,Some(7|8)=>{},_=>return Err(reject())}}
    if !element{return Ok(());}
   }
-  let(root,doctype)=self.inert_document_roots(parent).ok_or_else(reject)?;
+  let only=|kind|children.iter().copied().find(|&child|self.tree_walker_node_type(child)==Some(kind));
+  // Children that are replaced do not count.
+  let(root,doctype)=if method==parent_node_interface::REPLACE_ALL{(None,None)}else if parent==DOCUMENT{(only(1),only(10))}else{self.inert_document_roots(parent).ok_or_else(reject)?};
   // The current pinned DOM excludes only the replaced child. It does not
   // exclude an incoming node already in this document from validity checks.
   if element{

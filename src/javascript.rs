@@ -11429,7 +11429,22 @@ impl Runtime {
                 ..
             }) => {
                 let (object, method) = (*object, *method);
-                self.call_host(object, method, args, host)
+                let Some(target) = new_target.filter(|&target| target != index && method == "Document") else {
+                    return self.call_host(object, method, args, host);
+                };
+                let prototype = self.builtin_instance_prototype(Some(target), |_| None, host)?;
+                let marker = self.root_marker();
+                let result = (|| {
+                    if let Some(prototype) = prototype { self.push_transient_value(&prototype.value())?; }
+                    let instance = self.call_host(object, method, args, host)?;
+                    self.push_transient_value(&instance)?;
+                    if let (Value::Host(handle), Some(prototype)) = (&instance, prototype) {
+                        self.set_native_wrapper_prototype(*handle, Some(prototype), host)?;
+                    }
+                    Ok(instance)
+                })();
+                self.restore_root_marker(marker);
+                result
             }
             Some(Function::Host { .. }) => {
                 Err(Fault::exception("TypeError", "The native method is not a constructor."))

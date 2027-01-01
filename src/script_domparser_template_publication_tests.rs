@@ -62,7 +62,7 @@ fn domparser_template_publication_exact_owned_storage_includes_fragments_and_ass
  let mut payload=0usize;let mut pending=vec![document,associated];let mut fragments=0;
  while let Some(handle)=pending.pop(){
   let node=b.state.inert_documents.node(handle).unwrap();payload+=node.children.capacity()*size_of::<u32>();pending.extend_from_slice(&node.children);
-  match &node.kind{Kind::Document(record)=>payload+=record.url.capacity()+record.title.capacity(),Kind::Fragment{..}=>{fragments+=1;assert_eq!(node.owner,associated);assert_eq!(node.parent,None);},_=>{}}
+  match &node.kind{Kind::Document(record)=>payload+=record.url.capacity(),Kind::Fragment{..}=>{fragments+=1;assert_eq!(node.owner,associated);assert_eq!(node.parent,None);},_=>{}}
   if let Some(&content)=b.state.inert_documents.template_contents.get(&handle){pending.push(content);}
  }
  assert_eq!(fragments,3);

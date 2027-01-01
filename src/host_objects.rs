@@ -1131,8 +1131,8 @@ impl Runtime {
                 | Builtin::Response(super::response_api::Op::Constructor)
             )) => Ok(true),
             Some(Function::Host {
-                object, constructible:true, illegal_interface_constructor:true, ..
-            }) => {
+                object, method, constructible:true, illegal_interface_constructor, ..
+            }) if *illegal_interface_constructor || *method == "Document" => {
                 // Saved same-origin constructors do not confer permanent
                 // access after the actual document/owner boundary changes.
                 self.validate_native_access(*object,host)?;

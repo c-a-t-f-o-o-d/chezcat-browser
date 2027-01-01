@@ -98,7 +98,7 @@ impl Bridge<'_>{
                 self.prepare_adopted_index(std::iter::once(handle),self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(payload).ok_or("XML adoption payload allowance exhausted.")?)?
             }else{(None,0)};
             let mut entries=Vec::new();entries.try_reserve_exact(2).map_err(|_|"Cannot reserve staged XML document identities.")?;
-            entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:true,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed(content_type),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,implementation:first+1,doctype,url,base_url_override:None,html:root_handle,head:None,body:None,title:String::new()}),owner:first,parent:None,children}));entries.push(Entry::Implementation);
+            entries.push(Entry::Node(InertNode{kind:Kind::Document(DocumentNodes{xml_interface:true,kind:crate::html::DocumentKind::Xml,mode:crate::html::DocumentMode::NoQuirks,content_type:std::borrow::Cow::Borrowed(content_type),encoding:crate::text_codec::Encoding::UTF8,origin:WINDOW,allow_declarative_shadow_roots:false,implementation:first+1,doctype,url,base_url_override:None,html:root_handle,head:None,body:None}),owner:first,parent:None,children}));entries.push(Entry::Implementation);
             let admitted=self.reserve_inert_entries(2,payload.checked_add(index_bytes).ok_or("XML adoption storage overflow.")?,0)?;debug_assert_eq!(admitted,first);
             self.state.inert_documents.entries.extend(entries);
             if let Some(plan)=adoption{self.commit_xml_doctype_adoption(plan,first,index_growth);}
@@ -131,7 +131,7 @@ mod storage_tests{
             let before=bridge.state.retained;let previous=backing(&bridge);
             let Value::Host(owner)=bridge.create_xml_document(MAIN_IMPLEMENTATION,&[namespace,Value::String(name.into()),Value::Null]).unwrap()else{panic!("real XML document")};
             let arena=&bridge.state.inert_documents;let Kind::Document(record)=&arena.node(owner).unwrap().kind else{panic!("owned document record")};
-            let mut payload=record.url.capacity()+record.title.capacity()+arena.node(owner).unwrap().children.capacity()*size_of::<u32>();
+            let mut payload=record.url.capacity()+arena.node(owner).unwrap().children.capacity()*size_of::<u32>();
             if let Some(root)=record.html{
                 let Kind::Parsed{source,..}=arena.node(root).unwrap().kind else{panic!("owned root source")};let node=bridge.parsed_source(source).unwrap().0;
                 let NodeKind::Element{tag,href,..}=&node.kind else{panic!("actual root")};
