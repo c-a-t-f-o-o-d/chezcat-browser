@@ -262,3 +262,32 @@ fn native_media_time_default_start_is_signed_and_metadata_resets_both_signs() {
     assert!(p.take_media_selection().is_some());
     assert!(!p.media_tasks().unwrap().has_pending());
 }
+
+#[test]
+fn a_player_that_was_described_before_an_order_of_a_script_does_not_undo_it() {
+    use crate::media_tasks::WindowTasks;
+    let(mut doc,mut forms,mut p,_)=page();
+    let window=WindowTasks::of(p.media_line().unwrap());
+    // The player still runs, and the window has not heard of anything.
+    let(older,known)=(p.state.embedded_video.as_ref().unwrap().clone(),window.known());
+    eval(&mut p,&mut doc,&mut forms,"video.pause();var at=video.currentTime;");
+    let mut wider=older.clone();wider.width=128;
+    p.set_player(wider,known);
+    eval(&mut p,&mut doc,&mut forms,"if(!video.paused||video.currentTime!==at)throw 'pause undone';if(video.videoWidth!==128)throw 'the rest is news';");
+    let known=window.known();
+    eval(&mut p,&mut doc,&mut forms,"video.currentTime=1.25;");
+    p.set_player(older.clone(),known);
+    eval(&mut p,&mut doc,&mut forms,"if(!video.seeking||!video.paused||video.currentTime!==1.25)throw 'seek undone';");
+    // It has done one of the two orders.
+    window.take_control().unwrap();
+    p.set_player(older.clone(),window.known());
+    eval(&mut p,&mut doc,&mut forms,"if(!video.seeking||!video.paused||video.currentTime!==1.25)throw 'seek undone by the pause';");
+    window.take_control().unwrap();
+    let mut done=older.clone();done.paused=true;done.playing=false;done.position=Duration::from_millis(1250);
+    p.set_player(done,window.known());
+    eval(&mut p,&mut doc,&mut forms,"if(video.seeking||!video.paused||video.currentTime!==1.25)throw 'seek done';video.currentTime=2;");
+    // Another source of the player does not wait for orders to this one.
+    let mut next=older;next.film=crate::media_tasks::Film::new();
+    p.set_player(next,window.known());
+    eval(&mut p,&mut doc,&mut forms,"if(video.seeking||video.paused)throw 'another source';");
+}

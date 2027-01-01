@@ -108,6 +108,8 @@ impl Pixels {
 
 /// A list is written without what it begins and ends with like the last one.
 fn write_list_after<T: Wire + PartialEq>(last: &mut Arc<Vec<T>>, now: Arc<Vec<T>>, out: &mut Output) {
+    // A layout that is shown again has the same lists.
+    if Arc::ptr_eq(last, &now) { return (now.len(), 0usize, 0usize).write(out); }
     let begins = last.iter().zip(now.iter()).take_while(|(old, new)| old == new).count();
     let most = last.len().min(now.len()) - begins;
     let ends = last.iter().rev().zip(now.iter().rev()).take(most).take_while(|(old, new)| old == new).count();

@@ -136,7 +136,7 @@ pub(crate) fn texts(page: &dyn ShownContent) -> impl Iterator<Item = (usize, &dy
 }
 
 /// The copy of the window.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ShownPage {
     pub(crate) height: i32,
     pub(crate) scroll_width: i32,
@@ -181,7 +181,7 @@ pub(crate) enum Edges {
 }
 
 /// What can be hit. Later regions lie above earlier ones.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Aims {
     pub(crate) regions: Arc<Vec<Region>>,
     /// Link elements with their addresses.
@@ -206,6 +206,7 @@ pub(crate) struct Region {
 }
 
 /// The HTML in an element of an inline SVG.
+#[derive(Clone)]
 pub(crate) struct Inset {
     pub(crate) node: usize,
     pub(crate) aims: Aims,

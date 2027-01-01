@@ -1598,7 +1598,8 @@ impl App {
                 break;
             }
             if self.is_loading() {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                // A page in its process answers many times while it opens.
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
     }

@@ -44,6 +44,9 @@ pub struct Geometry {
     nodes: Arc<NodeGeometry>,
     /// Whether `nodes` still describes the document as it is.
     measured: bool,
+    /// Whether the last layout that the page has shown still describes the
+    /// document. A layout that a script has caused is another one.
+    shown: bool,
     /// The element under the pointer that the retained styles were computed
     /// for, if they depend on it.
     hover: Option<Option<usize>>,
@@ -129,6 +132,7 @@ impl Geometry {
             fonts: fonts.clone(),
             nodes: Arc::default(),
             measured: false,
+            shown: false,
             hover: None,
             control_states: false,
             messages: Default::default(),
@@ -205,6 +209,7 @@ impl Geometry {
         if self.measured {
             self.shift_nested_rects(doc, node, previous.saturating_sub(offset), horizontal);
         }
+        self.shown = false;
         let offsets = if horizontal { &mut self.nested_scrolls_x } else { &mut self.nested_scrolls };
         if offset == 0 { offsets.remove(&node); }
         else { offsets.insert(node, offset); }
@@ -263,6 +268,7 @@ impl Geometry {
 
     pub fn invalidate(&mut self) {
         self.measured = false;
+        self.shown = false;
         self.drawing = svg::Measured::default();
         self.texts = None;
         self.computed_properties = None;
@@ -301,6 +307,14 @@ impl Geometry {
     ) {
         self.update(width, height, zoom, images);
         self.adopt(layout);
+        self.shown = true;
+    }
+
+    /// Whether the page can show its last layout again: nothing has changed
+    /// the document since then, and no script waits for a scroll.
+    pub(super) fn shows_page(&self) -> bool {
+        self.shown && self.pending_scroll.is_none() && self.pending_scroll_x.is_none()
+            && self.pending_nested_scrolls.is_empty() && self.pending_nested_scrolls_x.is_empty()
     }
 
     /// Take over the geometry of a finished layout of this document.
@@ -380,6 +394,7 @@ impl Geometry {
                 if node < doc.nodes.len() { let _ = layout.set_nested_scroll_x(doc, node, offset); }
             }
             self.remaining -= 1;
+            self.shown = false;
             self.adopt(&layout);
         }
         Ok(())
