@@ -1719,6 +1719,8 @@ mod css_hanging_punctuation_tests;
 #[cfg(test)]
 #[path = "script_css_text_transform_tests.rs"]
 mod css_text_transform_tests;
+#[path = "script_css_first_letter_tests.rs"]
+mod css_first_letter_tests;
 #[cfg(test)]
 #[path = "script_css_text_alignment_mutation_tests.rs"]
 mod css_text_alignment_mutation_tests;

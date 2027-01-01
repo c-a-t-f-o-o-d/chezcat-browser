@@ -413,7 +413,8 @@ impl Engine<'_> {
         });
         self.flow = previous;
         self.inline_context = context;
-        self.separate("\n");
+        // The rest of its word follows a first letter.
+        if self.first_letter(index) { self.pending_separator = ""; } else { self.separate("\n"); }
         self.used_margins.insert(index, margin);
         self.floated = true;
         self.move_span(span, margin[3] - left, margin[0]);

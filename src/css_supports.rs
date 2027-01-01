@@ -482,11 +482,11 @@ fn selector(source: &str, names: &Namespaces) -> bool {
         if bytes[start] == b':' {
             let element = bytes.get(at) == Some(&b':');
             if let Some((name, end)) = syntax::name_at(source, at + usize::from(element)) {
-                let is = |names: [&str; 2]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
-                if !element && bytes.get(end) == Some(&b'(') && is(["is", "where"]) { strict.push_str(":not"); at = end; continue; }
+                let is = |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
+                if !element && bytes.get(end) == Some(&b'(') && is(&["is", "where"]) { strict.push_str(":not"); at = end; continue; }
                 // A pseudo-element is the end of a selector, where a query for
                 // elements has no use for it.
-                if is(["before", "after"]) && gap(source, end) == bytes.len() { strict.push_str(":hover"); at = bytes.len(); continue; }
+                if is(&["before", "after", "first-letter"]) && gap(source, end) == bytes.len() { strict.push_str(":hover"); at = bytes.len(); continue; }
             }
         }
         strict.push_str(&source[start..end]);

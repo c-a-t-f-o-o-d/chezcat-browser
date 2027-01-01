@@ -109,7 +109,7 @@ pub(super) fn style_display(style: &Style) -> &'static str {
 }
 
 #[derive(Clone)]
-pub(crate) struct ComputedProperties(Arc<Snapshot>);
+pub(crate) struct ComputedProperties(Arc<Snapshot>, Option<Arc<[Option<f64>]>>);
 struct Snapshot {
     variables: Vec<custom_properties::Variables>,
     eligible: Vec<bool>,
@@ -129,6 +129,7 @@ struct Snapshot {
     svg_geometry:HashMap<usize,Option<crate::image::SvgStyle>>,
     /// Whether a style has a size from a font.
     sized_by_fonts: bool,
+    first_letters: Vec<pseudo_elements::FirstLetter>,
 }
 impl ComputedProperties {
     #[cfg(test)]
@@ -170,7 +171,8 @@ impl ComputedProperties {
             slots,
             svg_geometry,
             sized_by_fonts: false,
-        }))
+            first_letters: Vec::new(),
+        }), None)
     }
     pub(crate) fn read(
         &self,
@@ -194,6 +196,7 @@ impl ComputedProperties {
         &self,
         node: usize,
     ) -> Result<Option<Overflow>, ComputedStyleUnavailable> {
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Overflow::default())); }
         let eligible = self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?;
         if !eligible {
             return Ok(None);
@@ -213,6 +216,7 @@ impl ComputedProperties {
         &self,
         node: usize,
     ) -> Result<Option<Position>, ComputedStyleUnavailable> {
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Position::Static)); }
         let eligible = self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?;
         if !eligible {
             return Ok(None);
@@ -235,6 +239,7 @@ impl ComputedProperties {
         self
     }
     pub(crate) fn read_translate(&self, node: usize) -> Result<Option<Transform>, ComputedStyleUnavailable> {
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Transform::None)); }
         if !*self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)? { return Ok(None); }
         if !self.0.complete { return Err(ComputedStyleUnavailable); }
         self.0.individual_translates.get(&node).cloned().unwrap_or(Some(Transform::None)).map(Some).ok_or(ComputedStyleUnavailable)
@@ -243,6 +248,7 @@ impl ComputedProperties {
         &self,
         node: usize,
     ) -> Result<Option<Transform>, ComputedStyleUnavailable> {
+        if let Some(opacity) = self.made(node) { return Ok(opacity.map(|_| Transform::None)); }
         let eligible = self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?;
         if !eligible {
             return Ok(None);
@@ -277,6 +283,7 @@ impl ComputedProperties {
         Ok(self.0.canvas_foregrounds.get(&node).copied())
     }
     pub(crate) fn read_opacity(&self, node: usize) -> Result<Option<f64>, ComputedStyleUnavailable> {
+        if let Some(opacity) = self.made(node) { return Ok(opacity); }
         let eligible = self.0.eligible.get(node).ok_or(ComputedStyleUnavailable)?;
         if !eligible { return Ok(None); }
         if !self.0.complete { return Err(ComputedStyleUnavailable); }
@@ -303,7 +310,20 @@ impl ComputedProperties {
         self
     }
 
-    pub(crate) fn has_opacity_paint(&self) -> bool { !self.0.opacities.is_empty() }
+    /// The first letters that rules style.
+    pub(crate) fn first_letters(&self) -> &[pseudo_elements::FirstLetter] { if self.1.is_some() { &[] } else { &self.0.first_letters } }
+    /// The same with boxes behind all nodes of the document, which a layout
+    /// makes for parts of elements: the opacity of each, and nothing for a text.
+    pub(crate) fn with_boxes(&self, opacities: Vec<Option<f64>>) -> Self { Self(self.0.clone(), Some(opacities.into())) }
+    fn made(&self, node: usize) -> Option<Option<f64>> { self.1.as_ref()?.get(node.checked_sub(self.0.eligible.len())?).copied() }
+    pub(super) fn with_first_letters(mut self, letters: Vec<pseudo_elements::FirstLetter>) -> Self {
+        Arc::get_mut(&mut self.0).expect("new computed snapshot is unique").first_letters = letters;
+        self
+    }
+
+    pub(crate) fn has_opacity_paint(&self) -> bool {
+        !self.0.opacities.is_empty() || self.1.iter().flat_map(|made| made.iter()).any(|opacity| opacity.is_some_and(|value| value != 1.))
+    }
     #[cfg(test)]
     pub(super) fn transform_storage_len(&self) -> usize { self.0.transforms.len() }
 }

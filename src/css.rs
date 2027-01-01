@@ -87,6 +87,8 @@ pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
 mod text_values;
 #[path = "css_text_align.rs"]
 mod text_align;
+#[path = "css_pseudo_elements.rs"]
+pub(crate) mod pseudo_elements;
 #[path = "css_hanging_punctuation.rs"]
 mod hanging_punctuation;
 #[path = "css_text_transform.rs"]
@@ -1080,7 +1082,7 @@ enum Relation {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SelectorTarget { Element, Before, After }
+enum SelectorTarget { Element, Before, After, FirstLetter }
 
 #[derive(Debug)]
 struct Selector {
@@ -1467,6 +1469,8 @@ fn compute_cascade(
     let mut margin_edges = margin_quirks::Edges::default();
     let mut matched: Vec<shared_styles::Match> = Vec::new();
     let after_clears = rules.iter().any(float::clears_after);
+    let has_letters = rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == SelectorTarget::FirstLetter));
+    let mut first_letters: Vec<pseudo_elements::Asked> = Vec::new();
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
     let mut eligible = vec![false; doc.nodes.len()];
     let mut complete = true;
@@ -1548,6 +1552,7 @@ fn compute_cascade(
         let math_tag = crate::mathml::element(doc, index);
         eligible[index] = true;
         matched.clear();
+        let mut letter_rules = Vec::new();
         let candidates = if let Some(indexed) = prepared.rule_candidates() {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
         } else { rule_candidates::Candidates::All(0..rules.len()) };
@@ -1580,6 +1585,10 @@ fn compute_cascade(
                 .filter(|selector| selector.target==SelectorTarget::After)
                 .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::After))
                 .map(|selector| selector.specificity).max() };
+            let letter_specificity = if !has_letters { None } else { rule.selectors.iter()
+                .filter(|selector| selector.target==SelectorTarget::FirstLetter)
+                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::FirstLetter))
+                .map(|selector| selector.specificity).max() };
             let spent = before - rule_budget;
             budget -= spent;
             if let Some(meter) = meter.as_deref_mut() {
@@ -1587,10 +1596,12 @@ fn compute_cascade(
                 if rule_budget == 0 && meter.remaining_work() == 0 { return Err("CSS selector job work limit reached.".into()); }
             }
             if budget == 0 { complete = false; }
+            if let Some(specificity) = letter_specificity { letter_rules.push((order, specificity)); }
             if specificity.is_some() || before_specificity.is_some() || after_specificity.is_some() {
                 matched.push((order, specificity, [before_specificity, after_specificity]));
             }
         }
+        if !letter_rules.is_empty() { first_letters.push(pseudo_elements::Asked { block: index, rules: letter_rules }); }
         // An earlier element with the same inputs already has the result.
         let no_margins = if quirks { margin_edges.without_margins(doc, parents[index], index, tag) } else { [false; 2] };
         // The place among the siblings is no input of a shared result.
@@ -2468,6 +2479,12 @@ fn compute_cascade(
         computed[index] = std::sync::Arc::new(style);
         if let Some(inputs) = inputs.filter(|_| complete) { shared.offer(inputs, &matched, index); }
     }
+    let first_letters = if first_letters.is_empty() { Vec::new() } else {
+        let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own };
+        sources.letters(&first_letters, &mut variable_budget, |work| {
+            if let Some(meter) = meter.as_deref_mut() { meter.work(work) } else if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work) } else { Ok(()) }
+        })?
+    };
     let overflows = computed.iter().zip(overflow_known).map(|(style, known)| known.iter().all(|known| *known).then_some(style.overflow)).collect();
     let positions = computed.iter().zip(position_known).map(|(style, known)| known.then_some(style.position)).collect();
     let mut has_transform_geometry = false;
@@ -2501,7 +2518,7 @@ fn compute_cascade(
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
         presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
-    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked()), stylesheet_cache:prepared.cache })
+    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked()).with_first_letters(first_letters), stylesheet_cache:prepared.cache })
 }
 
 fn user_agent(style: &mut Style, tag: &str, link: bool) {
@@ -3292,6 +3309,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         position=end;
                         target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before}
                             else if name.eq_ignore_ascii_case("after") {SelectorTarget::After}
+                            else if name.eq_ignore_ascii_case("first-letter") {SelectorTarget::FirstLetter}
                             else {return None;};
                         // This finite slice admits only a terminal pseudo-element.
                         // It never repairs a malformed suffix or later combinator.
@@ -3303,11 +3321,11 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                     let (name,end)=syntax::name_at(source,position)?;
                     position=end;
                     let name=name.as_ref();
-                    if name.eq_ignore_ascii_case("before") || name.eq_ignore_ascii_case("after") {
+                    if name.eq_ignore_ascii_case("before") || name.eq_ignore_ascii_case("after") || name.eq_ignore_ascii_case("first-letter") {
                         // CSS 2 legacy spelling is still used by major sites.
                         // Like ::before/::after, it is terminal and never a DOM target.
                         if state.in_has { return None; }
-                        target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else {SelectorTarget::After};
+                        target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else if name.eq_ignore_ascii_case("after") {SelectorTarget::After} else {SelectorTarget::FirstLetter};
                         skip_selector_space(bytes,&mut position);
                         if position!=bytes.len() {return None;}
                         add_specificity(&mut specificity, (0, 0, 1));

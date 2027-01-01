@@ -40,7 +40,7 @@ impl Engine<'_> {
             && matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_))).collect();
         let mut seen = HashSet::new();
         for node in texts {
-            let container = self.line_container(node);
+            let container = self.word_container(node);
             if seen.insert(container) { self.transform_lines(container); }
         }
     }
@@ -67,6 +67,7 @@ impl Engine<'_> {
                 }
                 NodeKind::Element { tag, .. } => {
                     // What floats or has a place of its own is not between them.
+                    if self.first_letter(node) { steps.extend(self.layout_children(node).iter().rev()); continue; }
                     if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
                     if tag == "br" || style.display.block_level() { text.push('\n'); }
                     else if style.display.atomic_inline() || style.skip_contents || self.replaced(node, tag) { text.push('\u{fffc}'); }
