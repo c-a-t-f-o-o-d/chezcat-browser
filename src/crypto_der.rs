@@ -2587,6 +2587,78 @@ pub fn encode_utf8_string_candidate(text: &str) -> Result<Vec<u8>, String> {
     encode(UTF8_STRING_TAG, text.as_bytes())
 }
 
+/// These checks operate on an exact structural candidate. The consuming type
+/// must still select its ISO 10646 repertoire, subset and control profile.
+pub enum Utf8StringCandidateConstraint<'a> {
+    Size { min: usize, max: usize },
+    PermittedAlphabet(&'a str),
+    SingleValue(&'a str),
+}
+
+pub fn validate_utf8_string_candidate_constraints(
+    candidate: Utf8StringCandidate<'_>,
+    constraints: &[Utf8StringCandidateConstraint<'_>],
+) -> Result<(), String> {
+    if candidate.text.len() > MAX_VALUE_BYTES ||
+        candidate.scalar_count != candidate.text.chars().count()
+    {
+        return Err("Invalid UTF8String candidate size or scalar count.".into());
+    }
+    for constraint in constraints {
+        match constraint {
+            Utf8StringCandidateConstraint::Size { min, max } => {
+                if min > max {
+                    return Err("Invalid UTF8String SIZE bounds.".into());
+                }
+                if candidate.scalar_count < *min || candidate.scalar_count > *max {
+                    return Err("UTF8String SIZE constraint failed.".into());
+                }
+            }
+            Utf8StringCandidateConstraint::PermittedAlphabet(alphabet) => {
+                if alphabet.len() > MAX_VALUE_BYTES {
+                    return Err("UTF8String alphabet limit exceeded.".into());
+                }
+                let mut allowed = Vec::new();
+                allowed.try_reserve(alphabet.chars().count())
+                    .map_err(|_| "UTF8String alphabet allocation failed.".to_owned())?;
+                allowed.extend(alphabet.chars());
+                allowed.sort_unstable();
+                allowed.dedup();
+                if candidate.text.chars().any(|scalar| allowed.binary_search(&scalar).is_err()) {
+                    return Err("UTF8String alphabet constraint failed.".into());
+                }
+            }
+            Utf8StringCandidateConstraint::SingleValue(expected) => {
+                if expected.len() > MAX_VALUE_BYTES {
+                    return Err("UTF8String single-value limit exceeded.".into());
+                }
+                if candidate.text != *expected {
+                    return Err("UTF8String single-value constraint failed.".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_utf8_string_candidate_constrained(
+    text: &str,
+    constraints: &[Utf8StringCandidateConstraint<'_>],
+) -> Result<Vec<u8>, String> {
+    let candidate = Utf8StringCandidate { text, scalar_count: text.chars().count() };
+    validate_utf8_string_candidate_constraints(candidate, constraints)?;
+    encode_utf8_string_candidate(text)
+}
+
+pub fn decode_utf8_string_candidate_constrained<'a>(
+    input: &'a [u8],
+    constraints: &[Utf8StringCandidateConstraint<'_>],
+) -> Result<Utf8StringCandidate<'a>, String> {
+    let candidate = decode_utf8_string_candidate(input)?;
+    validate_utf8_string_candidate_constraints(candidate, constraints)?;
+    Ok(candidate)
+}
+
 const OID_IRI_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 35 };
 const RELATIVE_OID_IRI_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 36 };
 pub const MAX_OID_IRI_LABELS: usize = 128;
@@ -4334,6 +4406,43 @@ mod tests {
         let mut frame = vec![0x0c, 0x83, 0x10, 0, 1];
         frame.extend_from_slice(&excessive);
         assert!(decode_utf8_string_candidate(&frame).is_err());
+    }
+
+    #[test]
+    fn utf8_string_candidate_size_counts_scalars_instead_of_utf8_octets() {
+        let text = "\u{1d11e}";
+        let size_one = [Utf8StringCandidateConstraint::Size { min: 1, max: 1 }];
+        let size_two = [Utf8StringCandidateConstraint::Size { min: 2, max: 2 }];
+        let frame = encode_utf8_string_candidate(text).unwrap();
+        assert_eq!(frame[0], 0x0c);
+        assert_eq!(frame[1], 4);
+        assert_eq!(encode_utf8_string_candidate_constrained(text, &size_one).unwrap(), frame);
+        assert_eq!(decode_utf8_string_candidate_constrained(&frame, &size_one).unwrap().scalar_count, 1);
+        assert!(encode_utf8_string_candidate_constrained(text, &size_two).is_err());
+        assert!(decode_utf8_string_candidate_constrained(&frame, &size_two).is_err());
+        assert!(validate_utf8_string_candidate_constraints(
+            Utf8StringCandidate { text, scalar_count: 4 }, &size_one).is_err());
+        assert!(validate_utf8_string_candidate_constraints(
+            Utf8StringCandidate { text, scalar_count: 1 },
+            &[Utf8StringCandidateConstraint::Size { min: 2, max: 1 }]).is_err());
+    }
+
+    #[test]
+    fn utf8_string_candidate_alphabet_and_single_value_keep_exact_sequence() {
+        let decomposed = "e\u{301}";
+        let composed = "\u{e9}";
+        let allowed = [Utf8StringCandidateConstraint::PermittedAlphabet(decomposed),
+                       Utf8StringCandidateConstraint::SingleValue(decomposed)];
+        let frame = encode_utf8_string_candidate_constrained(decomposed, &allowed).unwrap();
+        assert_eq!(decode_utf8_string_candidate_constrained(&frame, &allowed).unwrap().text,
+                   decomposed);
+        assert!(encode_utf8_string_candidate_constrained(composed, &allowed).is_err());
+        assert!(decode_utf8_string_candidate_constrained(
+            &encode_utf8_string_candidate(composed).unwrap(), &allowed).is_err());
+        let alphabet_only = [Utf8StringCandidateConstraint::PermittedAlphabet("e")];
+        assert!(encode_utf8_string_candidate_constrained(decomposed, &alphabet_only).is_err());
+        assert!(decode_utf8_string_candidate_constrained(&[0x0c, 2, 0xc0, 0xaf], &allowed).is_err());
+        assert!(decode_utf8_string_candidate_constrained(&[0x13, 1, b'e'], &allowed).is_err());
     }
 
     #[test]
