@@ -2586,6 +2586,15 @@ pub enum TeletexGraphicRendition {
     Underline,
 }
 
+/// Basic T.61 section 3.3.3.4 vertical spacing, in lines per 25.4 mm.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TeletexVerticalSpacing {
+    Six,
+    Four,
+    Three,
+    Twelve,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TeletexInitialCharacter {
     Space,
@@ -2635,6 +2644,7 @@ pub enum TeletexInitialCharacter {
     Ir106Substitute,
     Ir107PartialLine(TeletexPartialLineControl),
     Ir107GraphicRendition(TeletexGraphicRendition),
+    Ir107VerticalSpacing(TeletexVerticalSpacing),
 }
 
 impl TeletexInitialCharacter {
@@ -3036,6 +3046,21 @@ pub fn encode_teletex_initial_candidate(
     let mut g2 = 103;
     let mut gr = 2;
     for character in &value.characters {
+        if let TeletexInitialCharacter::Ir107VerticalSpacing(spacing) = character {
+            let parameter = match spacing {
+                TeletexVerticalSpacing::Six => b'0',
+                TeletexVerticalSpacing::Four => b'1',
+                TeletexVerticalSpacing::Three => b'2',
+                TeletexVerticalSpacing::Twelve => b'3',
+            };
+            if contents.len().checked_add(4).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
+                return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
+            }
+            contents.try_reserve(4).map_err(|_| TeletexInitialError::Invalid(
+                "TeletexString allocation failed.".into()))?;
+            contents.extend_from_slice(&[0x9b, parameter, 0x20, b'L']);
+            continue;
+        }
         if let TeletexInitialCharacter::Ir107GraphicRendition(rendition) = character {
             let parameter = match rendition {
                 TeletexGraphicRendition::Default => b'0',
@@ -3260,6 +3285,7 @@ pub fn encode_teletex_initial_candidate(
                 TeletexPartialLineControl::Up => 0x8c,
             },
             TeletexInitialCharacter::Ir107GraphicRendition(_) => unreachable!(),
+            TeletexInitialCharacter::Ir107VerticalSpacing(_) => unreachable!(),
         };
         if teletex_character_in_g0(byte, g0, g2, g1, gr)? != *character {
             return Err(TeletexInitialError::Invalid("Invalid registered TeletexString identity.".into()));
@@ -3292,6 +3318,20 @@ pub fn teletex_initial_candidate_value(
         if byte == 0x9b {
             if designation_waiting_for_graphic.is_some() {
                 return Err(TeletexInitialError::Invalid("Unused TeletexString designation.".into()));
+            }
+            let vertical_spacing = match tlv.value.get(index..index + 4) {
+                Some([0x9b, b'0', 0x20, b'L']) => Some((TeletexVerticalSpacing::Six, 4)),
+                Some([0x9b, b'1', 0x20, b'L']) => Some((TeletexVerticalSpacing::Four, 4)),
+                Some([0x9b, b'2', 0x20, b'L']) => Some((TeletexVerticalSpacing::Three, 4)),
+                Some([0x9b, b'3', 0x20, b'L']) => Some((TeletexVerticalSpacing::Twelve, 4)),
+                _ if tlv.value.get(index..index + 3) == Some(&[0x9b, 0x20, b'L']) =>
+                    Some((TeletexVerticalSpacing::Six, 3)),
+                _ => None,
+            };
+            if let Some((spacing, length)) = vertical_spacing {
+                characters.push(TeletexInitialCharacter::Ir107VerticalSpacing(spacing));
+                index += length;
+                continue;
             }
             let (rendition, length) = match tlv.value.get(index..index + 3) {
                 Some([0x9b, b'0', b'm']) => (TeletexGraphicRendition::Default, 3),
@@ -6680,6 +6720,40 @@ mod tests {
         }
         let frame = [0x14, 6, 0x1b, 0x28, 0x42, 0x9b, b'4', b'm'];
         assert!(decode_teletex_initial_candidate(&frame).is_err());
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir107_vertical_spacing() {
+        use TeletexVerticalSpacing::{Six, Four, Three, Twelve};
+        for (spacing, parameter) in [(Six, b'0'), (Four, b'1'), (Three, b'2'), (Twelve, b'3')] {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir107VerticalSpacing(spacing),
+                TeletexInitialCharacter::Ir102(b'A'),
+            ] };
+            let frame = [0x14, 5, 0x9b, parameter, 0x20, b'L', b'A'];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        assert_eq!(decode_teletex_initial_candidate(&[0x14, 3, 0x9b, 0x20, b'L'])
+                   .unwrap().characters,
+                   vec![TeletexInitialCharacter::Ir107VerticalSpacing(Six)]);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_invalid_ir107_vertical_spacing() {
+        for body in [
+            &[0x9b, b'4', 0x20, b'L'][..], &[0x9b, b'1', b'L'][..],
+            &[0x9b, b'0', b'1', 0x20, b'L'][..], &[0x9b, b'1', b';', b'2', 0x20, b'L'][..],
+            &[0x9b, b'1', 0x20][..], &[0x9b, 0x20][..],
+        ] {
+            let mut frame = vec![0x14, body.len() as u8];
+            frame.extend_from_slice(body);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(),
+                    "admitted invalid SVS sequence {body:?}");
+        }
+        // An earlier G0 designation cannot be consumed by a presentation control.
+        assert!(decode_teletex_initial_candidate(&[0x14, 7, 0x1b, 0x28, 0x42,
+                                                    0x9b, b'0', 0x20, b'L']).is_err());
     }
 
     #[test]
