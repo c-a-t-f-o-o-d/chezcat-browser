@@ -2588,6 +2588,8 @@ pub enum TeletexInitialCharacter {
     Ir102NonSpacingUnderline,
     /// An assigned ISO-IR 103 G2 position in the initial right half.
     Ir103(u8),
+    /// ISO-IR 103 column 4, associated with SPACE or a permitted Latin letter.
+    Ir103NonSpacingDiacritic(u8),
     Ir106Format(TeletexFormatControl),
     Ir106Substitute,
     Ir107PartialLine(TeletexPartialLineControl),
@@ -2645,6 +2647,11 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
         0xa1..=0xa8 | 0xab | 0xb0..=0xb8 | 0xbb..=0xbf =>
             Ok(TeletexInitialCharacter::Ir103(byte)),
         0xa9 | 0xaa | 0xac..=0xaf | 0xb9 | 0xba =>
+            Err(TeletexInitialError::Invalid("Unassigned ISO-IR 103 position.".into())),
+        // ISO-IR 103 column 4: these positions modify a following graphic.
+        0xc1..=0xc8 | 0xca | 0xcb | 0xcd..=0xcf =>
+            Ok(TeletexInitialCharacter::Ir103NonSpacingDiacritic(byte)),
+        0xc0 | 0xc9 | 0xcc | 0xd0..=0xdf =>
             Err(TeletexInitialError::Invalid("Unassigned ISO-IR 103 position.".into())),
         0x1b | 0x80..=0xff => Err(TeletexInitialError::UnsupportedTransfer),
         _ => Err(TeletexInitialError::Invalid("TeletexString control byte.".into())),
@@ -2734,6 +2741,27 @@ fn validate_teletex_underlines(
     Ok(())
 }
 
+/// T.61 section 4.1.3.1(d) represents a separate diacritical mark by its
+/// supplementary position immediately followed by SPACE. Other letter
+/// associations require the repertoire's permitted-combination rules.
+fn validate_teletex_diacritic_spaces(
+    characters: &[TeletexInitialCharacter],
+) -> Result<(), TeletexInitialError> {
+    for pair in characters.windows(2) {
+        if let TeletexInitialCharacter::Ir103NonSpacingDiacritic(_) = pair[0] {
+            if pair[1] != TeletexInitialCharacter::Space {
+                return Err(TeletexInitialError::Invalid(
+                    "Unresolved TeletexString diacritic association.".into()));
+            }
+        }
+    }
+    if matches!(characters.last(), Some(TeletexInitialCharacter::Ir103NonSpacingDiacritic(_))) {
+        return Err(TeletexInitialError::Invalid(
+            "Unassociated TeletexString diacritic.".into()));
+    }
+    Ok(())
+}
+
 /// Encode source-established initial G0/G2 graphics and nonshifting controls.
 /// The T61String alias names the same ASN.1 type; this candidate
 /// does not admit schema values.
@@ -2746,6 +2774,7 @@ pub fn encode_teletex_initial_candidate(
     validate_teletex_partial_lines(&value.characters)?;
     validate_teletex_form_feeds(&value.characters)?;
     validate_teletex_underlines(&value.characters)?;
+    validate_teletex_diacritic_spaces(&value.characters)?;
     let mut contents = Vec::new();
     contents.try_reserve_exact(value.characters.len())
         .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
@@ -2756,6 +2785,7 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Ir102(byte) => *byte,
             TeletexInitialCharacter::Ir102NonSpacingUnderline => 0x5f,
             TeletexInitialCharacter::Ir103(byte) => *byte,
+            TeletexInitialCharacter::Ir103NonSpacingDiacritic(byte) => *byte,
             TeletexInitialCharacter::Ir106Format(control) => match control {
                 TeletexFormatControl::Backspace => 0x08,
                 TeletexFormatControl::LineFeed => 0x0a,
@@ -2791,6 +2821,7 @@ pub fn teletex_initial_candidate_value(
     validate_teletex_partial_lines(&characters)?;
     validate_teletex_form_feeds(&characters)?;
     validate_teletex_underlines(&characters)?;
+    validate_teletex_diacritic_spaces(&characters)?;
     Ok(TeletexInitialCandidate { characters })
 }
 
@@ -4682,6 +4713,58 @@ mod tests {
             vec![TeletexInitialCharacter::Ir102(b'#')]);
         assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, 0xa6]).unwrap().characters,
             vec![TeletexInitialCharacter::Ir103(0xa6)]);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_keeps_ir103_diacritics_as_separate_graphics() {
+        for byte in (0xc1..=0xc8).chain([0xca, 0xcb]).chain(0xcd..=0xcf) {
+            let mark = TeletexInitialCharacter::Ir103NonSpacingDiacritic(byte);
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir102(b'A'), mark, TeletexInitialCharacter::Space,
+            ] };
+            let frame = [0x14, 3, b'A', byte, b' '];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+            let underlined = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir102NonSpacingUnderline, mark,
+                TeletexInitialCharacter::Space,
+            ] };
+            let frame = [0x14, 3, 0x5f, byte, b' '];
+            assert_eq!(encode_teletex_initial_candidate(&underlined).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), underlined);
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unassociated_and_unassigned_diacritics() {
+        for byte in (0xc1..=0xc8).chain([0xca, 0xcb]).chain(0xcd..=0xcf) {
+            let mark = TeletexInitialCharacter::Ir103NonSpacingDiacritic(byte);
+            for characters in [vec![mark], vec![mark, TeletexInitialCharacter::Ir102(b'A')],
+                               vec![mark, TeletexInitialCharacter::Ir106Substitute,
+                                    TeletexInitialCharacter::Space]] {
+                assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate { characters }).is_err());
+            }
+            for contents in [vec![byte], vec![byte, b'A'], vec![byte, 0x1a, b' ']] {
+                let mut frame = vec![0x14, contents.len() as u8];
+                frame.extend(contents);
+                assert!(decode_teletex_initial_candidate(&frame).is_err());
+            }
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+                characters: vec![TeletexInitialCharacter::Ir103(byte), TeletexInitialCharacter::Space]
+            }).is_err());
+        }
+        for byte in [0xc0, 0xc9, 0xcc] {
+            assert!(matches!(decode_teletex_initial_candidate(&[0x14, 2, byte, b' ']),
+                             Err(TeletexInitialError::Invalid(_))));
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+                characters: vec![TeletexInitialCharacter::Ir103NonSpacingDiacritic(byte),
+                                 TeletexInitialCharacter::Space]
+            }).is_err());
+        }
+        for byte in 0xd0..=0xdf {
+            assert!(matches!(decode_teletex_initial_candidate(&[0x14, 1, byte]),
+                             Err(TeletexInitialError::Invalid(_))));
+        }
     }
 
     #[test]
