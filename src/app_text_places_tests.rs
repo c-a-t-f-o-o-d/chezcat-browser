@@ -192,6 +192,46 @@ fn fields_with_transformed_letters_paint_select_and_copy_their_own() {
     assert!(wrong.is_empty() && count > 300, "{count}, {} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
+/// Every alignment of a field and a text area puts letters, marks, the caret
+/// and the places for the pointer together.
+#[test]
+fn placed_lines_of_fields_paint_select_and_copy_their_letters() {
+    let (mut wrong, mut count) = (Vec::new(), 0);
+    for (start, end) in [("<input", ">"), ("<textarea", "></textarea>")] {
+        for zoom in [1., 1.5] {
+            for text in ["ofio AV", "AV \u{5e9}\u{5dc}\u{5d5}\u{5dd} fi 12", "(ofi AV, Vo)"] {
+                for style in ["text-align:right", "text-align:end;direction:rtl", "text-align:center", "text-align-last:justify", "text-align:justify-all;text-justify:inter-character", "text-indent:50px", "text-indent:30px;text-align:center;direction:rtl",
+                    "letter-spacing:4px;word-spacing:9px", "text-align:right;letter-spacing:3px", "hanging-punctuation:first last force-end;text-align:right", "text-align:right;width:130px", "text-align:center;width:150px;letter-spacing:2px"] {
+                    count += field_agrees(&format!("{start} style='font:40px First,Second;height:150px;width:500px;{style}'{end}"), text, zoom, true, &mut wrong);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty() && count > 300, "{count}, {} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// A control draws its line where a block with the same style has it.
+#[test]
+fn controls_place_their_lines_like_the_blocks_of_a_page() {
+    let ink = |markup: &str, control: bool| {
+        let app = app(markup, true);
+        let canvas = app.draw();
+        let (left, top, right, bottom) = if control { let rect = &app.page.controls[0]; (rect.x + 3, rect.y + 3, rect.x + rect.width - 3, rect.y + rect.height - 3) } else { (0, 0, 900, 200) };
+        let dark = |x: i32, y: i32| { let pixel = canvas.pixels[(y + app.content_top()) as usize * canvas.width + x as usize]; [pixel >> 16 & 255, pixel >> 8 & 255, pixel & 255].iter().all(|part| *part < 110) };
+        let columns: Vec<i32> = (left..right).filter(|&x| (top..bottom).any(|y| dark(x, y))).collect();
+        [columns[0], columns[columns.len() - 1]]
+    };
+    for style in ["", "text-align:right", "text-align:center", "text-align:justify-all", "text-align-last:end", "text-indent:60px", "text-align:right;letter-spacing:6px", "word-spacing:20px", "hanging-punctuation:last;text-align:right", "direction:rtl", "direction:rtl;text-align:center;text-indent:40px"] {
+        // The room of a control begins 6 pixels inside of it.
+        let block = ink(&format!("<div style='margin-left:6px;width:488px;{style}'>AV oAV</div>"), false);
+        for (start, end) in [("<input value='AV oAV'", ">"), ("<textarea", ">AV oAV</textarea>"), ("<button", ">AV oAV</button>")] {
+            let style = if start == "<button" && !style.contains("text-align:") { format!("text-align:start;{style}") } else { style.to_string() };
+            let own = ink(&format!("{start} style='margin:0;padding:0;border:0;color:#000;font:40px First;width:500px;height:120px;{style}'{end}"), true);
+            assert!(own.iter().zip(block).all(|(own, block)| own.abs_diff(block) <= 1), "{start} {style}: {own:?} {block:?}");
+        }
+    }
+}
+
 /// Text that runs down is the picture of ordinary text, turned, with its
 /// lines, marks and places.
 #[test]

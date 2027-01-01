@@ -93,7 +93,7 @@ mod hanging_punctuation;
 mod text_transform;
 pub(crate) use text_transform::{Case, TextTransform, NAME as TEXT_TRANSFORM};
 pub(crate) use hanging_punctuation::{HangingPunctuation, HangingStops, NAME as HANGING_PUNCTUATION};
-pub(crate) use text_align::{property as aligns_text, LastAlign, TextJustify};
+pub(crate) use text_align::{line_side, property as aligns_text, stiff_side, LastAlign, TextJustify};
 #[path = "css_writing_mode.rs"]
 pub(crate) mod writing_mode;
 pub(crate) use writing_mode::{Combine, TextOrientation, Writing, WritingMode};
@@ -1661,6 +1661,7 @@ fn compute_cascade(
             )))
         {
             style.background = Some(0xe3edf2);
+            (style.align, style.align_end) = (Align::Center, None);
         }
         if node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "details" | "summary") {
             style.display = Display::Block;
@@ -2650,6 +2651,12 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
     }
     if matches!(tag, "input" | "select" | "button" | "textarea") {
         (style.math.auto, style.math.transform) = (false, TextTransform::NONE);
+        (style.letter_spacing, style.word_spacing) = (Length::Px(0.0), Length::Px(0.0));
+        (style.letter_spacing_known, style.word_spacing_known) = (true, true);
+        style.text_indent = TextIndent::default();
+        style.text_indent_known = true;
+        if tag == "button" { (style.align, style.align_end) = (Align::Center, None); } else { (style.align, style.align_end) = (Align::Left, Some(false)); }
+        (style.align_last, style.legacy_align) = (LastAlign::Auto, None);
     }
     if tag == "textarea" {
         style.white_space = WhiteSpace::PreWrap;

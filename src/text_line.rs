@@ -9,6 +9,10 @@ use crate::text_breaks::SOFT_HYPHEN;
 use crate::text::{FontSpec, Shape, MAX_SHAPED_CHARACTERS};
 use std::ops::Range;
 
+#[path = "text_control_lines.rs"]
+mod control;
+pub(crate) use control::{ControlLines, Stand};
+
 /// Characters of one direction, and where they stand in the line.
 struct Piece { first: usize, shape: Shape, x: i32 }
 
@@ -19,6 +23,8 @@ pub(crate) struct TextLine {
     length: usize,
     /// Whether the line begins on its right side.
     pub(crate) rtl: bool,
+    /// Where a control begins it, if its style asks for a place.
+    start: Option<control::Start>,
 }
 
 /// The parts of a line that have one level each. White space at the end of a
@@ -39,8 +45,17 @@ pub(crate) fn parts(characters: &[char], levels: &[u8], rtl: bool) -> Vec<(Range
 }
 
 impl FontSpec {
-    /// A line in a given direction, or in that of its first letter.
+    /// A line in a given direction, or in that of its first letter. The only
+    /// line of a control has its place.
     pub(crate) fn line(&self, text: &str, rtl: Option<bool>) -> TextLine {
+        let line = self.loose_line(text, rtl);
+        let Some(lines) = self.control_lines() else { return line };
+        let characters: Vec<char> = text.chars().take(line.len()).collect();
+        line.placed(lines, &characters, Stand::ALONE, lines.room)
+    }
+
+    /// The same without a place.
+    pub(crate) fn loose_line(&self, text: &str, rtl: Option<bool>) -> TextLine {
         if text.is_ascii() && rtl != Some(true) { return self.plain(text); }
         let characters: Vec<char> = text.chars().take(MAX_SHAPED_CHARACTERS).collect();
         let rtl = rtl.unwrap_or_else(|| bidi::begins_right_to_left(&characters));
@@ -50,7 +65,7 @@ impl FontSpec {
 
     fn plain(&self, text: &str) -> TextLine {
         let shape = self.shape(text);
-        TextLine { width: shape.width(), length: shape.len(), pieces: vec![Piece { first: 0, shape, x: 0 }], rtl: false }
+        TextLine { width: shape.width(), length: shape.len(), pieces: vec![Piece { first: 0, shape, x: 0 }], rtl: false, start: None }
     }
 
     /// A part of a paragraph whose levels are known.
@@ -65,7 +80,7 @@ impl FontSpec {
         let (characters, levels) = (&all[own.clone()], &levels[own.clone()]);
         let mut parts = parts(characters, levels, rtl);
         if parts.is_empty() { parts.push((0..0, u8::from(rtl))); }
-        let mut pieces: Vec<Piece> = parts.iter().map(|(range, level)| {
+        let pieces: Vec<Piece> = parts.iter().map(|(range, level)| {
             let font = self.clone().with_right_to_left(level % 2 == 1);
             let shape = match &shown {
                 Some(shown) => font.shape_part(all, own.start + range.start..own.start + range.end, shown),
@@ -73,13 +88,26 @@ impl FontSpec {
             };
             Piece { first: range.start, shape, x: 0 }
         }).collect();
+        let mut pieces = self.space_pieces(characters, pieces);
         let levels: Vec<u8> = parts.iter().map(|part| part.1).collect();
         let mut width = 0i32;
         for at in bidi::order(&levels) {
             pieces[at].x = width;
             width = width.saturating_add(pieces[at].shape.width());
         }
-        TextLine { pieces, width, length: characters.len(), rtl }
+        TextLine { pieces, width, length: characters.len(), rtl, start: None }
+    }
+
+    /// Letters have their room between the parts of a line too.
+    fn space_pieces(&self, characters: &[char], pieces: Vec<Piece>) -> Vec<Piece> {
+        let [room, _] = self.spacing();
+        if room == 0 || pieces.len() < 2 { return pieces; }
+        let mut letters = crate::text_letter_spacing::Letters::default();
+        let apart: Vec<bool> = characters.iter().map(|&character| letters.room(character)).collect();
+        pieces.into_iter().map(|mut piece| {
+            if piece.first > 0 && apart.get(piece.first) == Some(&true) { piece.shape = piece.shape.stretched(&[[room, 0]]); }
+            piece
+        }).collect()
     }
 }
 
@@ -106,7 +134,9 @@ impl TextLine {
         // The caret at the end belongs to the last character.
         let own = if index == self.length { index.saturating_sub(1) } else { index };
         let piece = &self.pieces[self.pieces.iter().rposition(|piece| piece.first <= own).unwrap_or(0)];
-        piece.x.saturating_add(piece.shape.x(index - piece.first))
+        let x = piece.x.saturating_add(piece.shape.x(index - piece.first));
+        // The caret beside a sign that hangs waits at the edge of its room.
+        match self.start { Some(start) if start.fits => x.clamp(start.edges[0], start.edges[1].max(start.edges[0])), _ => x }
     }
 
     /// How much room the characters before this one take.
@@ -171,16 +201,23 @@ impl TextLine {
     /// The left side of the line in a field that is scrolled past some
     /// characters. The line begins at the left or right side of the field.
     pub(crate) fn origin(&self, room: i32, offset: usize) -> i32 {
-        let past = self.along(offset);
+        let past = self.along(offset).saturating_sub(self.lead(offset));
         if self.rtl { room.saturating_sub(self.width).saturating_add(past) } else { -past }
     }
 
+    /// The way from the edge to the line, which a scrolled one has behind it.
+    fn lead(&self, offset: usize) -> i32 { self.start.filter(|_| offset == 0).map_or(0, |start| start.place) }
+
+    /// Where the line of a control begins whose style asks for a place.
+    pub(crate) fn place(&self, room: i32) -> Option<i32> { self.start.map(|_| self.origin(room, 0)) }
+
     /// The nearest scroll position that shows the caret.
     pub(crate) fn scrolled(&self, offset: usize, cursor: usize, room: i32) -> usize {
+        if self.start.is_some_and(|start| start.fits) { return 0; }
         let mut offset = offset.min(self.length);
         let caret = if self.rtl { self.width.saturating_sub(self.x(cursor)) } else { self.x(cursor) };
         while offset > 0 && self.along(offset) > caret { offset -= 1; }
-        while offset < self.length && caret - self.along(offset) > room { offset += 1; }
+        while offset < self.length && caret - self.along(offset) + self.lead(offset) > room { offset += 1; }
         offset
     }
 }

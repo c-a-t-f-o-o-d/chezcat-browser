@@ -65,7 +65,8 @@ fn caption(canvas: &mut Canvas, rect: &ControlBox, y: i32, control: &Control, co
         ))));
         let caption = font.fit(&control.caption, (width - 12).max(0));
         let shape = font.line(&caption, rect.rtl);
-        shape.draw(canvas, x + (width - shape.width()) / 2, y + (height - shape.height()) / 2, color);
+        let left = shape.place((width - 12).max(0)).map_or((width - shape.width()) / 2, |left| 6 + left);
+        shape.draw(canvas, x + left, y + (height - shape.height()) / 2, color);
         canvas.set_clip(Some(clip));
         return;
     }

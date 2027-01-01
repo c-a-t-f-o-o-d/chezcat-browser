@@ -20,6 +20,28 @@ const JUSTIFY: [(&str, TextJustify); 5] = [("auto", TextJustify::Auto), ("none",
 
 fn named<T: Copy>(list: &[(&str, T)], word: &str) -> Option<T> { list.iter().find(|entry| entry.0 == word).map(|entry| entry.1) }
 
+/// How a line is aligned: a `soft` one goes on, and others can have their own
+/// way. `end` stands for a side that follows the direction of the line.
+pub(crate) fn line_side(align: Align, end: Option<bool>, last: LastAlign, soft: bool, rtl: bool) -> Align {
+    let side = |end: bool| if end == rtl { Align::Left } else { Align::Right };
+    let all = end.map_or(align, side);
+    match last {
+        _ if soft => all,
+        LastAlign::Auto => if all == Align::Justify { side(false) } else { all },
+        LastAlign::Start => side(false),
+        LastAlign::End => side(true),
+        LastAlign::Left => Align::Left,
+        LastAlign::Right => Align::Right,
+        LastAlign::Center => Align::Center,
+        LastAlign::Justify => Align::Justify,
+    }
+}
+
+/// The same for a line that cannot be stretched.
+pub(crate) fn stiff_side(align: Align, end: Option<bool>, last: LastAlign, rtl: bool) -> Align {
+    match line_side(align, end, last, false, rtl) { Align::Justify => Align::Center, align => align }
+}
+
 type All = (Align, Option<bool>);
 const START: All = (Align::Left, Some(false));
 

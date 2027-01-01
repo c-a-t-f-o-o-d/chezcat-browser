@@ -58,6 +58,7 @@ mod margins;
 mod margin_tests;
 #[path = "layout_justify.rs"]
 mod justify;
+pub(crate) use justify::{half_rooms, joint, Group};
 #[cfg(test)]
 #[path = "layout_justify_tests.rs"]
 mod justify_tests;
@@ -98,6 +99,7 @@ mod inline;
 mod line_breaks;
 #[path = "layout_hanging.rs"]
 mod hanging;
+pub(crate) use hanging::{closing_sign, opening_sign, stop_sign};
 pub(crate) use line_breaks::RowRules;
 #[path = "layout_bidi.rs"]
 mod bidi_order;
@@ -3287,7 +3289,8 @@ impl<'a> Engine<'a> {
 
     /// The font of a control, which holds its text as a whole.
     fn control_font(&self, style: &Style) -> Option<FontSpec> {
-        self.font_spec(style).map(|font| font.with_transform(style.math.transform, crate::font_shaping::capitals::Tongue::of(style.language)))
+        let spacing = [self.letter_spacing(style), if style.word_spacing == Length::Px(0.0) { 0 } else { self.length(style.word_spacing.clone(), 0, style).unwrap_or(0) }];
+        self.font_spec(style).map(|font| font.with_transform(style.math.transform, crate::font_shaping::capitals::Tongue::of(style.language)).with_spacing(spacing))
     }
 
     fn length(&self, length: Length, reference: i32, style: &Style) -> Option<i32> {

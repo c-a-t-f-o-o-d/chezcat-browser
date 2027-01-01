@@ -43,6 +43,12 @@ fn stop(character: char) -> bool {
     matches!(character, ',' | '.' | '\u{60c}' | '\u{6d4}' | '\u{3001}' | '\u{3002}' | '\u{ff0c}' | '\u{ff0e}' | '\u{fe50}'..='\u{fe52}' | '\u{ff61}' | '\u{ff64}')
 }
 
+/// The signs that hang over the start of the first line of a control, over
+/// the end of its last one, and over the end of any.
+pub(crate) fn opening_sign(character: char) -> bool { open(character) || quote(character) || character == '\u{3000}' }
+pub(crate) fn closing_sign(character: char) -> bool { close(character) || quote(character) }
+pub(crate) fn stop_sign(character: char) -> bool { stop(character) }
+
 /// How many characters beside a sign are enough to find its room.
 pub(super) const NEAR: usize = 32;
 
