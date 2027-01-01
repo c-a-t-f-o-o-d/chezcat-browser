@@ -2584,6 +2584,8 @@ pub enum TeletexInitialCharacter {
     Space,
     Delete,
     Ir102(u8),
+    /// ISO-IR 102 position 5/15, associated with a following graphic.
+    Ir102NonSpacingUnderline,
     /// An assigned ISO-IR 103 G2 position in the initial right half.
     Ir103(u8),
     Ir106Format(TeletexFormatControl),
@@ -2599,7 +2601,7 @@ pub struct TeletexInitialCandidate {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TeletexInitialError {
     Invalid(String),
-    /// ISO-IR 102 defers these positions to conditions in T.61.
+    /// ISO-IR 102 defers these unresolved positions to conditions in T.61.
     ConditionalCharacter(u8),
     UnsupportedTransfer,
 }
@@ -2619,9 +2621,12 @@ fn teletex_initial_character(byte: u8) -> Result<TeletexInitialCharacter, Telete
         0x8c => Ok(TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Up)),
         b' ' => Ok(TeletexInitialCharacter::Space),
         0x7f => Ok(TeletexInitialCharacter::Delete),
-        // ISO-IR 102, pages 3, 4 and 6: these three positions carry a
-        // T.61 qualification, so this candidate cannot establish admission.
-        0x23 | 0x24 | 0x5f => Err(TeletexInitialError::ConditionalCharacter(byte)),
+        // T.61 Table 1 and sections 3.2.3.9 and 4.1.3.1(e): 5/15 is a
+        // nonspacing underline associated with a later graphic.
+        0x5f => Ok(TeletexInitialCharacter::Ir102NonSpacingUnderline),
+        // ISO-IR 102, pages 3, 4 and 6: these positions retain a T.61
+        // qualification that this initial candidate does not yet resolve.
+        0x23 | 0x24 => Err(TeletexInitialError::ConditionalCharacter(byte)),
         // Six positions in the registered 94-position chart have no character.
         0x5c | 0x5e | 0x60 | 0x7b | 0x7d | 0x7e =>
             Err(TeletexInitialError::Invalid("Unassigned ISO-IR 102 position.".into())),
@@ -2692,6 +2697,34 @@ fn validate_teletex_form_feeds(
     Ok(())
 }
 
+/// T.61 permits controls between a nonspacing underline and the graphic to
+/// which it applies. SPACE is a graphic here; DELETE is not.
+fn validate_teletex_underlines(
+    characters: &[TeletexInitialCharacter],
+) -> Result<(), TeletexInitialError> {
+    let mut pending = false;
+    for character in characters {
+        match character {
+            TeletexInitialCharacter::Ir102NonSpacingUnderline if pending =>
+                return Err(TeletexInitialError::Invalid(
+                    "Repeated TeletexString nonspacing underline.".into())),
+            TeletexInitialCharacter::Ir102NonSpacingUnderline => pending = true,
+            TeletexInitialCharacter::Space |
+            TeletexInitialCharacter::Ir102(_) |
+            TeletexInitialCharacter::Ir103(_) => pending = false,
+            TeletexInitialCharacter::Delete if pending =>
+                return Err(TeletexInitialError::Invalid(
+                    "TeletexString underline cannot apply to DELETE.".into())),
+            _ => {}
+        }
+    }
+    if pending {
+        return Err(TeletexInitialError::Invalid(
+            "Unassociated TeletexString nonspacing underline.".into()));
+    }
+    Ok(())
+}
+
 /// Encode source-established initial G0/G2 graphics and nonshifting controls.
 /// The T61String alias names the same ASN.1 type; this candidate
 /// does not admit schema values.
@@ -2703,6 +2736,7 @@ pub fn encode_teletex_initial_candidate(
     }
     validate_teletex_partial_lines(&value.characters)?;
     validate_teletex_form_feeds(&value.characters)?;
+    validate_teletex_underlines(&value.characters)?;
     let mut contents = Vec::new();
     contents.try_reserve_exact(value.characters.len())
         .map_err(|_| TeletexInitialError::Invalid("TeletexString allocation failed.".into()))?;
@@ -2711,6 +2745,7 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Space => b' ',
             TeletexInitialCharacter::Delete => 0x7f,
             TeletexInitialCharacter::Ir102(byte) => *byte,
+            TeletexInitialCharacter::Ir102NonSpacingUnderline => 0x5f,
             TeletexInitialCharacter::Ir103(byte) => *byte,
             TeletexInitialCharacter::Ir106Format(control) => match control {
                 TeletexFormatControl::Backspace => 0x08,
@@ -2746,6 +2781,7 @@ pub fn teletex_initial_candidate_value(
     }
     validate_teletex_partial_lines(&characters)?;
     validate_teletex_form_feeds(&characters)?;
+    validate_teletex_underlines(&characters)?;
     Ok(TeletexInitialCandidate { characters })
 }
 
@@ -4575,7 +4611,7 @@ mod tests {
 
     #[test]
     fn teletex_initial_candidate_refuses_unresolved_and_unassigned_positions() {
-        for byte in [0x23, 0x24, 0x5f] {
+        for byte in [0x23, 0x24] {
             let frame = [0x14, 1, byte];
             assert_eq!(decode_teletex_initial_candidate(&frame),
                 Err(TeletexInitialError::ConditionalCharacter(byte)));
@@ -4645,6 +4681,67 @@ mod tests {
             Err(TeletexInitialError::ConditionalCharacter(b'#')));
         assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, 0xa6]).unwrap().characters,
             vec![TeletexInitialCharacter::Ir103(0xa6)]);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_associates_nonspacing_underline() {
+        let underline = TeletexInitialCharacter::Ir102NonSpacingUnderline;
+        for (graphic, byte) in [
+            (TeletexInitialCharacter::Space, b' '),
+            (TeletexInitialCharacter::Ir102(b'A'), b'A'),
+            (TeletexInitialCharacter::Ir103(0xa6), 0xa6),
+        ] {
+            let value = TeletexInitialCandidate { characters: vec![underline, graphic] };
+            let frame = [0x14, 2, 0x5f, byte];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate {
+            characters: (0..64).flat_map(|_| [underline, TeletexInitialCharacter::Space]).collect(),
+        };
+        let frame = encode_teletex_initial_candidate(&value).unwrap();
+        assert_eq!(&frame[..3], &[0x14, 0x81, 0x80]);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_allows_controls_before_underlined_graphic() {
+        let underline = TeletexInitialCharacter::Ir102NonSpacingUnderline;
+        let down = TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Down);
+        let up = TeletexInitialCharacter::Ir107PartialLine(TeletexPartialLineControl::Up);
+        let value = TeletexInitialCandidate { characters: vec![
+            underline, down, TeletexInitialCharacter::Space, up,
+            underline, TeletexInitialCharacter::Ir106Format(TeletexFormatControl::Backspace),
+            TeletexInitialCharacter::Ir102(b'A'),
+        ] };
+        let frame = [0x14, 7, 0x5f, 0x8b, b' ', 0x8c, 0x5f, 0x08, b'A'];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_unassociated_underline() {
+        let underline = TeletexInitialCharacter::Ir102NonSpacingUnderline;
+        let bs = TeletexInitialCharacter::Ir106Format(TeletexFormatControl::Backspace);
+        for (characters, contents) in [
+            (vec![underline], vec![0x5f]),
+            (vec![TeletexInitialCharacter::Ir102(b'A'), underline], vec![b'A', 0x5f]),
+            (vec![underline, bs], vec![0x5f, 0x08]),
+            (vec![underline, underline, TeletexInitialCharacter::Space], vec![0x5f, 0x5f, b' ']),
+            (vec![underline, TeletexInitialCharacter::Delete], vec![0x5f, 0x7f]),
+        ] {
+            assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate { characters }).is_err());
+            let mut frame = vec![0x14, contents.len() as u8];
+            frame.extend_from_slice(&contents);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(encode_teletex_initial_candidate(&TeletexInitialCandidate {
+            characters: vec![TeletexInitialCharacter::Ir102(0x5f), TeletexInitialCharacter::Space]
+        }).is_err());
+        for byte in [0x23, 0x24] {
+            assert_eq!(decode_teletex_initial_candidate(&[0x14, 1, byte]),
+                Err(TeletexInitialError::ConditionalCharacter(byte)));
+        }
     }
 
     #[test]
