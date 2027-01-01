@@ -88,6 +88,7 @@ impl Network<'_, '_> {
             Ok(())
         });
         let answers = link.speak(line);
+        if let Some(folder) = &start.0.location.root { link.give_folder(folder); }
         link.post(LOADS, |out| { line.write(out); start.write(out); });
         let told = std::cell::Cell::new(false);
         // No answer means that the load is stopped.

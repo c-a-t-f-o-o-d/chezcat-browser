@@ -127,6 +127,10 @@ fn wrong_message(what: &str, task: &Task) -> Output {
         // A question for cookies that names no document. Only its address differs.
         "cookies at an address" => { task.shared.send(&cookies("/a?b")); answer(picture(1, 1, 1)) }
         "cookies at a wrong address" => { task.shared.send(&cookies("/a HTTP/1.1\r\nX: y")); answer(picture(1, 1, 1)) }
+        // A file that is there, in a folder that no document here came from.
+        "file of a folder" => { let file = std::env::current_exe().unwrap(); answer(Err(crate::loader::page_files::place(&file, file.parent().unwrap()).map_or_else(|refused| refused, |place| format!("{place:?}")))) }
+        "file itself" => answer(Err(crate::navigation::read_limited(&std::env::current_exe().unwrap(), usize::MAX - 1).map_or_else(|refused| refused, |file| format!("{} bytes", file.len())))),
+        "font of nobody" => answer(Err(crate::loader::page_files::font(usize::MAX).is_some().to_string())),
         // What this process knows, as the text of an error.
         "time" => answer(Err(crate::wire::Clock::now().elapsed().as_micros().to_string())),
         "loads" => answer(Err(crate::loader::page_port::RUNNING.load(std::sync::atomic::Ordering::Relaxed).to_string())),
@@ -647,6 +651,17 @@ fn an_address_that_no_parser_writes_ends_the_process_that_sends_it() {
     assert_eq!(page.answers(), number);
     assert_eq!(page.picture(wrong("cookies at a wrong address")).err().as_deref(), Some(BROKEN));
     assert!(matches!(lines::to_page(page.side), Some(None)));
+}
+
+#[test]
+fn a_page_process_gets_no_file_that_is_not_of_its_documents() {
+    let page = with_pages();
+    let number = page.answers();
+    assert!(std::fs::metadata(std::env::current_exe().unwrap()).is_ok());
+    assert_eq!(page.picture(wrong("file of a folder")).err().as_deref(), Some(crate::navigation::OUTSIDE));
+    assert_eq!(page.picture(wrong("file itself")).err().as_deref(), Some("A page process opens no files."));
+    assert_eq!(page.picture(wrong("font of nobody")).err().as_deref(), Some("false"));
+    assert_eq!(page.answers(), number, "the same process goes on");
 }
 
 #[test]

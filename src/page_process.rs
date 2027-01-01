@@ -246,6 +246,8 @@ struct Process {
     waiting: Arc<Mutex<Waiting>>,
     large: Arc<Half>,
     lines: Arc<lines::Lines>,
+    /// The folders of the local documents that were loaded there.
+    folders: Mutex<std::collections::BTreeSet<std::path::PathBuf>>,
 }
 
 impl Process {
@@ -256,7 +258,7 @@ impl Process {
         let (waiting, large) = (Arc::<Mutex<Waiting>>::default(), Half::window());
         let (sender, messages) = mpsc::channel::<Message>();
         let lines = Arc::<lines::Lines>::default();
-        let process = Arc::new(Self { child: Mutex::new(child), orders: sender, waiting: waiting.clone(), large: large.clone(), lines: lines.clone() });
+        let process = Arc::new(Self { child: Mutex::new(child), orders: sender, waiting: waiting.clone(), large: large.clone(), lines: lines.clone(), folders: Mutex::default() });
         let mut pipe = orders.ok_or(ENDED)?;
         let owner = Arc::downgrade(&process);
         std::thread::Builder::new().name("page-orders".into()).spawn(move || while let Ok((mut message, secret)) = messages.recv() {

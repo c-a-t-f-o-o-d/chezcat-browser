@@ -240,7 +240,7 @@ mod bytes {
     wire!(enum Origin { Named(size, written) });
 
     /// The fonts that the browser has read, and where the others are. Only a
-    /// page gets them, and it reads them here.
+    /// page gets them. In its page process it asks for the others.
     impl Wire for Installed {
         fn write(&self, out: &mut Output) {
             self.faces.len().write(out);
@@ -269,6 +269,9 @@ mod bytes {
         once!(@shared);
     }
 
+    wire!(struct SystemFonts(fonts));
+    wire!(struct FontFile { origin, bytes, index });
+    wire!(struct FontLetters { parts, index });
     wire!(struct SentBook { installed, page_fonts, others });
 
     impl Wire for Drawn {

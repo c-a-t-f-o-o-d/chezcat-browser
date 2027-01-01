@@ -912,6 +912,56 @@ fn a_local_page_loads_a_picture_of_its_folder() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// Only the real place of a file tells whether it is in the folder.
+#[test]
+fn scripts_of_a_local_page_reach_the_files_of_its_folder_only() {
+    let folder = std::env::temp_dir().join(format!("chezcat-local-files-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("site/inner")).unwrap();
+    let dot = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>";
+    for name in ["site/dot.svg", "site/inner/dot.svg", "other.svg"] { std::fs::write(folder.join(name), dot).unwrap(); }
+    std::fs::write(folder.join("site/inner/wide.css"), "#box{width:123px}").unwrap();
+    std::fs::write(folder.join("other.css"), "#box{width:9px}").unwrap();
+    std::fs::write(folder.join("site/page.html"), "<title>first</title><link rel=stylesheet href='inner/wide.css'><link rel=stylesheet href='../other.css'>\
+        <body><div id=box></div><img id=own src='inner/dot.svg'><img id=other src='../other.svg'><script>var width=function(id){return document.getElementById(id).naturalWidth};var said=[];['dot.svg','inner/../inner/dot.svg','../other.svg','missing.svg','../missing.svg'].forEach(function(name,at){\
+        var e=document.createElement('img');e.onload=function(){tell(at,'yes')};e.onerror=function(){tell(at,'no')};e.src=name});\
+        function tell(at,what){said[at]=what;if(said.filter(Boolean).length==5)document.title=said.concat(document.getElementById('box').offsetWidth,width('own'),width('other')).join()}</script>").unwrap();
+    in_both(|app| {
+        let page = crate::navigation::explicit(&folder.join("site/page.html")).unwrap();
+        app.navigate_location(page, true);
+        title(app, "yes,yes,no,no,no,123,4,0");
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Fonts that are read on use, fonts by their own names, in a drawing too, and
+/// the measures of formulas.
+#[cfg(windows)]
+#[test]
+fn a_page_in_its_process_draws_with_every_installed_font() {
+    const FILES: &[(&str, &str, &[u8])] = &[("/", "text/html", "<!doctype html><meta charset=utf-8><title>first</title><style>body{margin:0;font:30px Arial}span{display:inline-block}@font-face{font-family:Own;src:local('Arial Bold')}</style>\
+        <p><span id=own style='font-family:Own'>AVAVAV</span> <span id=bold style='font-weight:700'>AVAVAV</span> <span id=usual>AVAVAV</span></p>\
+        <p>\u{1f600} \u{6f22}\u{5b57} \u{d55c}\u{ae00} <span style='font-family:Segoe UI Light'>light</span></p><p><math><msup><msqrt><mi>x</mi></msqrt><msup><mn>2</mn><mn>3</mn></msup></msup></math></p>\
+        <img src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='60'%3E%3Cstyle%3E@font-face{font-family:O;src:local('Georgia')}%3C/style%3E%3Ctext y='40' font-size='40' font-family='O'%3EAVAVAV%3C/text%3E%3C/svg%3E\">\
+        <script>var w=function(id){return document.getElementById(id).offsetWidth};setInterval(function(){document.title=w('own')===w('bold')&&w('own')!==w('usual')?'bold':'other '+w('own')},10)</script>".as_bytes())];
+    let site = Site::new(FILES);
+    let first = std::cell::RefCell::new(None);
+    in_both(|app| {
+        app.use_system_fonts();
+        app.navigate_location(site.at("/"), true);
+        title(app, "bold");
+        until(app, "the picture", |app| !app.is_loading());
+        let pixels = |app: &App| app.native_page_frame().map(|frame| frame.canvas.pixels.clone());
+        let mut same = (None, Instant::now());
+        // The fonts of a page can come one after another.
+        until(app, "a picture that stays", |app| { let now = pixels(app); if now != same.0 { same = (now, Instant::now()); } same.0.is_some() && same.1.elapsed() > Duration::from_millis(300) });
+        let now = same.0.unwrap();
+        let colors: std::collections::BTreeSet<u32> = now.iter().copied().filter(|pixel| { let [_, r, g, b] = pixel.to_be_bytes(); r.abs_diff(b) > 60 && g > b }).collect();
+        assert!(colors.len() > 20, "the emoji has its colors, not {}", colors.len());
+        let mut first = first.borrow_mut();
+        match &*first { None => *first = Some(now), Some(first) => assert!(*first == now, "the same picture in both") }
+    });
+}
+
 #[test]
 fn the_window_knows_itself_how_a_document_was_loaded() {
     let site = Site::new(&[("/", "text/html", b"<title>first</title>"), ("/honest", "text/html", b"<title>honest</title>"), ("/lies", "text/html", b"<title>lies</title><p data-test-load=facts>")]);
