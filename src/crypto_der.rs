@@ -2595,6 +2595,13 @@ pub enum TeletexVerticalSpacing {
     Twelve,
 }
 
+/// Basic T.61 section 3.3.3.4 page format selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TeletexPageFormat {
+    Vertical,
+    Horizontal,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TeletexInitialCharacter {
     Space,
@@ -2645,6 +2652,8 @@ pub enum TeletexInitialCharacter {
     Ir107PartialLine(TeletexPartialLineControl),
     Ir107GraphicRendition(TeletexGraphicRendition),
     Ir107VerticalSpacing(TeletexVerticalSpacing),
+    Ir107PageFormat(TeletexPageFormat),
+    Ir107HorizontalSpacingDefault,
 }
 
 impl TeletexInitialCharacter {
@@ -3046,6 +3055,23 @@ pub fn encode_teletex_initial_candidate(
     let mut g2 = 103;
     let mut gr = 2;
     for character in &value.characters {
+        let page_or_horizontal_spacing = match character {
+            TeletexInitialCharacter::Ir107PageFormat(TeletexPageFormat::Vertical) =>
+                Some((b'0', b'J')),
+            TeletexInitialCharacter::Ir107PageFormat(TeletexPageFormat::Horizontal) =>
+                Some((b'1', b'J')),
+            TeletexInitialCharacter::Ir107HorizontalSpacingDefault => Some((b'0', b'K')),
+            _ => None,
+        };
+        if let Some((parameter, final_byte)) = page_or_horizontal_spacing {
+            if contents.len().checked_add(4).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
+                return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
+            }
+            contents.try_reserve(4).map_err(|_| TeletexInitialError::Invalid(
+                "TeletexString allocation failed.".into()))?;
+            contents.extend_from_slice(&[0x9b, parameter, 0x20, final_byte]);
+            continue;
+        }
         if let TeletexInitialCharacter::Ir107VerticalSpacing(spacing) = character {
             let parameter = match spacing {
                 TeletexVerticalSpacing::Six => b'0',
@@ -3286,6 +3312,8 @@ pub fn encode_teletex_initial_candidate(
             },
             TeletexInitialCharacter::Ir107GraphicRendition(_) => unreachable!(),
             TeletexInitialCharacter::Ir107VerticalSpacing(_) => unreachable!(),
+            TeletexInitialCharacter::Ir107PageFormat(_) => unreachable!(),
+            TeletexInitialCharacter::Ir107HorizontalSpacingDefault => unreachable!(),
         };
         if teletex_character_in_g0(byte, g0, g2, g1, gr)? != *character {
             return Err(TeletexInitialError::Invalid("Invalid registered TeletexString identity.".into()));
@@ -3318,6 +3346,24 @@ pub fn teletex_initial_candidate_value(
         if byte == 0x9b {
             if designation_waiting_for_graphic.is_some() {
                 return Err(TeletexInitialError::Invalid("Unused TeletexString designation.".into()));
+            }
+            let page_or_horizontal_spacing = match tlv.value.get(index..index + 4) {
+                Some([0x9b, b'0', 0x20, b'J']) =>
+                    Some((TeletexInitialCharacter::Ir107PageFormat(TeletexPageFormat::Vertical), 4)),
+                Some([0x9b, b'1', 0x20, b'J']) =>
+                    Some((TeletexInitialCharacter::Ir107PageFormat(TeletexPageFormat::Horizontal), 4)),
+                Some([0x9b, b'0', 0x20, b'K']) =>
+                    Some((TeletexInitialCharacter::Ir107HorizontalSpacingDefault, 4)),
+                _ if tlv.value.get(index..index + 3) == Some(&[0x9b, 0x20, b'J']) =>
+                    Some((TeletexInitialCharacter::Ir107PageFormat(TeletexPageFormat::Vertical), 3)),
+                _ if tlv.value.get(index..index + 3) == Some(&[0x9b, 0x20, b'K']) =>
+                    Some((TeletexInitialCharacter::Ir107HorizontalSpacingDefault, 3)),
+                _ => None,
+            };
+            if let Some((control, length)) = page_or_horizontal_spacing {
+                characters.push(control);
+                index += length;
+                continue;
             }
             let vertical_spacing = match tlv.value.get(index..index + 4) {
                 Some([0x9b, b'0', 0x20, b'L']) => Some((TeletexVerticalSpacing::Six, 4)),
@@ -6754,6 +6800,48 @@ mod tests {
         // An earlier G0 designation cannot be consumed by a presentation control.
         assert!(decode_teletex_initial_candidate(&[0x14, 7, 0x1b, 0x28, 0x42,
                                                     0x9b, b'0', 0x20, b'L']).is_err());
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir107_page_and_horizontal_spacing() {
+        use TeletexPageFormat::{Vertical, Horizontal};
+        for (control, parameter, final_byte) in [
+            (TeletexInitialCharacter::Ir107PageFormat(Vertical), b'0', b'J'),
+            (TeletexInitialCharacter::Ir107PageFormat(Horizontal), b'1', b'J'),
+            (TeletexInitialCharacter::Ir107HorizontalSpacingDefault, b'0', b'K'),
+        ] {
+            let value = TeletexInitialCandidate { characters: vec![
+                control, TeletexInitialCharacter::Ir102(b'A'),
+            ] };
+            let frame = [0x14, 5, 0x9b, parameter, 0x20, final_byte, b'A'];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        for (final_byte, control) in [
+            (b'J', TeletexInitialCharacter::Ir107PageFormat(Vertical)),
+            (b'K', TeletexInitialCharacter::Ir107HorizontalSpacingDefault),
+        ] {
+            assert_eq!(decode_teletex_initial_candidate(&[0x14, 3, 0x9b, 0x20, final_byte])
+                       .unwrap().characters, vec![control]);
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_invalid_ir107_page_and_horizontal_spacing() {
+        for body in [
+            &[0x9b, b'2', 0x20, b'J'][..], &[0x9b, b'1', 0x20, b'K'][..],
+            &[0x9b, b'0', b'J'][..], &[0x9b, b'0', b'K'][..],
+            &[0x9b, b'0', b'1', 0x20, b'J'][..],
+            &[0x9b, b'1', b';', b'0', 0x20, b'J'][..],
+            &[0x9b, b'1', 0x20][..], &[0x9b, 0x20][..],
+        ] {
+            let mut frame = vec![0x14, body.len() as u8];
+            frame.extend_from_slice(body);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(),
+                    "admitted invalid page or spacing CSI sequence {body:?}");
+        }
+        assert!(decode_teletex_initial_candidate(&[0x14, 7, 0x1b, 0x28, 0x42,
+                                                    0x9b, b'0', 0x20, b'J']).is_err());
     }
 
     #[test]
