@@ -1,5 +1,5 @@
 == block
-height 358 scroll 400x342
+height 342 scroll 400x342
 box n0 0,0 400x342 link=None control=None
 box n2 0,0 400x342 link=None control=None
 box n6 8,21 384x313 link=None control=None
@@ -74,7 +74,7 @@ border n20 72,259 320x20
 border n22 8,295 384x1
 border n23 8,304 90x30
 == inline
-height 242 scroll 400x226
+height 226 scroll 400x226
 box n0 0,0 400x226 link=None control=None
 box n2 0,0 400x226 link=None control=None
 box n6 8,16 384x194 link=None control=None
@@ -155,7 +155,7 @@ border n18 68,96 42x22
 border n21 8,134 384x40
 border n23 8,190 384x20
 == flex
-height 246 scroll 400x230
+height 230 scroll 400x230
 box n0 0,0 400x230 link=None control=None
 box n2 0,0 400x230 link=None control=None
 box n6 8,8 384x214 link=None control=None
@@ -220,7 +220,7 @@ border n19 8,132 384x90
 border n20 8,132 384x20
 border n22 8,202 384x20
 == grid
-height 97 scroll 400x81
+height 81 scroll 400x81
 box n0 0,0 400x81 link=None control=None
 box n2 0,0 400x81 link=None control=None
 box n6 8,8 384x65 link=None control=None
@@ -267,7 +267,7 @@ border n12 148,8 160x20
 border n14 8,33 50x40
 border n16 63,33 80x40
 == table
-height 158 scroll 400x142
+height 142 scroll 400x142
 box n0 0,0 400x142 link=None control=None
 box n2 0,0 400x142 link=None control=None
 box n6 8,8 384x126 link=None control=None
@@ -326,7 +326,7 @@ border n20 66,58 174x46
 border n25 10,106 54x26
 border n27 66,106 174x26
 == positioned
-height 156 scroll 400x140
+height 140 scroll 400x140
 box n0 0,0 400x140 link=None control=None
 box n2 0,0 400x140 link=None control=None
 box n6 8,8 384x116 link=None control=None
@@ -361,7 +361,7 @@ border n8 131,63 72x20
 border n12 350,0 50x20 fixed
 border n14 8,104 384x20
 == scroll
-height 94 scroll 400x78
+height 78 scroll 400x78
 box n0 0,0 400x78 link=None control=None
 box n2 0,0 400x78 link=None control=None
 box n6 8,8 384x62 link=None control=None
@@ -401,7 +401,7 @@ border n10 9,29 150x30
 border n11 9,45 150x20
 border n13 9,81 150x20
 == forms
-height 143 scroll 400x127
+height 127 scroll 400x127
 box n0 0,0 400x127 link=None control=None
 box n2 0,0 400x127 link=None control=None
 box n6 8,8 384x111 link=None control=None
@@ -433,7 +433,7 @@ border n15 8,39 72x26
 border n21 8,70 252x44
 border n23 260,88 68x26
 == long
-16010 lines, checksum f84a18933c0674ab
+16010 lines, checksum ed92c573ed9de52d
 border n1982 8,30036 384x60
 border n1987 8,30112 384x60
 border n1992 8,30188 384x60

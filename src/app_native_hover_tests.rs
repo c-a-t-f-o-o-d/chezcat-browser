@@ -80,7 +80,7 @@ fn native_hover_worker_cursor_and_link_status_follow_displayed_geometry() {
     let window = session.window_ids().next().unwrap();
     session.with_active(window, |app| {
         app.resize(640, 440);
-        install_cursor_page(app, "<!doctype html><title>Cursor geometry</title><style>html,body{margin:0}#link{position:absolute;left:50%;top:90px;display:block;width:120px;height:40px;padding:12px}#link:hover{background:#20a040}#clip{position:absolute;left:20px;top:180px;width:60px;height:35px;overflow:hidden}#clipped{display:block;width:100px;height:35px}#covered,#cover{position:absolute;left:20px;top:240px;width:100px;height:30px}#tail{position:absolute;top:1800px;height:20px}</style><a id=link href=#destination>Link</a><div id=clip><a id=clipped href=#clipped>Clipped</a></div><a id=covered href=#covered>Covered</a><div id=cover></div><div id=tail></div>");
+        install_cursor_page(app, "<!doctype html><title>Cursor geometry</title><style>html,body{margin:0}#link{position:absolute;left:50%;top:90px;display:block;width:120px;height:40px;padding:12px}#link:hover{background:#20a040}#clip{position:absolute;left:20px;top:180px;width:60px;height:35px;overflow:hidden}#clipped{display:block;width:100px;height:35px}#covered,#cover{position:absolute;left:20px;top:240px;width:100px;height:30px}#tail{position:absolute;top:1800px;width:1px;height:20px}</style><a id=link href=#destination>Link</a><div id=clip><a id=clipped href=#clipped>Clipped</a></div><a id=covered href=#covered>Covered</a><div id=cover></div><div id=tail></div>");
         let link = cursor_node(app, "link");
         let old = cursor_point(app, link);
         assert!(app.wants_hand(old.0, old.1));
@@ -344,7 +344,7 @@ fn native_hover_rechecks_a_stationary_pointer_when_native_scroll_changes_the_dis
         "chezcat-native-hover-scroll-{}.html",
         std::process::id()
     )));
-    std::fs::write(&file.0,"<!doctype html><html><head><style>html,body{margin:0}#target{position:absolute;left:20px;top:80px;width:100px;height:40px}#target:hover{background:#20a040}#tail{position:absolute;top:1000px;height:20px}</style></head><body><div id=target></div><div id=tail></div></body></html>").unwrap();
+    std::fs::write(&file.0,"<!doctype html><html><head><style>html,body{margin:0}#target{position:absolute;left:20px;top:80px;width:100px;height:40px}#target:hover{background:#20a040}#tail{position:absolute;top:1000px;width:1px;height:20px}</style></head><body><div id=target></div><div id=tail></div></body></html>").unwrap();
     let mut app = App::new();
     app.resize(640, 400);
     app.set_javascript_enabled(true);

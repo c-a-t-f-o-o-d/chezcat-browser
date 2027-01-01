@@ -77,7 +77,7 @@ fn a_page_as_large_as_the_parser_admits_is_whole() {
         assert!(doc.nodes.len() > crate::html::MAX_LOADED_DOCUMENT_NODES - 40, "{}", doc.nodes.len());
         assert_eq!(layout.reached_limit.get(), None, "{item}");
         assert_eq!(layout.runs.last().map(|run| run.text.as_str()), Some("end"), "{item}");
-        assert_eq!(layout.height, count as i32 * height + 40 + 16, "{item}");
+        assert_eq!(layout.height, count as i32 * height + 40, "{item}");
         // One element with opacity does not take the page away.
         assert!(!layout.opacity_unavailable && layout.opacity_groups.len() == 1, "{item}");
     }

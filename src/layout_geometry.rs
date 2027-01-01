@@ -276,7 +276,7 @@ impl Engine<'_> {
 
     /// The border boxes of an inline element: one for each line that it
     /// reaches, and those of the blocks that interrupt it.
-    fn inline_fragments(&self, node: usize, span: Span, edges: [i32; 4], own: line_boxes::Own, rtl: bool) -> Vec<[i32; 4]> {
+    pub(super) fn inline_fragments(&self, node: usize, span: Span, edges: [i32; 4], own: line_boxes::Own, rtl: bool) -> Vec<[i32; 4]> {
         // Lines that run down are read as if they were turned back.
         let reading = self.turns.reading(node);
         let level = |place: [i32; 4]| reading.map_or(place, |reading| reading.there.place(place, [0; 2]));
@@ -454,7 +454,9 @@ impl Engine<'_> {
     pub(super) fn measure_text_inline_rects(
         &mut self, mut budget: Option<&mut css::CssBudget<'_>>,
     ) -> Result<HashMap<usize, BorderRect>, String> {
-        let count = self.text_inline_boxes.len();
+        // Only scripts ask for the boxes of inline elements.
+        let asked = if self.doc.scripting_enabled { &self.text_inline_boxes[..] } else { &[] };
+        let count = asked.len();
         if let Some(meter) = budget.as_deref_mut() {
             meter.work(count)?;
             meter.copies(count.saturating_mul(
@@ -463,7 +465,7 @@ impl Engine<'_> {
         }
         let mut rects = HashMap::new();
         rects.try_reserve(count).map_err(|_| "Could not reserve inline client rectangles.")?;
-        for &TextInlineBox { node, edges, own } in &self.text_inline_boxes {
+        for &TextInlineBox { node, edges, own } in asked {
             if self.geometry.incomplete_grid_nodes.get(node) == Some(&true) { continue; }
             let Some(span) = self.spans[node] else { continue; };
             if span.start.atoms == span.end.atoms { continue; }

@@ -43,3 +43,7 @@ impl NodeGeometry {
 #[cfg(test)]
 #[path = "layout_page_overflow_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "layout_ink_overflow_tests.rs"]
+mod ink_tests;

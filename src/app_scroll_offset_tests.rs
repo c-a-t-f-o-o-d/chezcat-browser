@@ -694,7 +694,7 @@ fn nested_panel_scroll_into_view_actual_app_chains_to_root_when_needed() {
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
         .replace("<a id=subject href=#destination></a>",
-            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;width:1px;height:20px'></div>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
@@ -728,7 +728,7 @@ fn nested_panel_scroll_into_view_nearest_keeps_visible_root_still() {
         .replace("left:400px;top:200px;width:200px", "left:400px;top:100px;width:200px")
         .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
         .replace("<a id=subject href=#destination></a>",
-            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;width:1px;height:20px'></div>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
@@ -769,7 +769,7 @@ fn nested_horizontal_panel_scroll_into_view_reveals_trusted_link() {
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("left:20px;top:60px;width:80px", "left:220px;top:260px;width:80px")
         .replace("<a id=subject href=#destination></a>",
-            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;width:1px;height:20px'></div>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
@@ -886,7 +886,7 @@ fn nearest_scroll_into_view_container_keeps_root_still_for_panel_link() {
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
         .replace("<a id=subject href=#destination></a>",
-            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;width:1px;height:20px'></div>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
@@ -949,7 +949,7 @@ fn nearest_scroll_into_view_container_stops_at_inner_panel() {
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
         .replace("<div id=box><a id=subject href=#destination></a></div>",
-            "<div id=box><div id=inner style='position:relative;left:10px;top:20px;width:140px;height:100px;overflow:auto;background:#88aa44'><a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div></div><div style='position:absolute;top:800px;height:20px'></div></div>");
+            "<div id=box><div id=inner style='position:relative;left:10px;top:20px;width:140px;height:100px;overflow:auto;background:#88aa44'><a id=subject href=#destination></a><div style='position:absolute;top:800px;width:1px;height:20px'></div></div><div style='position:absolute;top:800px;width:1px;height:20px'></div></div>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let inner = id(&app, "inner");
@@ -976,7 +976,7 @@ fn keyboard_focus_reveals_clipped_panel_control_actual_app() {
         .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("<a id=subject href=#destination></a>",
-            "<input id=panel_input style='position:absolute;left:20px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;height:20px'></div><a id=subject href=#destination></a>");
+            "<input id=panel_input style='position:absolute;left:20px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;width:1px;height:20px'></div><a id=subject href=#destination></a>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
@@ -1047,7 +1047,7 @@ fn keyboard_focus_chains_panel_and_root_actual_app() {
         .replace("left:400px;top:200px;width:200px", "left:400px;top:260px;width:200px")
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("<a id=subject href=#destination></a>",
-            "<input id=panel_input style='position:absolute;left:20px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;height:20px'></div><a id=subject href=#destination></a>");
+            "<input id=panel_input style='position:absolute;left:20px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;width:1px;height:20px'></div><a id=subject href=#destination></a>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
@@ -1079,7 +1079,7 @@ fn keyboard_focus_reveals_two_panels_actual_app() {
         .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("<div id=box><a id=subject href=#destination></a></div>",
-            "<div id=box><div id=inner style='position:relative;left:10px;top:260px;width:140px;height:100px;overflow:auto;background:#88aa44'><input id=panel_input style='position:absolute;left:10px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;height:20px'></div></div><div style='position:absolute;top:800px;height:20px'></div><a id=subject href=#destination></a></div>");
+            "<div id=box><div id=inner style='position:relative;left:10px;top:260px;width:140px;height:100px;overflow:auto;background:#88aa44'><input id=panel_input style='position:absolute;left:10px;top:260px;width:80px;height:24px' value=panel><div style='position:absolute;top:800px;width:1px;height:20px'></div></div><div style='position:absolute;top:800px;width:1px;height:20px'></div><a id=subject href=#destination></a></div>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let outer = id(&app, "box");
@@ -1121,7 +1121,7 @@ fn repeated_nested_clip_scroll_actual_app_timing() {
         .replace("left:400px;top:200px;width:200px", "left:400px;top:40px;width:200px")
         .replace("overflow:visible;background:#336699", "overflow:auto;background:#336699")
         .replace("<div id=box><a id=subject href=#destination></a></div>",
-            &format!("<div id=box>{content}<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div></div>"));
+            &format!("<div id=box>{content}<a id=subject href=#destination></a><div style='position:absolute;top:800px;width:1px;height:20px'></div></div>"));
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");
@@ -1776,7 +1776,7 @@ fn scroll_padding_nested_panel_aligns_link_inside_padded_scrollport() {
         .replace("overflow:visible;background:#336699", "overflow:auto;scroll-padding-top:30px;background:#336699")
         .replace("left:20px;top:60px;width:80px", "left:20px;top:260px;width:80px")
         .replace("<a id=subject href=#destination></a>",
-            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;height:20px'></div>");
+            "<a id=subject href=#destination></a><div style='position:absolute;top:800px;width:1px;height:20px'></div>");
     std::fs::write(&fixture.0, html).unwrap();
     let mut app = fixture.open();
     let panel = id(&app, "box");

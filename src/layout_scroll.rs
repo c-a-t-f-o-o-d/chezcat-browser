@@ -116,10 +116,16 @@ impl Engine<'_> {
                 &mut areas,
             );
         }
+        let sideways = self.styles.iter().any(|style| style.overflow.x.scrollable());
         for (node, rect) in self.geometry.border_rects.iter().enumerate() {
             let Some(rect) = rect else {
                 continue;
             };
+            let item = self.parents[node].is_some_and(|parent| self.styles[parent].display.flex_container() || self.styles[parent].display.grid());
+            // A box without an area needs no scrolling, other than a flex or
+            // grid item with its margins. What goes out of it counts by itself.
+            // https://www.w3.org/TR/css-overflow-3/#scrollable
+            if !item && (rect.width <= 0 || rect.height <= 0) { continue; }
             let margin = self.used_margins.get(&node).copied().unwrap_or([0; 4]);
             let area = ClipRect::new(
                 rect.x.saturating_sub(margin[3].max(0)),
@@ -131,15 +137,29 @@ impl Engine<'_> {
                     .saturating_add(margin[0].max(0))
                     .saturating_add(margin[2].max(0)),
             );
+            if sideways && self.styles[node].position == Position::Static { self.end_padding(node, area, &mut areas); }
             self.scroll_contribution(node, area, false, rect.fixed, &mut areas);
+        }
+        // The letters of inline elements count below, and their edges here.
+        for &TextInlineBox { node, edges, own } in self.text_inline_boxes.iter().filter(|part| part.edges != [0; 4]) {
+            let Some(span) = self.spans[node].filter(|span| span.start.atoms < span.end.atoms) else { continue };
+            let fixed = self.layout.fixed_hits.get(span.start.atoms).copied().unwrap_or(false);
+            for [x, y, width, height] in self.inline_fragments(node, span, edges, own, self.begins_right(node)) {
+                let area = ClipRect::new(x, y, width, height);
+                if width <= 0 || height <= 0 { continue; }
+                if sideways { self.end_padding(node, area, &mut areas); }
+                self.scroll_contribution(node, area, false, fixed, &mut areas);
+            }
         }
         for (index, atom) in self.atoms.iter().enumerate() {
             if let AtomKind::Text(run) = atom.kind {
                 if let Some(node) = self.layout.runs.get(run).map(|run| run.node) {
+                    // Hanging signs are ink and need no scrolling.
+                    let area = ClipRect::new(atom.x.saturating_add(atom.overhang[0]), atom.y, atom.width.saturating_sub(atom.overhang[0]).saturating_sub(atom.overhang[1]), atom.height);
+                    if sideways { self.end_padding(node, area, &mut areas); }
                     self.scroll_contribution(
                         node,
-                        // Hanging signs are ink and need no scrolling.
-                        ClipRect::new(atom.x.saturating_add(atom.overhang[0]), atom.y, atom.width.saturating_sub(atom.overhang[0]).saturating_sub(atom.overhang[1]), atom.height),
+                        area,
                         false,
                         self.layout.fixed_hits.get(index).copied().unwrap_or(false),
                         &mut areas,
@@ -165,6 +185,22 @@ impl Engine<'_> {
         }
     }
 
+    /// Content in the flow of a box that scrolls sideways keeps the padding
+    /// behind it, so that the end of the box can be reached.
+    fn end_padding(&self, node: usize, area: ClipRect, areas: &mut Areas) {
+        let mut parent = self.clip_parent(node);
+        // Inline elements have no box of their own.
+        while let Some(inline) = parent.filter(|&parent| self.geometry.client_boxes[parent].is_none() && self.styles[parent].position == Position::Static) {
+            parent = self.clip_parent(inline);
+        }
+        let Some(parent) = parent.filter(|&parent| self.styles[parent].overflow.x.scrollable()) else { return };
+        let (Some(client), Some(rect), Some(own)) = (self.geometry.client_boxes[parent], self.geometry.border_rects[parent], self.boxes.get(parent)) else { return };
+        let left = rect.x.saturating_add(client.left);
+        let width = if self.scroll_starts(parent)[0] { left.saturating_add(client.width).saturating_sub(area.left).saturating_add(own.padding[3]) }
+            else { area.right.saturating_sub(left).saturating_add(own.padding[1]) };
+        if let Some(known) = &mut areas.widths[parent] { *known = (*known).max(width); }
+    }
+
     fn scroll_contribution(
         &self,
         node: usize,
@@ -187,11 +223,14 @@ impl Engine<'_> {
             let covers = |(outer, outer_fixed): (ClipRect, bool), (inner, inner_fixed): (ClipRect, bool)|
                 (inner_fixed || !outer_fixed) && outer.left <= inner.left && outer.top <= inner.top
                     && outer.right >= inner.right && outer.bottom >= inner.bottom;
-            match areas.reached[parent] {
+            // A box without an area adds nothing to those around it, and does
+            // not stand for its content.
+            let empty = own && parent == node && self.geometry.border_rects[node].is_some_and(|rect| rect.width <= 0 || rect.height <= 0);
+            if !empty { match areas.reached[parent] {
                 Some(before) if covers(before, (area, fixed)) => return,
                 Some(before) if !covers((area, fixed), before) => {}
                 _ => areas.reached[parent] = Some((area, fixed)),
-            }
+            } }
             if let Some(rect) = self.geometry.border_rects[parent] {
                 if let Some(client) = self.geometry.client_boxes[parent] {
                     let left = rect.x.saturating_add(client.left);
@@ -208,6 +247,7 @@ impl Engine<'_> {
                             if let Some(known) = &mut area[parent] { *known = (*known).max(size); }
                         }
                     }
+                    if empty { return; }
                     let padding = ClipRect::new(left, top, client.width, client.height);
                     if let Some(bounds) = overflow_clip(padding, self.styles[parent].overflow) {
                         area = area.intersect(bounds);
@@ -291,17 +331,14 @@ mod tests {
             ));
             assert_eq!(height(&doc, &page, "p"), 120, "{rule} at {child_left}");
             assert_eq!(page.viewport_scroll_height, expected_viewport, "{rule} at {child_left}");
-            assert_eq!(page.height, expected_viewport + 16, "painted page and its tail for {rule} at {child_left}");
+            assert_eq!(page.height, expected_viewport, "{rule} at {child_left}");
         }
     }
     #[test]
     fn scroll_height_own_margin_border_and_negative_regions_do_not_inflate() {
         let (doc,page)=measure("<div id=p style='margin:17px;border:3px solid black;padding:5px;height:40px'><div style='height:20px'></div></div>");
         assert_eq!(height(&doc, &page, "p"), 50);
-        assert!(
-            page.height > page.viewport_scroll_height,
-            "The renderer tail is separate."
-        );
+        assert_eq!(page.height, page.viewport_scroll_height);
         let (doc,page)=measure("<div id=p style='height:40px;position:relative'><div style='position:absolute;left:-300px;top:800px;width:10px;height:30px'></div></div>");
         assert_eq!(height(&doc, &page, "p"), 40);
         assert_eq!(page.viewport_scroll_height, 40);
@@ -325,7 +362,7 @@ mod tests {
         let (doc,page)=measure("<div id=p style='display:flex;flex-direction:column;height:40px'><div id=inner style='display:flex;flex-direction:column;flex:1;min-height:0'><div style='height:200px;flex:1;min-height:0'></div></div></div>");
         assert_eq!(height(&doc, &page, "p"), 40);
         assert_eq!(height(&doc, &page, "inner"), 40);
-        let (doc,page)=measure("<div id=p style='position:relative;height:40px'><div style='position:absolute;top:300px;height:30px;margin-bottom:25px'></div></div>");
+        let (doc,page)=measure("<div id=p style='position:relative;height:40px'><div style='position:absolute;top:300px;width:10px;height:30px;margin-bottom:25px'></div></div>");
         assert_eq!(height(&doc, &page, "p"), 355);
     }
     #[test]

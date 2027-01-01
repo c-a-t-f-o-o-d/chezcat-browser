@@ -452,17 +452,6 @@ impl Engine<'_> {
                 record.y = record.y.saturating_add(rounded[node][1]);
             }
         }
-        for pending in &mut self.pending {
-            if let Some(bounds) = pending.placed_bounds {
-                let delta = rounded[pending.node];
-                pending.placed_bounds = Some(ClipRect::new(
-                    bounds.left.saturating_add(delta[0]),
-                    bounds.top.saturating_add(delta[1]),
-                    bounds.right - bounds.left,
-                    bounds.bottom - bounds.top,
-                ));
-            }
-        }
         for decoration in &mut self.decorations {
             let delta = rounded[decoration.node];
             for fragment in &mut decoration.fragments {
@@ -472,12 +461,10 @@ impl Engine<'_> {
         }
         self.translated_owners = Some((item_owners, atom_owners));
 
-        // Transforms expand overflow; they do not remove the original area.
-        // Reuse the existing measured-area pass in rounded visual coordinates
-        // and union its vertical extent with the retained untransformed area.
+        // A moved element counts where it is seen, as with relative positions.
+        // https://www.w3.org/TR/css-transforms-1/#transform-rendering
         let previous_heights = self.geometry.scroll_heights.clone();
         let previous_widths = self.geometry.scroll_widths.clone();
-        let previous_viewport = self.geometry.viewport_scroll_height;
         let visual = self
             .geometry
             .border_rects
@@ -496,18 +483,16 @@ impl Engine<'_> {
         self.geometry.border_rects = raw;
         for (height, previous) in self.geometry.scroll_heights.iter_mut().zip(previous_heights) {
             *height = match (*height, previous) {
-                (Some(now), Some(old)) => Some(now.max(old)),
+                (Some(now), Some(_)) => Some(now),
                 _ => None,
             };
         }
         for (width, previous) in self.geometry.scroll_widths.iter_mut().zip(previous_widths) {
             *width = match (*width, previous) {
-                (Some(now), Some(old)) => Some(now.max(old)),
+                (Some(now), Some(_)) => Some(now),
                 _ => None,
             };
         }
-        self.geometry.viewport_scroll_height =
-            self.geometry.viewport_scroll_height.max(previous_viewport);
         if known
             .iter()
             .zip(&self.geometry.border_rects)

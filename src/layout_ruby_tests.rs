@@ -7,7 +7,7 @@ fn texts(style: &str, body: &str, width: i32) -> (Vec<(String, i32, i32)>, i32) 
     let doc = crate::html::parse(&format!("<!doctype html><style>body{{margin:0;font-size:16px;line-height:20px}}{style}</style>{body}"));
     let page = layout(&doc, width);
     let runs = page.runs.iter().filter(|run| !run.text.is_empty()).map(|run| (run.text.clone(), run.x, run.y)).collect();
-    (runs, page.height - 16)
+    (runs, page.height)
 }
 
 fn check(style: &str, body: &str, width: i32, wanted: &[(&str, i32, i32)], height: i32) {
