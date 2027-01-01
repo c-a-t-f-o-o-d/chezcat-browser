@@ -95,6 +95,8 @@ pub(crate) mod first_line;
 mod hanging_punctuation;
 #[path = "css_ruby.rs"]
 pub(crate) mod ruby;
+#[path = "css_initial_letter.rs"]
+pub(crate) mod initial_letter;
 #[path = "css_text_transform.rs"]
 mod text_transform;
 pub(crate) use text_transform::{Case, TextTransform, NAME as TEXT_TRANSFORM};
@@ -777,6 +779,7 @@ pub struct Style {
     pub(crate) text_justify: TextJustify,
     pub(crate) hanging: HangingPunctuation,
     pub(crate) ruby: ruby::Ruby,
+    pub(crate) initial: initial_letter::InitialLetter,
     pub(crate) direction_scope: DirectionScope,
     pub line_height: LineHeight,
     // Availability of inherited computed lengths, before their font provenance is lost.
@@ -898,6 +901,7 @@ impl Default for Style {
             text_justify: TextJustify::Auto,
             hanging: HangingPunctuation::NONE,
             ruby: ruby::Ruby::default(),
+            initial: Default::default(),
             direction_scope: DirectionScope::Normal,
             line_height: LineHeight::Normal,
             line_height_known: true,
@@ -990,6 +994,7 @@ impl Style {
             text_justify: parent.text_justify,
             hanging: parent.hanging,
             ruby: parent.ruby,
+            initial: parent.initial.inherited(),
             direction_scope: DirectionScope::Normal,
             line_height: parent.line_height.clone(),
             line_height_known: parent.line_height_known,
@@ -1091,7 +1096,7 @@ enum Relation {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SelectorTarget { Element, Before, After, FirstLetter, FirstLine }
+enum SelectorTarget { Element, Before, After, FirstLetter, FirstLine, Prefix, Suffix }
 
 #[derive(Debug)]
 struct Selector {
@@ -1499,8 +1504,8 @@ fn cascade_pass(
     let mut margin_edges = margin_quirks::Edges::default();
     let mut matched: Vec<shared_styles::Match> = Vec::new();
     let after_clears = rules.iter().any(float::clears_after);
-    let has_letters = rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == SelectorTarget::FirstLetter));
-    let mut first_letters: Vec<pseudo_elements::Asked> = Vec::new();
+    let has_letters = rules.iter().any(|rule| rule.selectors.iter().any(|selector| matches!(selector.target, SelectorTarget::FirstLetter | SelectorTarget::Prefix | SelectorTarget::Suffix)));
+    let mut first_letters: Vec<pseudo_elements::AskedLetter> = Vec::new();
     let has_lines = on_lines.is_none() && rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == SelectorTarget::FirstLine));
     let mut first_lines: Vec<pseudo_elements::Asked> = Vec::new();
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
@@ -1587,7 +1592,7 @@ fn cascade_pass(
         let math_tag = crate::mathml::element(doc, index);
         eligible[index] = true;
         matched.clear();
-        let mut letter_rules = Vec::new();
+        let mut letter_rules: [Vec<(usize, (u16, u16, u16))>; 3] = Default::default();
         let mut line_rules = Vec::new();
         let candidates = if let Some(indexed) = prepared.rule_candidates() {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
@@ -1621,10 +1626,15 @@ fn cascade_pass(
                 .filter(|selector| selector.target==SelectorTarget::After)
                 .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::After))
                 .map(|selector| selector.specificity).max() };
-            let letter_specificity = if !has_letters { None } else { rule.selectors.iter()
-                .filter(|selector| selector.target==SelectorTarget::FirstLetter)
-                .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::FirstLetter))
-                .map(|selector| selector.specificity).max() };
+            // The letter with its punctuation, and the punctuation on each side.
+            let mut letter_specificity = [None; 3];
+            if has_letters {
+                for (own, target) in letter_specificity.iter_mut().zip([SelectorTarget::FirstLetter, SelectorTarget::Prefix, SelectorTarget::Suffix]) {
+                    *own = rule.selectors.iter().filter(|selector| selector.target == target)
+                        .filter(|selector| matches_selector_target(selector, index, &match_context, &mut rule_budget, target))
+                        .map(|selector| selector.specificity).max();
+                }
+            }
             let line_specificity = if !has_lines { None } else { rule.selectors.iter()
                 .filter(|selector| selector.target==SelectorTarget::FirstLine)
                 .filter(|selector| matches_selector_target(selector,index,&match_context,&mut rule_budget,SelectorTarget::FirstLine))
@@ -1636,14 +1646,14 @@ fn cascade_pass(
                 if rule_budget == 0 && meter.remaining_work() == 0 { return Err("CSS selector job work limit reached.".into()); }
             }
             if budget == 0 { complete = false; }
-            if let Some(specificity) = letter_specificity { letter_rules.push((order, specificity)); }
+            for (rules, specificity) in letter_rules.iter_mut().zip(letter_specificity) { if let Some(specificity) = specificity { rules.push((order, specificity)); } }
             if let Some(specificity) = line_specificity { line_rules.push((order, specificity)); }
             if specificity.is_some() || before_specificity.is_some() || after_specificity.is_some() {
                 matched.push((order, specificity, [before_specificity, after_specificity]));
             }
         }
         if !line_rules.is_empty() { first_lines.push(pseudo_elements::Asked { block: index, rules: line_rules }); }
-        if !letter_rules.is_empty() { first_letters.push(pseudo_elements::Asked { block: index, rules: letter_rules }); }
+        if letter_rules.iter().any(|rules| !rules.is_empty()) { first_letters.push((index, letter_rules)); }
         // An earlier element with the same inputs already has the result.
         let no_margins = if quirks { margin_edges.without_margins(doc, parents[index], index, tag) } else { [false; 2] };
         // The place among the siblings is no input of a shared result.
@@ -1691,6 +1701,7 @@ fn cascade_pass(
         style.root_font_size = root_font_size;
         let hidden_until_found = tag != "embed" && doc.is_hidden_until_found(index);
         user_agent(&mut style, tag, doc.attr(index, "href").is_some());
+        if let Some(language) = doc.attr(index, "lang") { initial_letter::defaults(&mut style, language); }
         if matches!(tag.as_str(), "ruby" | "rt" | "rp" | "rb" | "rtc" | "rbc") {
             let inside = parents[index].is_some_and(|parent| matches!(&doc.nodes[parent].kind, NodeKind::Element { tag, .. } if tag == "rtc"));
             ruby::defaults(&mut style, tag, inside);
@@ -2399,6 +2410,7 @@ fn cascade_pass(
 
         image_placement::computed(&mut style, units);
         vertical_align::computed(&mut style, units);
+        initial_letter::computed(&mut style, units);
         // Height inherits its computed length, not a parent's em/rem token.
         // Percentages and auto retain their containing-block/used-value role.
         if matches!(style.height, Length::Em(_) | Length::Rem(_)) {
@@ -2580,7 +2592,7 @@ fn cascade_pass(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
 }
@@ -3378,6 +3390,9 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                             else {return None;};
                         // This finite slice admits only a terminal pseudo-element.
                         // It never repairs a malformed suffix or later combinator.
+                        if target == SelectorTarget::FirstLetter {
+                            if let Some((part, end)) = pseudo_elements::part_at(source, position) { (target, position) = (part, end); add_specificity(&mut specificity, (0, 0, 1)); }
+                        }
                         skip_selector_space(bytes, &mut position);
                         if position != bytes.len() {return None;}
                         add_specificity(&mut specificity, (0, 0, 1));
@@ -3391,6 +3406,9 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         // Like ::before/::after, it is terminal and never a DOM target.
                         if state.in_has { return None; }
                         target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else if name.eq_ignore_ascii_case("after") {SelectorTarget::After} else if name.eq_ignore_ascii_case("first-line") {SelectorTarget::FirstLine} else {SelectorTarget::FirstLetter};
+                        if target == SelectorTarget::FirstLetter {
+                            if let Some((part, end)) = pseudo_elements::part_at(source, position) { (target, position) = (part, end); add_specificity(&mut specificity, (0, 0, 1)); }
+                        }
                         skip_selector_space(bytes,&mut position);
                         if position!=bytes.len() {return None;}
                         add_specificity(&mut specificity, (0, 0, 1));
@@ -5037,7 +5055,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.underline = underline || parent.underline;
             },
         }
-        "text-align" | "text-align-all" | "text-align-last" | "text-justify" | "hanging-punctuation" | "ruby-position" | "ruby-align" | "ruby-merge" | "ruby-overhang" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size"
+        "text-align" | "text-align-all" | "text-align-last" | "text-justify" | "hanging-punctuation" | "ruby-position" | "ruby-align" | "ruby-merge" | "ruby-overhang" | "initial-letter" | "initial-letter-align" | "initial-letter-wrap" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size"
         | "vertical-align" | "baseline-source" | "alignment-baseline" | "baseline-shift" | "dominant-baseline" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }

@@ -129,6 +129,9 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "height",
     "hyphens",
     "image-rendering",
+    "initial-letter",
+    "initial-letter-align",
+    "initial-letter-wrap",
     "inline-size",
     "inset",
     "inset-block",
@@ -490,6 +493,7 @@ fn selector(source: &str, names: &Namespaces) -> bool {
                 if !element && bytes.get(end) == Some(&b'(') && is(&["is", "where"]) { strict.push_str(":not"); at = end; continue; }
                 // A pseudo-element is the end of a selector, where a query for
                 // elements has no use for it.
+                let end = if is(&["first-letter"]) { super::pseudo_elements::part_at(source, end).map_or(end, |part| part.1) } else { end };
                 if is(&["before", "after", "first-letter", "first-line"]) && gap(source, end) == bytes.len() { strict.push_str(":hover"); at = bytes.len(); continue; }
             }
         }

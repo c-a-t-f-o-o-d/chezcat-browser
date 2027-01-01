@@ -49,6 +49,8 @@ mod button_icon;
 mod block;
 #[path = "layout_float.rs"]
 mod float;
+#[path = "layout_initial_letter.rs"]
+mod initial_letter;
 #[path = "layout_float_paint.rs"]
 mod float_paint;
 #[path = "layout_margins.rs"]
@@ -1548,6 +1550,8 @@ struct Flow {
     outer_counted: usize,
     /// What is placed now has no height in its line.
     weightless: bool,
+    /// The current line begins with a letter that is placed like a float.
+    letter: bool,
     /// What follows the sides of the current line.
     sides: Vec<line_boxes::Side>,
     left: i32,
@@ -1653,6 +1657,7 @@ impl Flow {
             outer: Vec::new(),
             outer_counted: 0,
             weightless: false,
+            letter: false,
             sides: Vec::new(),
             left,
             right: right.max(left + 1),
@@ -1724,6 +1729,7 @@ struct Engine<'a> {
     /// What stands in blocks whose upper edge is still open.
     waiting: Vec<margins::Waiting>,
     floats: Vec<float::Float>,
+    initials: initial_letter::Initials,
     /// The page has floats.
     floated: bool,
     around: Vec<depth::Around>,
@@ -2294,6 +2300,7 @@ fn format_in(
         room,
         waiting: Vec::new(),
         floats: Vec::new(),
+        initials: Default::default(),
         floated: false,
         around: Vec::new(),
         clips: Vec::new(),
@@ -2383,6 +2390,7 @@ fn format_in(
         opacity_contexts: Vec::new(),
     };
     engine.lines.begin();
+    engine.find_initials();
     engine.join_labels();
     engine.find_surroundings();
     engine.find_spaces();

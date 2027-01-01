@@ -58,7 +58,7 @@ impl Engine<'_> {
     pub(super) fn place_block(&mut self, index: usize, style: &Style, span: Span, height: i32, depth: usize) {
         let available = (self.flow.right - self.flow.left).max(1);
         let margin = self.edges(style.margin.clone(), available, style, true);
-        let cleared = self.clearance(style.clear, margin[0]);
+        let cleared = self.block_clearance(index, style.clear, margin[0]);
         if !cleared { self.flow.strut = self.flow.strut.with(margin[0]); }
         self.settle();
         let edges = if self.has_floats() {
@@ -111,7 +111,7 @@ impl Engine<'_> {
         let horizontal = padding[1] + padding[3] + border[1] + border[3];
         let own = self.own_flow(index, style);
         let open = !own && padding[0] == 0 && border[0] == 0;
-        let cleared = self.clearance(style.clear, margin[0]);
+        let cleared = self.block_clearance(index, style.clear, margin[0]);
         if !cleared { self.flow.strut = self.flow.strut.with(margin[0]); }
         if !open { self.settle(); }
         let (edges, mut beside) = if own && self.has_floats() {
@@ -374,7 +374,8 @@ impl Engine<'_> {
         if !through && (!shared || self.flow.top.is_none()) { self.settle(); }
         let y = if through { self.here() } else { self.flow.top.map_or(y, |top| top - border[0] - padding[0]) };
         let top = if through { self.flow.y } else { y + border[0] + padding[0] };
-        if let Some(first) = self.atoms.get(atom_start) {
+        // It belongs to the line beside a large letter and not to the letter.
+        if let Some(first) = self.atoms[atom_start..].iter().find(|atom| atom.context.is_none_or(|context| !self.initials.holds(context))) {
             for run in marker { self.leaves.runs[run].y = first.y; }
         }
         if list {

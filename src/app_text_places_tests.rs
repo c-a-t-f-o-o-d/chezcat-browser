@@ -165,6 +165,17 @@ fn first_letters_are_drawn_marked_and_selected_where_they_stand() {
 /// An annotation is a text of its own for the pointer, marks, find, scripts and
 /// copies.
 #[test]
+fn large_initials_are_drawn_marked_and_selected_where_they_stand() {
+    for letter in ["initial-letter:3", "initial-letter:3 2;color:red", "initial-letter:2 1", "initial-letter:3;initial-letter-wrap:all;padding:2px 5px;border:1px solid"] {
+        for style in ["", "text-align:center", "text-align:justify;text-indent:20px"] {
+            for (zoom, fonts) in [(1.0, false), (1.0, true), (1.5, true)] {
+                page_agrees(&format!("<style>div::first-letter{{{letter}}}div::first-letter::prefix{{font-size:50%}}</style><div style='width:330px;font-size:20px;line-height:25px;{style}'>\u{201c}Once upon a <b>time</b> there was a wide browser window,\u{201d} they said.</div>"), zoom, fonts);
+            }
+        }
+    }
+}
+
+#[test]
 fn annotated_texts_are_drawn_marked_and_selected_where_they_stand() {
     for zoom in [0.75, 1., 1.5] {
         for (style, fonts) in [("", true), ("text-align:justify-all;text-justify:inter-character", true), ("direction:rtl", true), ("", false), ("ruby-position:under;ruby-align:start", true), ("writing-mode:vertical-rl;height:330px", true)] {

@@ -1012,17 +1012,19 @@ impl Engine<'_> {
             let (node, style) = (self.current_node, self.styles[self.current_node].clone());
             self.place_empty(node, &style, [0; 4], 0);
         }
-        let completed = force || !self.flow.atoms.is_empty();
+        // A letter that reaches over lines makes one of its own.
+        let alone = self.flow.letter && self.flow.atoms.is_empty();
+        let completed = force || alone || !self.flow.atoms.is_empty();
         if completed { self.line_completions=self.line_completions.saturating_add(1); }
         let empty_baseline = if self.mirrored {
             minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0).saturating_sub(self.flow.ascent)
         } else { self.flow.ascent };
-        if force && self.flow.atoms.is_empty() {
+        if (force || alone) && self.flow.atoms.is_empty() {
             self.flow.last_empty_line=Some((self.line_completions,self.flow.y.saturating_add(empty_baseline)));
         } else if completed {
             self.flow.last_empty_line=None;
         }
-        if force && self.flow.atoms.is_empty() && self.flow.completed_lines==0 && self.flow.first_empty_line.is_none() {
+        if (force || alone) && self.flow.atoms.is_empty() && self.flow.completed_lines==0 && self.flow.first_empty_line.is_none() {
             self.flow.first_empty_line=Some((self.line_completions,self.flow.y.saturating_add(empty_baseline)));
         }
         if self.flow.atoms.is_empty() {
@@ -1032,7 +1034,11 @@ impl Engine<'_> {
                 let shift = match self.flow.stiff_align(self.flow.rtl) { Align::Left | Align::Justify => 0, Align::Center => spare / 2, Align::Right => spare };
                 self.boxes.close_places(self.inline_context, self.here().saturating_add(self.flow.ascent), shift, self.flow.x, None, mirror, &self.flow.sides);
             }
-            if force {
+            if alone {
+                let spare = self.flow.line_end().saturating_sub(self.flow.x).max(0);
+                self.align_letter(self.flow.stiff_align(self.flow.rtl), spare);
+            }
+            if force || alone {
                 self.flow.y = self.flow.y.saturating_add(minimum.max(self.flow.line_height).max(self.flow.ascent.saturating_add(self.flow.descent)).max(0)).min(MAX_HEIGHT);
             }
         } else {
@@ -1050,6 +1056,7 @@ impl Engine<'_> {
                 align = self.flow.stiff_align(rtl);
                 if spare > 0 && self.fill_line(spare) { spare = 0; }
             }
+            if self.flow.letter { self.align_letter(if align == Align::Justify { self.flow.stiff_align(rtl) } else { align }, spare); }
             let shift = match align {
                 Align::Left | Align::Justify => 0,
                 Align::Center => spare / 2,
