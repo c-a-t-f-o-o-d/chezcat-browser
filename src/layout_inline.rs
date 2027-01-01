@@ -115,6 +115,7 @@ impl Engine<'_> {
             order,
             stand,
             above: 0,
+            overhang: [0; 2],
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.skip_contents && !self.closed_details.contains_key(&index) {
@@ -563,6 +564,7 @@ impl Engine<'_> {
             self.flow.space_pending = false;
         }
         let tab_space = if text.contains('\t') { self.tab_space_width(self.current_node, style) } else { 0 };
+        if let Some(known) = self.text_breaks.clone() { self.hang_first(&known.lines, known.start + self.text_at, text, style); }
         let wraps = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         if let Some(known) = self.text_breaks.clone().filter(|_| wraps) {
             let (mut rest, mut unforced) = (text, true);
@@ -593,7 +595,9 @@ impl Engine<'_> {
             // Keep unsupported Unicode on its existing producer; the admitted
             // Latin-1 letters and NBSP use bounded word-aware opportunities.
             self.flow.preserved_break_after = false;
-            return self.unwrapped_pre_text(text, style, link, tab_space);
+            let unforced = self.unwrapped_pre_text(text, style, link, tab_space);
+            self.text_at += text.chars().count();
+            return unforced;
         }
         let font = self.text_font(style);
         let advance = self.space_width(style);
@@ -721,6 +725,7 @@ impl Engine<'_> {
         let bounded_wrap = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces) && preserved_word_text(text);
         let wrap = !text.is_ascii() && !bounded_wrap && matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let mut characters = text.chars().enumerate().peekable();
+        let known = self.text_breaks.clone();
         let mut unforced = true;
         let places: Vec<Option<Place>> = if wrap { self.text_places.iter().copied().collect() } else { Vec::new() };
         let mut last = Place::None;
@@ -747,6 +752,7 @@ impl Engine<'_> {
                 flush(self, &mut chunk);
                 chunk_width = 0;
                 pen = crate::text::Pen::default();
+                self.note_closing(known.as_ref(), at);
                 self.end_line(style);
                 self.separate("\n");
                 continue;
@@ -824,6 +830,7 @@ impl Engine<'_> {
             }
         }
         flush(self, &mut chunk);
+        self.note_closing(known.as_ref(), text.chars().count());
         self.flow.space_pending = false;
         unforced && !self.finished()
     }
@@ -891,7 +898,12 @@ impl Engine<'_> {
         let width = self.leaves.runs[run].width();
         // The first text of a line stands where it fits beside the floats.
         let before = self.flow.x;
-        if width > 0 { self.deepen_for(style); self.make_room(x.saturating_sub(before).saturating_add(width)); }
+        let sign = if std::mem::take(&mut self.flow.sign_fits) {
+            let run = &self.leaves.runs[run];
+            let count = run.text.chars().count();
+            width.saturating_sub(run.advance_to(count.saturating_sub(1)))
+        } else { 0 };
+        if width > 0 { self.deepen_for(style); self.make_room(x.saturating_sub(before).saturating_add(width).saturating_sub(sign)); }
         self.flow.x = x.saturating_add(self.flow.x.saturating_sub(before));
         self.flow.letter_after_space = None;
         let ascent = self.leaves.runs[run].ascent() - self.central(style);
@@ -912,6 +924,7 @@ impl Engine<'_> {
             order,
             stand: self.standing(),
             above: 0,
+            overhang: [0; 2],
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         self.retain_inline_strut();
@@ -1006,7 +1019,10 @@ impl Engine<'_> {
             let [always, trailing] = self.hanging_advance();
             // Before a forced break, only the overflowing part of preserved
             // white space hangs. At other line endings all of it does.
-            let hanging = always.saturating_add(if force { trailing.min((self.flow.x - always - self.flow.line_end()).max(0)) } else { trailing });
+            let ends = if force { trailing.min((self.flow.x - always - self.flow.line_end()).max(0)) } else { trailing };
+            let mut hanging = always.saturating_add(ends);
+            // White space that takes room stands between a sign and the edge.
+            if ends == trailing { hanging = hanging.saturating_add(self.hang_last(hanging)); }
             let mut spare = self.flow.line_end().saturating_sub(self.flow.x.saturating_sub(hanging)).max(0);
             let rtl = if self.flow.plaintext { self.atoms[self.flow.atoms[0]].order.base == 1 } else { self.flow.rtl };
             let mut align = self.flow.line_align(soft, rtl);
@@ -1092,6 +1108,7 @@ impl Engine<'_> {
         self.flow.space_pending = false;
         self.flow.preserved_break_after = false;
         self.flow.tall = 0;
+        (self.flow.closing, self.flow.hung_start, self.flow.sign_fits) = (false, 0, false);
         self.begin_line();
     }
 

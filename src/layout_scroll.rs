@@ -138,7 +138,8 @@ impl Engine<'_> {
                 if let Some(node) = self.layout.runs.get(run).map(|run| run.node) {
                     self.scroll_contribution(
                         node,
-                        ClipRect::new(atom.x, atom.y, atom.width, atom.height),
+                        // Hanging signs are ink and need no scrolling.
+                        ClipRect::new(atom.x.saturating_add(atom.overhang[0]), atom.y, atom.width.saturating_sub(atom.overhang[0]).saturating_sub(atom.overhang[1]), atom.height),
                         false,
                         self.layout.fixed_hits.get(index).copied().unwrap_or(false),
                         &mut areas,

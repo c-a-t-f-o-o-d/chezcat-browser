@@ -65,6 +65,7 @@ table! {
     "text-align-all" YES (align, legacy_align, align_end);
     "text-align-last" YES (align_last);
     "text-justify" YES (text_justify);
+    "hanging-punctuation" YES (hanging);
     "text-indent" YES (text_indent, text_indent_known);
     "text-transform" YES {to, from => to.0.math.auto = from.0.math.auto};
     "text-shadow" YES;

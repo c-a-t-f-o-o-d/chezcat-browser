@@ -125,6 +125,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "grid-column-end",
     "grid-column-start",
     "grid-template-columns",
+    "hanging-punctuation",
     "height",
     "hyphens",
     "image-rendering",

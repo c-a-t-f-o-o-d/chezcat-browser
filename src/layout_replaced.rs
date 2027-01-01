@@ -114,6 +114,7 @@ impl Engine<'_> {
             order,
             stand,
             above: 0,
+            overhang: [0; 2],
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents {
@@ -214,6 +215,7 @@ impl Engine<'_> {
             order,
             stand,
             above: 0,
+            overhang: [0; 2],
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents {
@@ -652,6 +654,7 @@ impl Engine<'_> {
             order,
             stand,
             above: 0,
+            overhang: [0; 2],
         });
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents

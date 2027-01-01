@@ -125,6 +125,17 @@ fn stretched_lines_are_drawn_marked_and_selected_where_they_stand() {
     assert_eq!((first[0].x, first[first.len() - 1].x + first[first.len() - 1].width()), (10, 240));
 }
 
+#[test]
+fn hanging_signs_are_drawn_marked_and_selected_where_they_stand() {
+    for zoom in [0.75, 1., 1.5] {
+        for (style, fonts) in [("", true), ("text-align:right", true), ("text-align:justify", true), ("direction:rtl", true), ("", false), ("white-space:pre-wrap", true), ("writing-mode:vertical-rl;height:230px", true)] {
+            for text in ["\u{201c}AV ofio, VA fi\u{201d}", "\u{300c}\u{4e2d}\u{4e2d}\u{3002}\u{4e2d}\u{4e2d}\u{3001}\u{4e2d}\u{300d}", "(<b>AV</b> \u{5e9}\u{5dc}\u{5d5}\u{5dd}, fi)"] {
+                page_agrees(&format!("<p style='padding:40px;width:180px;hanging-punctuation:first force-end last;{style}'>{text}"), zoom, fonts);
+            }
+        }
+    }
+}
+
 /// Text that runs down is the picture of ordinary text, turned, with its
 /// lines, marks and places.
 #[test]

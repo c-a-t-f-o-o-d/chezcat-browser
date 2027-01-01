@@ -87,6 +87,9 @@ pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
 mod text_values;
 #[path = "css_text_align.rs"]
 mod text_align;
+#[path = "css_hanging_punctuation.rs"]
+mod hanging_punctuation;
+pub(crate) use hanging_punctuation::{HangingPunctuation, HangingStops, NAME as HANGING_PUNCTUATION};
 pub(crate) use text_align::{property as aligns_text, LastAlign, TextJustify};
 #[path = "css_writing_mode.rs"]
 pub(crate) mod writing_mode;
@@ -761,6 +764,7 @@ pub struct Style {
     pub(crate) align_end: Option<bool>,
     pub(crate) align_last: LastAlign,
     pub(crate) text_justify: TextJustify,
+    pub(crate) hanging: HangingPunctuation,
     pub(crate) direction_scope: DirectionScope,
     pub line_height: LineHeight,
     // Availability of inherited computed lengths, before their font provenance is lost.
@@ -880,6 +884,7 @@ impl Default for Style {
             align_end: Some(false),
             align_last: LastAlign::Auto,
             text_justify: TextJustify::Auto,
+            hanging: HangingPunctuation::NONE,
             direction_scope: DirectionScope::Normal,
             line_height: LineHeight::Normal,
             line_height_known: true,
@@ -970,6 +975,7 @@ impl Style {
             align_end: parent.align_end,
             align_last: parent.align_last,
             text_justify: parent.text_justify,
+            hanging: parent.hanging,
             direction_scope: DirectionScope::Normal,
             line_height: parent.line_height.clone(),
             line_height_known: parent.line_height_known,
@@ -2489,7 +2495,7 @@ fn compute_cascade(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked()), stylesheet_cache:prepared.cache })
 }
@@ -2637,6 +2643,7 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
     }
     if tag == "pre" {
         style.white_space = WhiteSpace::Pre;
+        style.hanging = HangingPunctuation::NONE;
     }
     if tag == "textarea" {
         style.white_space = WhiteSpace::PreWrap;
@@ -4934,7 +4941,7 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
                 style.underline = underline || parent.underline;
             },
         }
-        "text-align" | "text-align-all" | "text-align-last" | "text-justify" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size"
+        "text-align" | "text-align-all" | "text-align-last" | "text-justify" | "hanging-punctuation" | "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size"
         | "vertical-align" | "baseline-source" | "alignment-baseline" | "baseline-shift" | "dominant-baseline" => {
             text_values::literal(style, has_element_parent.then_some(parent), &declaration.name, &value);
         }

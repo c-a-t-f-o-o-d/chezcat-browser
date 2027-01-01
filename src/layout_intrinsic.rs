@@ -1,5 +1,6 @@
 //! The narrowest and the preferred width of content.
 use super::bidi_order::{joined, joins, Level};
+use super::hanging::{Sign, NEAR};
 use super::*;
 use super::size_hints::DrawingSize;
 use crate::text_breaks::{self, Break, SEPARATORS, SOFT_HYPHEN};
@@ -11,10 +12,10 @@ impl Engine<'_> {
         let characters: Vec<char> = if self.orders_text() { text.chars().collect() } else { Vec::new() };
         let levels = (style.spacing_rtl || crate::bidi::needed(&characters)).then(|| crate::bidi::levels(&characters, Some(style.spacing_rtl))
             .into_iter().zip(crate::text_joining::places(&characters)).map(|(level, place)| ([level, u8::from(style.spacing_rtl)], Some(place))).collect::<Vec<_>>());
-        self.collapsed_text_inline_intrinsic(text, levels.as_deref(), super::line_breaks::own_breaks(text, style).as_deref(), style).0
+        self.collapsed_text_inline_intrinsic(text, levels.as_deref(), super::line_breaks::own_breaks(text, style).as_deref(), &[], style).0
     }
 
-    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[Level]>, breaks: Option<&[Break]>, style: &Style) -> (Intrinsic, IntrinsicInline) {
+    pub(super) fn collapsed_text_inline_intrinsic(&self, text: &str, levels: Option<&[Level]>, breaks: Option<&[Break]>, signs: &[(usize, Sign)], style: &Style) -> (Intrinsic, IntrinsicInline) {
         // Keep the font's one-million-character shaping ceiling across the
         // complete text node, rather than restarting it for every word.
         let text = if text.len() > crate::text::MAX_SHAPED_CHARACTERS {
@@ -52,13 +53,13 @@ impl Engine<'_> {
             let shown = if keeps_lines && line.ends_with(['\r', '\n']) { line.trim_end_matches(|character| text_breaks::blank(character) || white_space::other_space(character)) } else { line };
             for word in shown.split(text_breaks::blank).filter(|word| !word.is_empty()) {
                 let mut at = 0;
-                if levels.is_some() || breaks.is_some() {
+                if levels.is_some() || breaks.is_some() || !signs.is_empty() {
                     let start = word.as_ptr() as usize - text.as_ptr() as usize;
                     at = passed.1 + text[passed.0..start].chars().count();
                     passed = (start + word.len(), at + word.chars().count());
                 }
-                let width = if let Some(levels) = levels {
-                    self.leveled_width(word, &levels[at..passed.1], style)
+                let measure = |word: &str, from: usize, to: usize| if let Some(levels) = levels {
+                    self.leveled_width(word, &levels[from..to], style)
                 } else if letter != 0 { self.spaced_shape(word, style, spacing).map_or(0, |shape| shape.width()) } else { font.as_ref().map_or_else(
                     || {
                         let base = (word.chars().filter(|&c| c != SOFT_HYPHEN).count().min(MAX_TEXT_WIDTH as usize) as i32).saturating_mul(advance);
@@ -69,6 +70,27 @@ impl Engine<'_> {
                     },
                     |font| font.measure_word_spaced(word, spacing),
                 ) };
+                let count = passed.1.saturating_sub(at);
+                let mut width = measure(word, at, passed.1);
+                // Signs that hang take no room: `shown` is the width of a word
+                // at the end of a line.
+                let mut shown = width;
+                if !signs.is_empty() {
+                    for &(place, sign) in &signs[signs.partition_point(|sign| sign.0 < at)..signs.partition_point(|sign| sign.0 < passed.1)] {
+                        let less = match sign {
+                            Sign::Opening => self.first_advance(word, style),
+                            Sign::End { .. } if place + 1 == passed.1 => {
+                                let from = count.saturating_sub(NEAR);
+                                let near = &word[word.char_indices().nth(from).map_or(0, |(start, _)| start)..];
+                                let before = &near[..near.len() - near.chars().next_back().map_or(0, char::len_utf8)];
+                                measure(near, at + from, passed.1).saturating_sub(measure(before, at + from, passed.1 - 1))
+                            }
+                            Sign::End { .. } => continue,
+                        };
+                        shown = shown.saturating_sub(less);
+                        if sign != (Sign::End { always: false }) { width = width.saturating_sub(less); }
+                    }
+                }
                 let first = self.first_edge(word, style);
                 let last = self.last_edge(word.chars(), style);
                 if first_line && !seen_word { inline.first_letter = first; }
@@ -80,7 +102,8 @@ impl Engine<'_> {
                     line_width = line_width.saturating_add(width);
                     line_last = last;
                     let undivided = !emergency && !breaks[1..].iter().any(|&at| at != Break::Never);
-                    let parts = if undivided { vec![width] } else { self.unbroken_widths(word, breaks, style) };
+                    let mut parts = if undivided { vec![shown] } else { self.unbroken_widths(word, breaks, signs, at, style) };
+                    if !undivided && signs.first() == Some(&(at, Sign::Opening)) { parts[0] = parts[0].saturating_sub(self.first_advance(word, style)); }
                     for (index, &part) in parts.iter().enumerate() {
                         let divided = index > 0 || emergency || breaks[0] != Break::Never;
                         if divided {
@@ -132,7 +155,7 @@ impl Engine<'_> {
         }
         if breaks.is_some() && open {
             inline.ascii_head = whole.min(MAX_WIDTH);
-            inline.ascii_word = inline.first_content && !inline.leading_space && !inline.trailing_space;
+            inline.ascii_word = signs.is_empty() && inline.first_content && !inline.leading_space && !inline.trailing_space;
         }
         let preferred = preferred.min(MAX_WIDTH);
         // Where all of the text fits, no hyphen shows.
@@ -168,6 +191,7 @@ impl Engine<'_> {
         let ascii = text.is_ascii();
         let wraps = matches!(style.white_space, WhiteSpace::PreWrap | WhiteSpace::BreakSpaces);
         let breaks = if wraps { self.node_breaks(node, text) } else { None };
+        let signs = self.node_signs(node, text);
         let bounded_wrap = wraps && (breaks.is_some() || preserved_word_text(text));
         let emergency = style.dividing() == css::OverflowWrap::Anywhere && style.dividing().enabled(style.white_space)
             && (ascii || bounded_wrap) && (breaks.is_some() || text.split(text_breaks::blank).all(|word| word.chars().all(collapsed_word_character)));
@@ -201,6 +225,9 @@ impl Engine<'_> {
             let letter_pair = letters.room(character, letter);
             let letter_pair = if combining && combine::after(&letters_of, i, style) != i { 0 } else { letter_pair };
             let advance = if hidden { 0 } else { advance };
+            // A sign that hangs takes no room, and at the end of a line that
+            // can go on only in the narrowest one.
+            let sign = signs.binary_search_by_key(&i, |sign| sign.0).ok().map(|at| signs[at].1);
             if character == '\t' { tabs = (tabs + 1).min(2); }
             // A line can end before this character, as after a space.
             let divides = breaks.as_ref().is_some_and(|breaks| breaks[i] != Break::Never) && !text_breaks::blank(character);
@@ -308,14 +335,17 @@ impl Engine<'_> {
                     .as_ref()
                     .map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |shape| shape.x(i + 1) - shape.x(i));
                 let placed_width = metric_width.unwrap_or(width).saturating_add(letter_pair);
-                line = line.saturating_add(placed_width);
+                line = line.saturating_add(if matches!(sign, None | Some(Sign::End { always: false })) { placed_width } else { 0 });
+                let mut before = word;
                 if emergency && !hidden && (breaks.is_some() || collapsed_word_character(character)) {
                     longest = longest.max(word);
+                    before = 0;
                     let mut buffer = [0; 4];
                     // Digits that share a room are one unit.
                     word = if combining { combine::unit(&letters_of, i, style).map_or(0, |unit| self.shape_from(&unit, style, spacing, false, [false; 2]).map_or(advance, |shape| shape.width())) } else { font.as_ref().map_or_else(|| advance.saturating_add(if crate::text::is_word_separator(character) { spacing } else { 0 }), |font| font.measure_word_spaced(character.encode_utf8(&mut buffer), spacing)) };
                 } else { word = word.saturating_add(if bounded_wrap && !combining { metric_width.unwrap_or(width) } else { width }).saturating_add(if minimum_letter { letter_pair } else { 0 }); }
-                let fragment_width = placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair });
+                if sign.is_some() { word = before; }
+                let fragment_width = if sign.is_some() { 0 } else { placed_width.saturating_sub(if minimum_letter { 0 } else { letter_pair }) };
                 if !hidden { minimum_letter = true; }
                 if pre_wrap_ascii || break_spaces_ascii {
                     ascii_fragment &= breaks.is_some() || collapsed_word_character(character);
@@ -368,14 +398,14 @@ impl Engine<'_> {
             first_content: if first_line.is_some() { first_line_content } else { line_content },
             last_content: line_content,
             middle: middle.clamp(0, MAX_WIDTH),
-            ascii_word,
-            ascii_head: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_head.clamp(0, MAX_WIDTH) },
+            ascii_word: ascii_word && signs.is_empty(),
+            ascii_head: if ascii_word && signs.is_empty() { line.clamp(0, MAX_WIDTH) } else { ascii_head.clamp(0, MAX_WIDTH) },
             ascii_head_tab,
             tabs,
             preferred_tab,
             first_preferred_tab,
             first_tab_free,
-            ascii_tail: if ascii_word { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
+            ascii_tail: if ascii_word && signs.is_empty() { line.clamp(0, MAX_WIDTH) } else { ascii_tail.clamp(0, MAX_WIDTH) },
             hyphen: behind,
         };
         (Intrinsic {
@@ -495,7 +525,8 @@ impl Engine<'_> {
                 let text = &*laid;
                 let levels = self.known_levels(node).filter(|levels| levels.iter().any(|level| level.0[0] % 2 == 1 || joins(level)));
                 let breaks = self.node_breaks(node, text);
-                let (value, inline) = self.collapsed_text_inline_intrinsic(self.measured_text(node, text), levels.as_deref(), breaks.as_deref(), &style);
+                let signs = self.node_signs(node, text);
+                let (value, inline) = self.collapsed_text_inline_intrinsic(self.measured_text(node, text), levels.as_deref(), breaks.as_deref(), &signs, &style);
                 inline_info = Some(inline);
                 value
             }

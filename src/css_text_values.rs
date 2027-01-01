@@ -4,7 +4,7 @@ use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
-        || vertical_align::property(name) || text_align::property(name)
+        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION
 }
 
 /// The parts of a value of `white-space`. Those that are missing have their
@@ -131,6 +131,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
     if matches!(value.as_str(), "inherit" | "initial" | "unset") { return true; }
     match name {
         name if text_align::property(name) => text_align::valid(name, &value),
+        HANGING_PUNCTUATION => HangingPunctuation::read(&value).is_some(),
         "unicode-bidi" => DirectionScope::named(&value).is_some(),
         "white-space" => whitespace(&value).is_some(),
         "white-space-collapse" => collapse(WhiteSpace::Normal, &value).is_some(),
@@ -144,6 +145,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
 fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
     match name {
         name if text_align::property(name) => text_align::reset(style, parent, name),
+        HANGING_PUNCTUATION => style.hanging = parent.map_or(HangingPunctuation::NONE, |parent| parent.hanging),
         "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
         "white-space" => {
             style.white_space = parent.map_or(WhiteSpace::Normal, |parent| parent.white_space);
@@ -182,6 +184,7 @@ pub(super) fn literal(style: &mut Style, parent: Option<&Style>, name: &str, val
     }
     match name {
         name if text_align::property(name) => text_align::literal(style, parent, name, value),
+        HANGING_PUNCTUATION => HangingPunctuation::read(value).is_some_and(|hanging| { style.hanging = hanging; true }),
         "unicode-bidi" => DirectionScope::named(value).is_some_and(|scope| {
             style.direction_scope = scope;
             true
