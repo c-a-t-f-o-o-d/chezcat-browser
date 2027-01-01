@@ -41,6 +41,12 @@ pub(crate) fn import_hkdf_key(
     }, usages.to_vec(), KeyMaterial::Secret(key_data.to_vec())))
 }
 
+/// The HKDF Get key length operation has no parameters and no fixed output size.
+/// Its null result is consumed by the generic derived-key algorithm path.
+pub(crate) fn get_hkdf_key_length() -> Option<u32> {
+    None
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum HkdfError {
     NotSupported,
@@ -103,6 +109,16 @@ pub(crate) fn derive_hkdf_bits(
 mod tests {
     use super::*;
     use crate::crypto_x25519::key_authority::KeyType;
+
+    #[test]
+    fn native_hkdf_get_key_length_is_null_without_a_default() {
+        let length: Option<u32> = get_hkdf_key_length();
+        assert_eq!(length, None);
+        let key = import_hkdf_key("raw", b"input key material", false,
+                                  &[KeyUsage::DeriveKey]).unwrap();
+        assert_eq!(key.algorithm_view().length, None);
+        assert_eq!(get_hkdf_key_length(), None);
+    }
 
     #[test]
     fn native_hkdf_import_retains_exact_secret_and_allows_derivation() {
