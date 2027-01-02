@@ -5,6 +5,8 @@
 mod enclose;
 #[path = "mathml_font.rs"]
 mod font;
+#[path = "mathml_made.rs"]
+mod made;
 #[path = "mathml_operators.rs"]
 mod operators;
 #[path = "mathml_row.rs"]
@@ -471,19 +473,21 @@ struct Formula<'a> {
     /// Tokens below or above others that need a form of their own.
     forms: HashMap<usize, crate::font::layout::Tag>,
     page: &'a HashMap<usize, PageBox>,
+    parts: made::Parts,
     marks: usize,
     nesting: usize,
 }
 
 pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: f32, root: usize, page: &HashMap<usize, PageBox>) -> Picture {
     let mut formula = Formula { doc, styles, fonts, zoom: f64::from(zoom), cores: HashMap::new(), blanks: HashMap::new(),
-        operators: HashMap::new(), forms: HashMap::new(), page, marks: 0, nesting: 0 };
+        operators: HashMap::new(), forms: HashMap::new(), page, parts: made::Parts::default(), marks: 0, nesting: 0 };
+    formula.make_parts(root);
     let frame = formula.content(root, Stretch::None);
     // Slanted letters and large operators can reach outside of their box.
     let (left, right) = frame.marks.iter().map(Mark::extent).fold((0.0f64, frame.width), |(a, b), (c, d)| (a.min(c), b.max(d)));
     let side = |value: f64| if value.is_finite() { (value.clamp(0.0, MAX_SIDE) - ROUNDING).ceil().max(0.0) } else { 0.0 };
     let (ascent, descent) = (side(frame.ascent.max(frame.above())), side(frame.descent.max(frame.below())));
-    let shift = (-left).max(0.0).ceil();
+    let shift = (-left - ROUNDING).max(0.0).ceil();
     let (width, height) = (side(right + shift), ascent + descent);
     let mut frame = frame;
     let over = formula.move_parts(root, &mut frame, [-ascent, width - shift, descent, -shift]);
@@ -502,10 +506,11 @@ pub(crate) fn layout(doc: &Document, styles: &[Arc<Style>], fonts: &Book, zoom: 
 }
 
 impl<'a> Formula<'a> {
-    fn tag(&self, node: usize) -> &'a str { element(self.doc, node).unwrap_or("") }
-    fn style(&self, node: usize) -> &'a Style { &self.styles[node] }
+    fn tag(&self, node: usize) -> &'a str { self.parts.tag(node).or_else(|| element(self.doc, node)).unwrap_or("") }
+    fn style(&self, node: usize) -> &'a Style { &self.styles[self.parts.owner(node)] }
 
     fn children(&self, node: usize) -> Vec<usize> {
+        if let Some(made) = self.parts.children(node) { return made.to_vec(); }
         self.doc.nodes[node].children.iter().copied().filter(|&child| (element(self.doc, child).is_some() || self.page.contains_key(&child))
             && self.style(child).display != Display::None
             && !matches!(self.style(child).position, Position::Absolute | Position::Fixed)).collect()
@@ -680,6 +685,8 @@ impl<'a> Formula<'a> {
     }
 
     fn frame(&mut self, node: usize, stretch: Stretch) -> Frame {
+        // The box of a made part is the one of the element that it is made for.
+        if self.parts.holds(node) { return self.content(node, stretch); }
         let mut frame = self.still(node, stretch);
         self.movable(node, &mut frame);
         frame
@@ -711,6 +718,11 @@ impl<'a> Formula<'a> {
             _ => { let children = self.children(node); self.row(node, &children, stretch) }
         };
         self.nesting -= 1;
+        if self.parts.holds(node) {
+            // No text of the document stands behind it.
+            frame.marks.retain(|mark| !matches!(mark.ink, Ink::Letters(_)));
+            return frame;
+        }
         // The page decides the box of the whole formula, and a table its own.
         if !matches!(self.tag(node), "math" | "mtable") {
             self.sized(node, &mut frame, matches!(self.tag(node), "mfrac" | "munder" | "mover" | "munderover"));
@@ -799,6 +811,7 @@ impl<'a> Formula<'a> {
 
     /// Characters of a token element with collapsed white space.
     fn text(&self, node: usize) -> String {
+        if let Some(made) = self.parts.text(node) { return made.to_string(); }
         let mut text = String::new();
         let mut stack: Vec<usize> = self.doc.nodes[node].children.iter().rev().copied().collect();
         while let Some(at) = stack.pop() {
@@ -976,6 +989,10 @@ pub(crate) fn italic_letter(letter: char) -> Option<char> {
 #[cfg(test)]
 #[path = "mathml_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mathml_made_tests.rs"]
+mod made_tests;
 
 #[cfg(test)]
 #[path = "mathml_older_tests.rs"]

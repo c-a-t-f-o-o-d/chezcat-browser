@@ -190,6 +190,16 @@ fn mathml_page_scripts_change_notations_lines_and_labels() {
 }
 
 #[test]
+fn mathml_page_scripts_change_fences_without_new_elements() {
+    let mut app = open_file("fences", "<math id=m><mfenced id=f open='' close=''><mspace width=20px /><mspace width=30px /></mfenced></math>");
+    eval(&mut app, "function wide(){return document.getElementById('m').getBoundingClientRect().width;}var f=document.getElementById('f'),html=f.outerHTML,comma=wide();if(!(comma>50))throw new Error('comma '+comma);f.setAttribute('separators','');");
+    eval(&mut app, "if(wide()!==50)throw new Error('none '+wide());f.removeAttribute('open');f.removeAttribute('close');");
+    eval(&mut app, "if(!(wide()>50))throw new Error('fences '+wide());var s=document.createElementNS(f.namespaceURI,'mspace');s.setAttribute('width','40px');f.setAttribute('open','');f.setAttribute('close','');f.appendChild(s);");
+    eval(&mut app, "if(wide()!==90)throw new Error('child '+wide());if(f.childNodes.length!==3||f.children.length!==3)throw new Error('elements');f.removeChild(s);f.removeAttribute('separators');");
+    eval(&mut app, "if(wide()!==comma||f.outerHTML.length!==html.length)throw new Error('back '+f.outerHTML);");
+}
+
+#[test]
 fn mathml_page_older_markup_works_in_xml_documents() {
     let path = std::env::temp_dir().join(format!("chezcat-mathml-older-{}.xhtml", std::process::id()));
     std::fs::write(&path, "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>t</title></head><body><m:math xmlns:m='http://www.w3.org/1998/Math/MathML' id='m'><m:mtable rowlines='solid' mathcolor='red'><m:mlabeledtr><m:mtd id='l'><m:mspace width='20px' height='20px'/></m:mtd><m:mtd><m:mspace id='s' width='40px' height='20px'/></m:mtd></m:mlabeledtr><m:mtr><m:mtd><m:menclose notation='left'><m:mspace width='40px' height='20px'/></m:menclose></m:mtd></m:mtr></m:mtable></m:math></body></html>").unwrap();
