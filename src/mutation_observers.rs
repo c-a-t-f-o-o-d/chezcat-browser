@@ -621,6 +621,13 @@ impl Runtime {
             .map_err(Fault::display)
     }
 
+    /// The record of an attribute that the browser itself writes.
+    pub(crate) fn prepare_native_attribute_observation(
+        &mut self, target: u32, name: &str, host: &mut dyn Host,
+    ) -> Result<Option<PreparedChange>, String> {
+        self.prepare_attribute_write(target, "setAttribute", &[Value::String(name.into())], None, host).map_err(Fault::display)
+    }
+
     pub(crate) fn finish_details_activation_observation(
         &mut self, pending: Option<PreparedChange>, host: &dyn Host,
     ) -> Result<(), String> {

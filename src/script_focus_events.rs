@@ -2,6 +2,8 @@
 //! https://html.spec.whatwg.org/multipage/interaction.html#focus-processing-model
 use super::*;
 use crate::javascript::FocusOptions;
+#[path = "script_formula_action.rs"]
+mod formula_action;
 
 /// What a page knows about its focus besides the element that holds it.
 #[derive(Default)]

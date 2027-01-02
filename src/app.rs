@@ -500,6 +500,7 @@ pub struct App {
     select_popup: Option<SelectPopup>,
     hover: Option<String>,
     hover_point:Option<(i32,i32)>,
+    hint: formula_action::PointerHint,
     hover_reflow_active:bool,
     menu: bool,
     chrome: chrome::Chrome,
@@ -685,6 +686,7 @@ impl App {
             select_popup: None,
             hover: None,
             hover_point:None,hover_reflow_active:false,
+            hint: Default::default(),
             menu: false,
             chrome: chrome::Chrome::default(),
             inspector: inspector::Inspector::default(),
@@ -4614,6 +4616,7 @@ impl App {
             },
         );
         let limit_notice = self.page_limit_notice();
+        let hint = self.pointer_hint();
         let status = if paint_refused {
             "Page painting unavailable. Ctrl+I shows limits."
         } else if profile_warning {
@@ -4624,6 +4627,8 @@ impl App {
             self.status.as_str()
         } else if let Some(href) = &self.hover {
             href.as_str()
+        } else if let Some(text) = &hint.status {
+            text.as_str()
         } else if let Some(notice) = &limit_notice {
             notice.as_str()
         } else {
@@ -4680,6 +4685,7 @@ impl App {
         self.draw_bookmark_popup(&mut canvas);
         self.draw_downloads(&mut canvas);
         self.draw_menu(&mut canvas);
+        self.draw_formula_tip(&mut canvas);
         self.draw_chrome_tooltip(&mut canvas);
         self.observe_canvas(&canvas);
         canvas
@@ -7970,6 +7976,8 @@ mod native_hover_tests;
 
 #[path="app_native_hover.rs"]
 mod native_hover;
+#[path="app_formula_action.rs"]
+mod formula_action;
 
 #[cfg(test)]
 #[path="app_visibility_hit_tests.rs"]

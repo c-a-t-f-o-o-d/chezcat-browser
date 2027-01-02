@@ -39,7 +39,9 @@ impl App {
         }
         page.link_at(x, page_y).is_some()
     }
-    fn native_hover_target(&self) -> Option<usize> {
+    /// The place of the pointer, if it is on the page and nothing of the
+    /// browser lies above.
+    pub(super) fn content_pointer(&self) -> Option<(i32, i32)> {
         let (x, y) = self.hover_point?;
         if self.view != View::Page
             || self.alternate.is_some()
@@ -57,6 +59,10 @@ impl App {
         {
             return None;
         }
+        Some((x, y))
+    }
+    fn native_hover_target(&self) -> Option<usize> {
+        let (x, y) = self.content_pointer()?;
         let page: &dyn ShownContent = if self.native_page_active() {
             &self.native_input_frame()?.shown
         } else {
@@ -92,12 +98,14 @@ impl App {
     }
     pub(super) fn clear_native_hover(&mut self) -> bool {
         self.hover_point = None;
-        self.set_native_hover(None)
+        let hint = self.note_pointer_hint();
+        self.set_native_hover(None) || hint
     }
     pub fn pointer_move(&mut self, x: i32, y: i32, dragging: bool) -> bool {
         self.hover_point = Some((x, y));
         let changed = self.refresh_native_hover();
-        self.pointer_move_impl(x, y, dragging) || changed
+        let hint = self.note_pointer_hint();
+        self.pointer_move_impl(x, y, dragging) || changed || hint
     }
     pub fn pointer_down(&mut self, x: i32, y: i32, shift: bool) -> PlatformAction {
         self.hover_point = Some((x, y));

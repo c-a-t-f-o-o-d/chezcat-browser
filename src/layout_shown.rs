@@ -68,6 +68,7 @@ impl ViewportLayout {
             parts: Arc::new(self.parts().collect()),
             controls: self.controls.iter().map(|control| self.place(control)).collect(),
             summaries: self.rendered_summaries.clone(),
+            hints: self.hints.clone(),
             backgrounds: self.background_sources().map(|(node, image)| (node, image.clone())).collect(),
             aims: self.aims(Some(window)),
         }
@@ -110,6 +111,7 @@ impl ShownContent for ViewportLayout {
         self.controls.iter().find(|control| control.node == node).map(|control| self.place(control))
     }
     fn backgrounds(&self) -> Box<dyn Iterator<Item = (usize, &css::BackgroundImage)> + '_> { self.background_sources() }
+    fn hints(&self) -> &crate::mathml::action::Hints { &self.hints }
     fn hit(&self, x: i32, y: i32) -> Option<Hit<'_>> {
         self.hit_at(x, y).map(|hit| Hit { node: hit.node, control: hit.region.control, link: hit.link })
     }

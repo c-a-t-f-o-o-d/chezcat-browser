@@ -17,9 +17,10 @@ pub(crate) struct MathStyle {
 }
 
 /// The place of a child in its parent: its element position, counted from
-/// zero, and whether an mprescripts element comes before it.
+/// zero, whether an mprescripts element comes before it, and for a child of
+/// maction the position of the shown one.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Place { pub(super) index: usize, pub(super) prescript: bool }
+pub(super) struct Place { pub(super) index: usize, pub(super) prescript: bool, pub(super) shown: usize }
 
 const MAX_DEPTH: i16 = 1000;
 
@@ -41,7 +42,7 @@ fn truth(doc: &Document, node: usize, name: &str) -> Option<bool> {
 /// User agent rules and attribute hints, in that order.
 pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: usize, tag: &str,
     owner: Option<(usize, &str)>, place: Place) {
-    let Place { index, prescript } = place;
+    let Place { index, prescript, shown } = place;
     let mut inherit_size = tag == "math";
     (style.display, style.display_alias) = match tag {
         "math" => (Display::Inline, Some("inline math")),
@@ -88,7 +89,8 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
     if let Some((parent_node, parent_tag)) = owner {
         let accent = |name| truth(doc, parent_node, name) == Some(true);
         match parent_tag {
-            "semantics" | "maction" if index > 0 => (style.display, style.display_alias) = (Display::None, None),
+            "semantics" if index > 0 => (style.display, style.display_alias) = (Display::None, None),
+            "maction" if index != shown => (style.display, style.display_alias) = (Display::None, None),
             "mfrac" => {
                 if parent.math.compact { style.math.depth += 1; }
                 style.math.compact = true;
