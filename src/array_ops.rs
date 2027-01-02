@@ -427,7 +427,8 @@ impl Runtime {
                 let mut value = if checked_frame { self.array_copy_source_get(&source, &index.to_string(), host)? } else { self.array_get_index(id.ok_or_else(|| Fault::new("Missing flatten frame identity."))?, index, host)? };
                 if map {
                     let receiver = self.copy_value(receiver)?;
-                    value = self.call_value(
+                    value = self.call_from_loop(
+                        1,
                         callback.clone(),
                         &[value, Value::Number(index as f64), source.clone()],
                         receiver,
@@ -988,16 +989,33 @@ impl Runtime {
                 "Array callback must be callable.",
             ));
         }
-        let reduce = matches!(method, "reduce" | "reduceRight");
-        let reverse = matches!(method, "findLast" | "findLastIndex" | "reduceRight");
-        let visit_holes = matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex");
-        let result = if method == "map" {
+        let made = if method == "map" {
             Some(self.new_object(Some(length))?)
         } else if method == "filter" {
             Some(self.new_object(Some(0))?)
         } else {
             None
         };
+        let marker = self.root_marker();
+        if let Some(made) = made { self.push_transient_value(&Value::Object(made))?; }
+        let result = self.array_callback_loop(id, length, method, made, args, host);
+        self.restore_root_marker(marker);
+        result
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn array_callback_loop(
+        &mut self,
+        id: usize,
+        length: usize,
+        method: &str,
+        result: Option<usize>,
+        args: &[Value],
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
+        let callback = args.first().unwrap_or(&Value::Undefined);
+        let reduce = matches!(method, "reduce" | "reduceRight");
+        let reverse = matches!(method, "findLast" | "findLastIndex" | "reduceRight");
+        let visit_holes = matches!(method, "find" | "findIndex" | "findLast" | "findLastIndex");
         let receiver = if reduce {
             Value::Undefined
         } else {
@@ -1029,22 +1047,10 @@ impl Runtime {
                     Value::Object(id),
                 ]
             };
-            // The prototype builtin adds one native call-depth frame. For
-            // forEach, its call inputs root the array, callback and receiver;
-            // the callback call roots the element arguments. No other local
-            // object survives the callback, so this one frame can be audited.
-            let output = if method == "forEach" {
-                let prior = self.transient_roots.inhibited;
-                debug_assert!(prior > 0);
-                self.transient_roots.inhibited = prior.saturating_sub(1);
-                self.transient_roots.owned_call_depth += 1;
-                let output = self.call_value(callback.clone(), &values, receiver.clone(), host);
-                self.transient_roots.owned_call_depth -= 1;
-                self.transient_roots.inhibited = prior;
-                output?
-            } else {
-                self.call_value(callback.clone(), &values, receiver.clone(), host)?
-            };
+            // The call of the method has published the array, the callback and
+            // the receiver, and the arguments hold the element and the
+            // accumulator. The array that is being made is published above.
+            let output = self.call_from_loop(1, callback.clone(), &values, receiver.clone(), host)?;
             match method {
                 "map" => self.set_property(result.unwrap(), index.to_string(), output)?,
                 "filter" if output.truthy() => {
@@ -1076,6 +1082,22 @@ impl Runtime {
         })
     }
     pub(super) fn sort_native_values(
+        &mut self,
+        values: &mut [Value],
+        comparator: Option<&Value>,
+        numeric: bool,
+        host: &mut dyn Host,
+    ) -> Result<(), Fault> {
+        // Every order has the same values, so they are published once.
+        let marker = self.root_marker();
+        let result = (|| {
+            if comparator.is_some() { for value in values.iter() { self.push_transient_value(value)?; } }
+            self.merge_sort_values(values, comparator, numeric, host)
+        })();
+        self.restore_root_marker(marker);
+        result
+    }
+    fn merge_sort_values(
         &mut self,
         values: &mut [Value],
         comparator: Option<&Value>,
@@ -1145,7 +1167,7 @@ impl Runtime {
         if let Some(comparator) = comparator {
             let a = self.copy_value(a)?;
             let b = self.copy_value(b)?;
-            let value = self.call_value(comparator.clone(), &[a, b], Value::Undefined, host)?;
+            let value = self.call_from_loop(1, comparator.clone(), &[a, b], Value::Undefined, host)?;
             let number = self.binary_number(&value, host)?;
             return Ok(if number.is_nan() || number == 0.0 {
                 Ordering::Equal

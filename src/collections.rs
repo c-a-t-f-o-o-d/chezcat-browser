@@ -1167,7 +1167,8 @@ impl Runtime {
                             } else {
                                 value
                             };
-                            self.call_value(
+                            self.call_from_loop(
+                                1,
                                 callback.clone(),
                                 &[value, key, this.clone()],
                                 receiver.clone(),

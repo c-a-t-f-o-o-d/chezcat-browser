@@ -11,7 +11,7 @@ impl Runtime {
         self.step()?;
         if matches!(receiver,Value::Null|Value::Undefined){return Err(Fault::exception("TypeError","String replace receiver cannot be null or undefined."));}
         let marker=self.inhibit_transient_collection();
-        let result=(||{
+        let hooked=(||{
             let pattern=args.first().unwrap_or(&Value::Undefined);
             // The pinned edition performs GetMethod only for Object patterns.
             if matches!(pattern,Value::Object(_)|Value::Function(_)|Value::Host(_)){
@@ -32,12 +32,15 @@ impl Runtime {
                     let replacement=self.copy_value(replacement)?;
                     // Exactly two original arguments, including an omitted replacement.
                     // Neither receiver nor replacement is converted before custom Call.
-                    return self.call_value(hook,&[receiver,replacement],this,host);
+                    return Ok(Some((hook,this,replacement)));
                 }
             }
-            self.string_replace_after_flags(receiver,args,all,host)
+            Ok(None)
         })();
         self.restore_transient_marker(marker);
-        result
+        match hooked? {
+            Some((hook,this,replacement))=>self.call_value(hook,&[receiver,replacement],this,host),
+            None=>self.string_replace_after_flags(receiver,args,all,host),
+        }
     }
 }
