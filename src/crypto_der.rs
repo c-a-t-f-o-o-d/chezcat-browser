@@ -4851,6 +4851,64 @@ pub fn encode_real_candidate(value: &RealCandidate) -> Result<Vec<u8>, String> {
     encode(REAL_TAG, &bytes)
 }
 
+/// Exact candidate values selected by a containing type. This does not select
+/// that type's range, associated-type interpretation or notation precision.
+pub enum RealCandidateConstraint<'a> {
+    SingleValue(&'a RealCandidate),
+    PermittedValues(&'a [RealCandidate]),
+}
+
+pub fn validate_real_candidate_constraints(
+    value: &RealCandidate,
+    constraints: &[RealCandidateConstraint<'_>],
+) -> Result<(), String> {
+    if constraints.len() > 128 {
+        return Err("REAL candidate constraint limit exceeded.".into());
+    }
+    // An unrepresentable or numeric-zero finite candidate is not admitted by
+    // an otherwise matching value constraint.
+    encode_real_candidate(value)?;
+    for constraint in constraints {
+        match constraint {
+            RealCandidateConstraint::SingleValue(expected) => {
+                encode_real_candidate(expected)?;
+                if value != *expected {
+                    return Err("REAL candidate single-value constraint failed.".into());
+                }
+            }
+            RealCandidateConstraint::PermittedValues(allowed) => {
+                if allowed.len() > 4096 {
+                    return Err("REAL candidate value-set limit exceeded.".into());
+                }
+                for expected in *allowed {
+                    encode_real_candidate(expected)?;
+                }
+                if !allowed.contains(value) {
+                    return Err("REAL candidate value-set constraint failed.".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_real_candidate_constrained(
+    value: &RealCandidate,
+    constraints: &[RealCandidateConstraint<'_>],
+) -> Result<Vec<u8>, String> {
+    validate_real_candidate_constraints(value, constraints)?;
+    encode_real_candidate(value)
+}
+
+pub fn decode_real_candidate_constrained(
+    input: &[u8],
+    constraints: &[RealCandidateConstraint<'_>],
+) -> Result<RealCandidate, String> {
+    let candidate = decode_real_candidate(input)?;
+    validate_real_candidate_constraints(&candidate, constraints)?;
+    Ok(candidate)
+}
+
 const SEQUENCE_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 16 };
 const SET_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 17 };
 pub const MAX_SEQUENCE_FIELDS: usize = 256;
@@ -8823,6 +8881,56 @@ mod tests {
             assert!(decode_real_candidate(&frame).is_err(), "accepted {text}");
         }
         assert!(decode_real_candidate(&[0x09, 4, 3, b'0', b'.', b'E']).is_err());
+    }
+
+    #[test]
+    fn real_candidate_single_value_keeps_exact_base_and_special_identity() {
+        let binary = RealCandidate::Binary { negative: false, mantissa: 6, exponent: -2 };
+        let equivalent = RealCandidate::Binary { negative: false, mantissa: 3, exponent: -1 };
+        let decimal = RealCandidate::Decimal { negative: false, mantissa: 3, exponent: -1 };
+        let constraint = [RealCandidateConstraint::SingleValue(&equivalent)];
+        let frame = encode_real_candidate_constrained(&binary, &constraint).unwrap();
+        assert_eq!(decode_real_candidate_constrained(&frame, &constraint).unwrap(), equivalent);
+        assert!(encode_real_candidate_constrained(&decimal, &constraint).is_err());
+        assert!(decode_real_candidate_constrained(
+            &encode_real_candidate(&decimal).unwrap(), &constraint).is_err());
+        for (value, other) in [
+            (RealCandidate::PlusZero, RealCandidate::MinusZero),
+            (RealCandidate::PlusInfinity, RealCandidate::MinusInfinity),
+            (RealCandidate::NotANumber, RealCandidate::PlusInfinity),
+        ] {
+            let one = [RealCandidateConstraint::SingleValue(&value)];
+            let frame = encode_real_candidate_constrained(&value, &one).unwrap();
+            assert_eq!(decode_real_candidate_constrained(&frame, &one).unwrap(), value);
+            assert!(encode_real_candidate_constrained(&other, &one).is_err());
+        }
+        assert!(decode_real_candidate_constrained(&[0x29, 0], &constraint).is_err());
+        assert!(decode_real_candidate_constrained(&[0x09, 0, 0x09, 0], &constraint).is_err());
+    }
+
+    #[test]
+    fn real_candidate_value_set_refuses_invalid_members_and_limits() {
+        let negative = RealCandidate::Decimal { negative: true, mantissa: 25, exponent: -1 };
+        let positive = RealCandidate::Decimal { negative: false, mantissa: 25, exponent: -1 };
+        let allowed = [RealCandidate::MinusZero, negative.clone(), RealCandidate::NotANumber];
+        let constraint = [RealCandidateConstraint::PermittedValues(&allowed)];
+        let frame = encode_real_candidate_constrained(&negative, &constraint).unwrap();
+        assert_eq!(decode_real_candidate_constrained(&frame, &constraint).unwrap(), negative);
+        assert!(encode_real_candidate_constrained(&positive, &constraint).is_err());
+        assert!(encode_real_candidate_constrained(&RealCandidate::PlusZero, &constraint).is_err());
+        assert!(encode_real_candidate_constrained(&negative,
+            &[RealCandidateConstraint::PermittedValues(&[])]).is_err());
+        let invalid = RealCandidate::Binary { negative: false, mantissa: 0, exponent: 0 };
+        assert!(encode_real_candidate_constrained(&invalid,
+            &[RealCandidateConstraint::SingleValue(&invalid)]).is_err());
+        assert!(encode_real_candidate_constrained(&negative,
+            &[RealCandidateConstraint::PermittedValues(&[invalid])]).is_err());
+        let too_many = vec![RealCandidate::PlusZero; 4097];
+        assert!(encode_real_candidate_constrained(&negative,
+            &[RealCandidateConstraint::PermittedValues(&too_many)]).is_err());
+        let many: Vec<_> = (0..129)
+            .map(|_| RealCandidateConstraint::SingleValue(&negative)).collect();
+        assert!(encode_real_candidate_constrained(&negative, &many).is_err());
     }
 
     fn integer_component(value: Tlv<'_>) -> Result<(), String> {
