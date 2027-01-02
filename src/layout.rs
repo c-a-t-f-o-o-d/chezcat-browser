@@ -337,7 +337,6 @@ struct Checkpoint {
     visits: usize,
     separator: &'static str,
     inline_unforced: Option<(usize, bool)>,
-    lists: Vec<i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -1792,7 +1791,6 @@ struct Engine<'a> {
     /// How the letters that are not placed yet join, if some do.
     text_places: Places,
     decorations: Vec<Decoration>,
-    lists: Vec<i32>,
     line_number: usize,
     line_completions: usize, // Includes real empty lines across nested flows.
     visits: usize,
@@ -2369,7 +2367,6 @@ fn format_in(
         flow: Flow::new(corner.0, corner.0.saturating_add(width), corner.1, Align::Left, WhiteSpace::Normal, (0, 0)).with_rtl(page_rtl),
         atoms: Vec::new(),
         decorations: Vec::new(),
-        lists: Vec::new(),
         line_number: 0,
         line_completions: 0,
         visits: 0,
@@ -3693,7 +3690,6 @@ impl<'a> Engine<'a> {
             visits: self.visits,
             separator: self.pending_separator,
             inline_unforced: self.last_inline_unforced,
-            lists: self.lists.clone(),
         }
     }
 

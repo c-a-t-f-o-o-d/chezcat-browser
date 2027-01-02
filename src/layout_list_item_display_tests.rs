@@ -17,10 +17,12 @@ fn computed_list_item_suppression_follows_block_display_even_on_li() {
     let ordinary=node(&d,"ordinary");assert!(!p.runs.iter().any(|r|r.node==ordinary&&r.link.is_none()),"A block li has no marker");
     assert!(p.runs.iter().any(|r|r.node==node(&d,"actual")&&r.text=="\u{2022}"));let link=p.runs.iter().find(|r|r.text=="Ordinary").unwrap();assert_eq!(p.link_at(link.x+1,link.y+1),Some("#destination"));
 }
+/// An li that is no item is not counted, and its value is set all the same.
+/// https://html.spec.whatwg.org/multipage/rendering.html#lists
 #[test]
 fn computed_list_item_order_advances_only_actual_items_in_existing_list_scope() {
     let d=crate::html::parse("<ol start=5><li id=first>First</li><li id=ordinary value=90 style='display:block'>Ordinary</li><div id=custom style='display:list-item'>Custom</div><li id=last>Last</li></ol>");let p=layout(&d,640);
-    for (name,text) in [("first","5."),("custom","6."),("last","7.")] {let n=node(&d,name);assert!(p.runs.iter().any(|r|r.node==n&&r.text==text),"{name} expected{text}");}
+    for (name,text) in [("first","5."),("custom","91."),("last","92.")] {let n=node(&d,name);assert!(p.runs.iter().any(|r|r.node==n&&r.text==text),"{name} expected{text}");}
     assert!(!p.runs.iter().any(|r|r.node==node(&d,"ordinary")&&r.link.is_none()));for text in ["First","Ordinary","Custom","Last"]{assert!(p.runs.iter().any(|r|r.text==text));}
 }
 #[test]

@@ -16,6 +16,9 @@ pub(crate) enum Item {
     Picture(BackgroundImage),
     /// The value of an attribute, or the text that stands in for it.
     Attribute { name: Arc<str>, other: Option<Arc<str>> },
+    /// The innermost counter with a name, or all of them with a text between
+    /// their values.
+    Counter { name: Arc<str>, between: Option<Arc<str>>, style: Arc<str> },
     OpenQuote,
     CloseQuote,
     NoOpenQuote,
@@ -81,12 +84,34 @@ fn attribute(inside: &str) -> Option<Item> {
     Some(Item::Attribute { name: name.into(), other })
 }
 
+/// `counter()`, and `counters()` with the text between the values.
+/// https://www.w3.org/TR/css-lists-3/#counter-functions
+fn counter(inside: &str, all: bool) -> Option<Item> {
+    let parts = syntax::split(inside, |byte| byte == b',')?;
+    let mut parts = parts.into_iter().map(syntax::trim);
+    let name = counters::name(parts.next()?)?;
+    let between = if all { Some(string(parts.next()?)?) } else { None };
+    let style = match parts.next() {
+        None => "decimal".into(),
+        Some(style) => {
+            let (style, end) = syntax::name_at(style, 0).filter(|(_, end)| *end == style.len())?;
+            let lower = style.to_ascii_lowercase();
+            if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default") || end == 0 { return None; }
+            if list_style_type_value(&lower).is_some() { lower.into() } else { style.into() }
+        }
+    };
+    parts.next().is_none().then_some(Item::Counter { name, between, style })
+}
+
 /// One part of a value. `sheet` is the style sheet with the declaration, which
 /// addresses are relative to.
 fn item(item: &str, sheet: Option<usize>) -> Option<Item> {
     if let Some(text) = string(item) { return Some(Item::Text(text)); }
     if let Some(inside) = function(item, "url") { return css_address(inside).map(|url| Item::Picture(BackgroundImage { url, stylesheet: sheet })); }
     if let Some(inside) = function(item, "attr") { return attribute(inside); }
+    for (name, all) in [("counter", false), ("counters", true)] {
+        if let Some(inside) = function(item, name) { return counter(inside, all); }
+    }
     Some(match item.to_ascii_lowercase().as_str() {
         "open-quote" => Item::OpenQuote,
         "close-quote" => Item::CloseQuote,
@@ -129,7 +154,7 @@ fn read_content(text: &str, sheet: Option<usize>) -> Option<Own> {
     };
     if shown.is_empty() || words.is_some_and(<[_]>::is_empty) { return None; }
     let items = shown.iter().map(|part| item(part, sheet)).collect::<Option<_>>()?;
-    let words = words.unwrap_or_default().iter().map(|part| item(part, sheet).filter(|item| matches!(item, Item::Text(_) | Item::Attribute { .. }))).collect::<Option<_>>()?;
+    let words = words.unwrap_or_default().iter().map(|part| item(part, sheet).filter(|item| matches!(item, Item::Text(_) | Item::Attribute { .. } | Item::Counter { .. }))).collect::<Option<_>>()?;
     Some(Some(Arc::new(Content::List { items, words })))
 }
 
@@ -185,6 +210,12 @@ pub(super) fn content_text(own: Option<&Content>) -> String {
         Item::Picture(picture) => format!("url({})", text_emphasis::written(&picture.url)),
         Item::Attribute { name, other: None } => format!("attr({})", syntax::written_name(name)),
         Item::Attribute { name, other: Some(other) } => format!("attr({}, {})", syntax::written_name(name), text_emphasis::written(other)),
+        Item::Counter { name, between, style } => {
+            let mut text = format!("counter{}({}", if between.is_some() { "s" } else { "" }, syntax::written_name(name));
+            if let Some(between) = between { text += &format!(", {}", text_emphasis::written(between)); }
+            if &**style != "decimal" { text += &format!(", {}", syntax::written_name(style)); }
+            text + ")"
+        }
         Item::OpenQuote => "open-quote".into(),
         Item::CloseQuote => "close-quote".into(),
         Item::NoOpenQuote => "no-open-quote".into(),
@@ -245,6 +276,8 @@ pub(crate) struct Generated {
     pub(crate) after: bool,
     pub(crate) style: Arc<Style>,
     pub(crate) parts: Vec<Part>,
+    /// Its number, if it is an item of a list.
+    pub(crate) ordinal: i32,
 }
 
 /// What is in a box, as anonymous inline boxes.
@@ -327,74 +360,119 @@ pub(super) fn default(doc: &Document, node: usize, after: bool) -> Own {
     quotation(doc, node).then(|| Arc::new(Content::List { items: vec![if after { Item::CloseQuote } else { Item::OpenQuote }], words: Vec::new() }))
 }
 
+/// Whether an item of a list shows its number.
+pub(super) fn numbered(styles: &[Arc<Style>]) -> bool { styles.iter().any(|style| shows_number(style)) }
+fn shows_number(style: &Style) -> bool { style.list_item() && !matches!(style.list_style, ListStyle::None | ListStyle::Disc | ListStyle::Circle | ListStyle::Square) }
+
 impl Sources<'_, '_> {
     fn language_around(&self, element: usize) -> Option<crate::text_language::Tag> {
         self.styles[self.parents[element].filter(|&parent| matches!(self.doc.nodes[parent].kind, NodeKind::Element { .. })).unwrap_or(element)].language
     }
 
-    /// The boxes that these rules make, in the order of the document. What is
-    /// in them can depend on all boxes before them.
+    /// The boxes that these rules make, in the order of the document, and the
+    /// numbers of list items that show one. What is in the boxes can depend on
+    /// all elements and boxes before them.
     #[inline(never)]
-    pub(super) fn generated(&self, asked: &[AskedBoxes], budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<Vec<Generated>, String> {
+    pub(super) fn generated(&self, asked: &[AskedBoxes], budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<(Vec<Generated>, HashMap<usize, i32>), String> {
         let asked: HashMap<usize, &[Rules; 2]> = asked.iter().filter(|(node, _)| {
             let NodeKind::Element { tag, .. } = &self.doc.nodes[*node].kind else { return false };
             self.styles[*node].display != Display::None && !stands_alone(self.doc, *node, tag)
         }).map(|(node, rules)| (*node, rules)).collect();
-        let mut found = Vec::new();
-        if asked.is_empty() { return Ok(found); }
-        charge(self.doc.nodes.len().saturating_mul(2))?;
         // Elements that share their style and their rules share these styles.
         let mut known: HashMap<(*const Style, bool, &Rules), Arc<Style>> = HashMap::new();
-        let mut depth = 0usize;
-        let mut steps = vec![(0, false)];
-        while let Some((node, after)) = steps.pop() {
-            if !after {
-                if self.styles[node].display == Display::None { continue; }
-                steps.push((node, true));
-                steps.extend(self.doc.nodes[node].children.iter().rev().map(|&child| (child, false)));
-            }
-            let Some(rules) = asked.get(&node).map(|rules| &rules[usize::from(after)]) else { continue };
-            let named = rules.iter().any(|&(rule, _)| self.rules[rule].declarations.iter().any(|declaration| declaration.name == "content"));
-            if !named && !quotation(self.doc, node) { continue; }
-            let style = match known.get(&(Arc::as_ptr(&self.styles[node]), after, rules)) {
-                Some(style) => style.clone(),
-                None => {
-                    charge(rules.iter().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>().saturating_mul(8).saturating_add(64))?;
-                    let style = Arc::new(self.box_style(&Asked { block: node, rules: rules.clone() }, after, &self.styles[node], budget));
-                    known.insert((Arc::as_ptr(&self.styles[node]), after, rules), style.clone());
-                    style
+        let mut walk = counters::Walk::default();
+        loop {
+            let (mut found, mut ordinals) = (Vec::new(), HashMap::new());
+            charge(self.doc.nodes.len().saturating_mul(2))?;
+            let mut depth = 0usize;
+            let mut steps = vec![(0, false)];
+            let mut depths = Vec::new();
+            while let Some((node, after)) = steps.pop() {
+                if !after {
+                    let style = &self.styles[node];
+                    if style.display == Display::None { continue; }
+                    // What has no box of its own changes no counter.
+                    if style.display != Display::Contents && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
+                        walk.enter(self.parents[node].unwrap_or(usize::MAX), style);
+                        if shows_number(style) { ordinals.insert(node, walk.item()); }
+                    }
+                    steps.push((node, true));
+                    // Skipped contents are contained: what they count and the
+                    // marks that they open are not seen outside.
+                    // https://www.w3.org/TR/css-contain-2/#containment-style
+                    if style.skip_contents { continue; }
+                    if counters::boundary(style) { walk.bound(node); depths.push(depth); }
+                    steps.extend(self.doc.nodes[node].children.iter().rev().map(|&child| (child, false)));
                 }
-            };
-            let Some(Content::List { items, .. }) = style.content.as_deref() else { continue };
-            if style.display == Display::None { continue; }
-            let around = self.language_around(node);
-            let (mut parts, mut text) = (Vec::new(), String::new());
-            let mut anything = false;
-            for item in items {
-                anything |= *item != Item::Contents;
-                match item {
-                    Item::Text(part) => text.push_str(part),
-                    // An address that leads nowhere leaves nothing.
-                    Item::Picture(image) => if loadable(&image.url) {
-                        if !text.is_empty() { parts.push(Part::Text(std::mem::take(&mut text))); }
-                        parts.push(Part::Picture(image.clone()));
-                    },
-                    Item::Attribute { name, other } => match self.attribute(node, name) {
-                        Some(value) => { charge(value.len() / 64 + 1)?; text.push_str(value); }
-                        None => text.push_str(other.as_deref().unwrap_or_default()),
-                    },
-                    Item::OpenQuote => { text.push_str(&mark(&style.quotes, around, depth, 0)); depth += 1; }
-                    Item::NoOpenQuote => depth += 1,
-                    // A mark that closes nothing does not show.
-                    Item::CloseQuote if depth > 0 => { depth -= 1; text.push_str(&mark(&style.quotes, around, depth, 1)); }
-                    Item::NoCloseQuote => depth = depth.saturating_sub(1),
-                    Item::CloseQuote | Item::Contents => {}
+                if let Some(rules) = asked.get(&node).filter(|_| !self.styles[node].skip_contents).map(|rules| &rules[usize::from(after)]) {
+                    let named = rules.iter().any(|&(rule, _)| self.rules[rule].declarations.iter().any(|declaration| declaration.name == "content"));
+                    if named || quotation(self.doc, node) {
+                        let style = match known.get(&(Arc::as_ptr(&self.styles[node]), after, rules)) {
+                            Some(style) => style.clone(),
+                            None => {
+                                charge(rules.iter().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>().saturating_mul(8).saturating_add(64))?;
+                                let style = Arc::new(self.box_style(&Asked { block: node, rules: rules.clone() }, after, &self.styles[node], budget));
+                                known.insert((Arc::as_ptr(&self.styles[node]), after, rules), style.clone());
+                                style
+                            }
+                        };
+                        found.extend(self.filled(node, after, style, &mut depth, &mut walk, &mut charge)?);
+                    }
+                }
+                if after {
+                    walk.leave(node);
+                    if counters::boundary(&self.styles[node]) { if let Some(outside) = depths.pop() { depth = outside; } }
                 }
             }
-            if !text.is_empty() { parts.push(Part::Text(text)); }
-            if anything { found.push(Generated { element: node, after, style, parts }); }
+            if !walk.again() { return Ok((found, ordinals)); }
         }
-        Ok(found)
+    }
+
+    /// A box with what its style puts into it, or nothing if there is none.
+    fn filled(&self, node: usize, after: bool, style: Arc<Style>, depth: &mut usize, walk: &mut counters::Walk, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Option<Generated>, String> {
+        let content = style.content.clone();
+        let Some(Content::List { items, .. }) = content.as_deref() else { return Ok(None) };
+        if style.display == Display::None || items.iter().all(|item| *item == Item::Contents) { return Ok(None); }
+        if style.display != Display::Contents { walk.enter(node, &style); }
+        let ordinal = walk.item();
+        let around = self.language_around(node);
+        let (mut parts, mut text) = (Vec::new(), String::new());
+        for item in items {
+            match item {
+                Item::Text(part) => text.push_str(part),
+                // An address that leads nowhere leaves nothing.
+                Item::Picture(image) => if loadable(&image.url) {
+                    if !text.is_empty() { parts.push(Part::Text(std::mem::take(&mut text))); }
+                    parts.push(Part::Picture(image.clone()));
+                },
+                Item::Attribute { name, other } => match self.attribute(node, name) {
+                    Some(value) => { charge(value.len() / 64 + 1)?; text.push_str(value); }
+                    None => text.push_str(other.as_deref().unwrap_or_default()),
+                },
+                Item::Counter { name, between, style } => {
+                    // A name that nobody has defined stands for plain numbers.
+                    let style = list_style_type_value(style).unwrap_or(ListStyle::Decimal);
+                    let start = text.len();
+                    let mut values = walk.values(node, name);
+                    match between {
+                        None => text.extend(values.next_back().map(|value| representation(style, value))),
+                        Some(between) => for (at, value) in values.enumerate() {
+                            if at > 0 { text.push_str(between); }
+                            text.push_str(&representation(style, value));
+                        },
+                    }
+                    charge((text.len() - start) / 16 + 1)?;
+                }
+                Item::OpenQuote => { text.push_str(&mark(&style.quotes, around, *depth, 0)); *depth += 1; }
+                Item::NoOpenQuote => *depth += 1,
+                // A mark that closes nothing does not show.
+                Item::CloseQuote if *depth > 0 => { *depth -= 1; text.push_str(&mark(&style.quotes, around, *depth, 1)); }
+                Item::NoCloseQuote => *depth = depth.saturating_sub(1),
+                Item::CloseQuote | Item::Contents => {}
+            }
+        }
+        if !text.is_empty() { parts.push(Part::Text(text)); }
+        Ok(Some(Generated { element: node, after, style, parts, ordinal }))
     }
 
     /// The styles that generated boxes on first lines have there. What is in

@@ -122,6 +122,11 @@ pub(crate) use text_direction::{field_direction, DirectionScope};
 mod shorthand_names;
 #[path = "css_list_style.rs"]
 mod list_style;
+#[path = "css_counters.rs"]
+mod counters;
+#[path = "css_counter_style.rs"]
+mod counter_style;
+pub(crate) use counter_style::representation;
 #[path="css_text_indent.rs"]
 mod text_indent;
 #[path="css_word_spacing.rs"]
@@ -725,6 +730,7 @@ pub struct Style {
     pub display: Display,
     /// Empty block ::before with a supported top padding, resolved in layout.
     pub(crate) content: generated_content::Own,
+    pub(crate) counters: counters::Own,
     pub(crate) quotes: generated_content::Quotes,
     pub(crate) display_alias:Option<&'static str>,
     /// The display of the nearest box: its own, or for `contents` the one of
@@ -874,6 +880,7 @@ impl Default for Style {
         Self {
             display: Display::Inline,
             content: None,
+            counters: None,
             quotes: generated_content::Quotes::Auto,
             display_alias:None,
             float:FloatSide::None,
@@ -1009,6 +1016,7 @@ impl Style {
             emphasis: parent.emphasis.clone(),
             shadows: parent.shadows.clone(),
             content: None,
+            counters: None,
             quotes: parent.quotes.clone(),
             line_ends: None,
             font_choice: parent.font_choice,
@@ -1780,6 +1788,7 @@ fn cascade_pass(
         }
         if node.namespace == crate::html::Namespace::Html { style.direction_scope = text_direction::scope(doc, index, tag); }
         vertical_align::elements(&mut style, &parent, doc, index, tag);
+        if node.namespace == crate::html::Namespace::Html { counters::defaults(&mut style, tag); }
         // `revert` goes back to the look that the element has up to here.
         let resets = matched.iter().any(|&(order, _)| rules[order].resets)
             || doc.attr(index, "style").is_some_and(|text| text.contains('\\') || defaulting::mentions(text)
@@ -1856,6 +1865,7 @@ fn cascade_pass(
         }
         float::hints(&mut style, doc, index, tag);
         vertical_align::hints(&mut style, doc, index, tag);
+        if node.namespace == crate::html::Namespace::Html { counters::hints(&mut style, doc, index, tag); }
         if tag == "table" {
             if let Some(spacing) = doc.attr(index, "cellspacing").and_then(html_pixels) {
                 style.border_spacing = [Length::Px(spacing), Length::Px(spacing)];
@@ -2530,10 +2540,10 @@ fn cascade_pass(
     if on_lines.is_some() {
         return Ok(CascadeOutput { has_hover: false, styles: computed, computed_properties: ComputedProperties::new(Vec::new(), Vec::new(), complete, Vec::new(), Vec::new(), Vec::new(), false, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), HashMap::new()).with_sizes_of_fonts(fonts.asked()), stylesheet_cache: None });
     }
-    let mut generated = Vec::new();
-    if !asked_boxes.is_empty() {
+    let (mut generated, mut ordinals) = (Vec::new(), HashMap::new());
+    if !asked_boxes.is_empty() || generated_content::numbered(&computed) {
         let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own };
-        generated = sources.generated(&asked_boxes, &mut variable_budget, |work| {
+        (generated, ordinals) = sources.generated(&asked_boxes, &mut variable_budget, |work| {
             if let Some(meter) = meter.as_deref_mut() { meter.work(work) } else if let Some(meter) = transform_meter.as_deref_mut() { meter.work(work) } else { Ok(()) }
         })?;
     }
@@ -2601,9 +2611,9 @@ fn cascade_pass(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{content:style.content.clone(),quotes:style.quotes.clone(),font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,decoration:(style.decoration.clone(),style.underlining.clone()),emphasis:style.emphasis.clone(),shadows:style.shadows.clone(),line_ends:style.line_ends.clone(),initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{content:style.content.clone(),counters:style.counters.clone(),quotes:style.quotes.clone(),font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,decoration:(style.decoration.clone(),style.underlining.clone()),emphasis:style.emphasis.clone(),shadows:style.shadows.clone(),line_ends:style.line_ends.clone(),initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
-    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines).with_generated(generated), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
+    Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines).with_generated(generated, ordinals), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
 }
 
 fn user_agent(style: &mut Style, tag: &str, link: bool) {

@@ -52,6 +52,10 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("text-decoration", &["underline", "underline red", "wavy underline red 2px", "underline overline"], &["underline underline", "none underline", "red blue", "1px 2px"]),
     ("content", &["none", "''", "'A' \"b\"", "attr(title)", "ATTR( data-x , 'y' )", "attr(x raw-string)", "attr(|x)", "Open-Quote 'x'no-close-quote", "close-quote no-open-quote", "contents", "'x' / 'y'", "'x'/'y' attr(z)", "'x' / ''"],
         &["auto", "x", "'x' none", "normal 'x'", "'x', 'y'", "'x' /", "/ 'x'", "'x' / open-quote", "'x' / 'y' / 'z'", "attr()", "attr(1)", "attr(x y)", "attr(x, y)", "attr(x,)", "counter()", "url(a) 'x' none"]),
+    ("contain", &["style", "STYLE"], &["style style", "none style", "auto", "layout", "strict"]),
+    ("counter-reset", &["a", "a 2 b -3", "reversed(a)", "Reversed( a ) 4", "a calc(1 + 1)"], &["1", "a 1.5", "a, b", "none a", "reversed(1)", "a 1 2"]),
+    ("counter-increment", &["a", "a 2 b -3", "a 0"], &["1", "a 1px", "a, b", "a none", "reversed(a)"]),
+    ("counter-set", &["a", "a 2 b -3"], &["1", "a 1e1", "'a'", "reversed(a) 1"]),
     ("quotes", &["none", "'a' 'b'", "'' ''", "'a' 'b' \"c\" 'd'"], &["'a'", "'a' 'b' 'c'", "a b", "auto none", "'a', 'b'", "none 'a' 'b'"]),
     ("text-overflow", &["ellipsis", "ELLIPSIS clip", "'x'", "'x' 'y'", "fade", "fade() fade(10%)", "fade(-1px)", "fade(calc(1em + 1%))"], &["none", "auto", "clip clip clip", "clip, clip", "fade(2)", "fade(red)", "fade(1px, 2px)", "x"]),
     ("text-shadow", &["1px 2px", "red 1px 2px 3px, 0 0 1px"], &["1px", "1px 2px red blue", "1px 2px,"]),
@@ -132,8 +136,8 @@ fn no_property_takes_a_part_of_a_value() {
                 format!("{value} 1zz"), format!("{value} junk(1)"), format!("({value})"), format!("{value} inherit"), format!("initial {value}"), format!("{value} unset"), format!("revert {value}")] {
                 refused(property, first, &wrong);
             }
-            // Any word is a name of a font or of a grid line.
-            if matches!(property, "font" | "font-family" | "grid-column") { continue; }
+            // Any word is a name of a font, of a grid line or of a counter.
+            if matches!(property, "font" | "font-family" | "grid-column" | "counter-reset" | "counter-increment" | "counter-set") { continue; }
             for wrong in [format!("{value} junk"), format!("junk {value}"), format!("{value},junk")] { refused(property, first, &wrong); }
         }
     }

@@ -21,3 +21,23 @@ fn predefined_marker_layout_decimal_none_and_hidden_controls() {
     for s in ["-2.","7.","8.","A","B","C","D"] {assert!(p.runs.iter().any(|r|r.text==s),"{s}");}
     assert!(!p.runs.iter().any(|r|r.text=="9."||r.text=="Hidden"));
 }
+
+/// Markers show the counter of the list, also where the boxes of a page are
+/// laid out more than once or in another order.
+#[test]
+fn predefined_marker_layout_follows_the_counters_of_the_page() {
+    let markers = |sheet: &str, body: &str| {
+        let d = crate::html::parse(&format!("<!doctype html><style>li,i{{list-style-type:decimal}}{sheet}</style>{body}"));
+        let p = layout(&d, 640);
+        let mut runs: Vec<_> = p.runs.iter().filter(|run| run.text.ends_with('.')).map(|run| (run.y, run.x, run.text.clone())).collect();
+        runs.sort();
+        runs.into_iter().map(|run| run.2).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(markers("", "<ol reversed><li>a<li>b<li>c</ol>"), "3. 2. 1.");
+    assert_eq!(markers("li{counter-increment:list-item 5}", "<ol start=3><li>a<li>b</ol>"), "7. 12.");
+    assert_eq!(markers("ol{display:flex;flex-direction:column}li{padding:3px}", "<ol><li>a<li>b<li>c</ol>"), "1. 2. 3.");
+    assert_eq!(markers("ol{display:flex;flex-direction:column-reverse}", "<ol><li>a<li>b<li>c</ol>"), "3. 2. 1.");
+    assert_eq!(markers("li::first-line{color:red}li::first-letter{color:blue}", "<ol><li>ab<li>cd<ol><li>ef</ol><li>gh</ol>"), "1. 2. 1. 3.");
+    assert_eq!(markers("p::before{content:'x';display:list-item;list-style:decimal}", "<div><p>a</p><p>b</p></div>"), "1. 1.");
+    assert_eq!(markers("div{counter-reset:list-item 4}p::before{content:'x';display:list-item;list-style:decimal}", "<div><p>a</p><p>b</p></div>"), "5. 6.");
+}
