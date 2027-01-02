@@ -32,7 +32,7 @@ impl Contents {
             let NodeKind::Element { tag, .. } = &doc.nodes[node].kind else { continue };
             // The elements of a drawing belong to its painter.
             if style.display != Display::Contents || doc.nodes[node].namespace == crate::html::Namespace::Svg { continue; }
-            if silent(doc, tag) { std::sync::Arc::make_mut(style).display = Display::None; } else { open.push(node); }
+            if silent(doc, if doc.nodes[node].namespace == crate::html::Namespace::Other { "" } else { tag }) { std::sync::Arc::make_mut(style).display = Display::None; } else { open.push(node); }
         }
         if open.is_empty() { return Ok(made); }
         if let Some(meter) = budget {

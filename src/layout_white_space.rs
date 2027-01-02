@@ -261,7 +261,8 @@ impl<'a> Engine<'a> {
                         // A carriage return is like a space everywhere.
                         stream.units.extend(text.chars().map(|character| Unit { character: if character == '\r' { ' ' } else { character }, kind, dropped: false }));
                     }
-                    NodeKind::Element { tag, .. } => {
+                    NodeKind::Element { .. } => {
+                        let tag = self.html_tag(node);
                         if style.display.boxless() { continue; }
                         if style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) {
                             roots.push(node);

@@ -83,7 +83,8 @@ impl Engine<'_> {
     /// letter there.
     fn begins_block(&self, node: usize) -> Option<usize> {
         let style = &self.styles[node];
-        let NodeKind::Element { tag, .. } = &self.doc.nodes[node].kind else { return None };
+        if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return None; }
+        let tag = self.html_tag(node);
         if style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) || style.skip_contents || tag == "br"
             || style.ruby_role().is_some() || !(style.display == Display::Inline || style.display.atomic_inline()) { return None; }
         let mut child = node;
@@ -123,7 +124,7 @@ impl Engine<'_> {
             if at != node && !matches!(style.display, Display::Inline | Display::Contents) && matches!(self.doc.nodes[at].kind, NodeKind::Element { .. }) { seen = true; continue; }
             seen |= match &self.doc.nodes[at].kind {
                 NodeKind::Text(text) | NodeKind::Cdata(text) => !text.chars().all(char::is_whitespace),
-                NodeKind::Element { tag, .. } => style.display.atomic_inline() || self.replaced(at, tag),
+                NodeKind::Element { .. } => style.display.atomic_inline() || self.replaced(at, self.html_tag(at)),
                 _ => false,
             };
             found.push(at);
@@ -144,7 +145,8 @@ impl Engine<'_> {
                 let style = &self.styles[at];
                 match &self.doc.nodes[at].kind {
                     NodeKind::Text(text) | NodeKind::Cdata(text) => if let Some(first) = text.chars().next().filter(|_| style.display != Display::None) { return Some(first); },
-                    NodeKind::Element { tag, .. } => {
+                    NodeKind::Element { .. } => {
+                        let tag = self.html_tag(at);
                         if self.takes_no_room(at) { continue; }
                         if !matches!(style.display, Display::Inline | Display::Contents) || tag == "br" || self.replaced(at, tag) { return None; }
                         steps.extend(self.layout_children(at).iter().rev());
@@ -187,7 +189,8 @@ impl Engine<'_> {
         let lines = style.initial.lines?;
         let (inside, seen) = self.inside_letter(node);
         if !seen { return None; }
-        let NodeKind::Element { tag, .. } = &self.doc.nodes[node].kind else { return None };
+        if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return None; }
+        let tag = self.html_tag(node);
         let box_alone = style.display.atomic_inline() || self.replaced(node, tag);
         let letters: String = if box_alone { String::new() } else {
             inside.iter().filter_map(|&at| match &self.doc.nodes[at].kind { NodeKind::Text(text) | NodeKind::Cdata(text) => Some(text.to_string()), _ => None }).collect()

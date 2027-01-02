@@ -170,6 +170,39 @@ fn red(app: &App) -> usize {
     let picture = app.page.formulas[&node(app, "m")].paint(&|| true).unwrap();
     picture.pixels.iter().filter(|pixel| **pixel == 0xffff0000).count()
 }
+#[test]
+fn mathml_page_scripts_change_notations_lines_and_labels() {
+    let source = "<math id=m><mtable id=t><mlabeledtr><mtd id=l><mspace width=20px /></mtd><mtd style='padding:0'><menclose id=e mathcolor=red><mspace id=s width=40px style='background:#0000ff' /></menclose></mtd></mlabeledtr></mtable></math>";
+    let mut app = open_file("notations", source);
+    let width = "document.getElementById('m').getBoundingClientRect().width";
+    // The label is a part of the formula with a box of its own.
+    eval(&mut app, &format!("var w={width},l=document.getElementById('l').getBoundingClientRect();if(l.width!==20||l.left<40)throw new Error('label '+l.width+' '+l.left);"));
+    assert_eq!(red(&app), 0);
+    eval(&mut app, "document.getElementById('e').setAttribute('notation','box')");
+    assert!(red(&app) > 60, "{}", red(&app));
+    eval(&mut app, &format!("if(!({width}>w))throw new Error('box '+{width});"));
+    eval(&mut app, "document.getElementById('e').setAttribute('notation','verticalstrike')");
+    let strike = red(&app);
+    assert!(strike > 10 && strike < 60, "{strike}");
+    eval(&mut app, &format!("if({width}!==w)throw new Error('strike '+{width});document.getElementById('e').removeAttribute('notation');document.getElementById('t').setAttribute('mathcolor','red');document.getElementById('t').setAttribute('frame','solid');"));
+    assert!(red(&app) > 60);
+    eval(&mut app, &format!("document.getElementById('t').removeAttribute('frame');document.getElementById('t').setAttribute('side','left');if({width}!==w||document.getElementById('l').getBoundingClientRect().left>=document.getElementById('s').getBoundingClientRect().left)throw new Error('side');"));
+}
+
+#[test]
+fn mathml_page_older_markup_works_in_xml_documents() {
+    let path = std::env::temp_dir().join(format!("chezcat-mathml-older-{}.xhtml", std::process::id()));
+    std::fs::write(&path, "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>t</title></head><body><m:math xmlns:m='http://www.w3.org/1998/Math/MathML' id='m'><m:mtable rowlines='solid' mathcolor='red'><m:mlabeledtr><m:mtd id='l'><m:mspace width='20px' height='20px'/></m:mtd><m:mtd><m:mspace id='s' width='40px' height='20px'/></m:mtd></m:mlabeledtr><m:mtr><m:mtd><m:menclose notation='left'><m:mspace width='40px' height='20px'/></m:menclose></m:mtd></m:mtr></m:mtable></m:math></body></html>").unwrap();
+    let mut app = App::new();
+    app.resize(400, 300);
+    app.set_javascript_enabled(true);
+    app.open(&path);
+    let _ = std::fs::remove_file(&path);
+    assert!(!app.failed, "{}", app.status);
+    assert!(red(&app) > 50, "{}", red(&app));
+    eval(&mut app, "if(!(document.getElementById('l').getBoundingClientRect().left>document.getElementById('s').getBoundingClientRect().right))throw new Error('label');");
+}
+
 /// Compare the box that a script reads with left, top, width and height
 /// relative to the formula.
 const PLACE: &str = "function place(id,want){var m=document.getElementById('m').getBoundingClientRect(),r=document.getElementById(id).getBoundingClientRect(),

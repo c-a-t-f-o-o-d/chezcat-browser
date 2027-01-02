@@ -71,7 +71,8 @@ impl Engine<'_> {
                         digits: if let Combine::Digits(most) = style.writing.combining() { most } else { 0 },
                     });
                 }
-                NodeKind::Element { tag, .. } => {
+                NodeKind::Element { .. } => {
+                    let tag = self.html_tag(node);
                     // What floats or has a place of its own is not between them.
                     if self.first_letter(node) { steps.extend(self.layout_children(node).iter().rev()); continue; }
                     if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }

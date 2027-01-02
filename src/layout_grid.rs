@@ -184,10 +184,9 @@ impl Engine<'_> {
     pub(super) fn grid_skips(&self, node: usize) -> bool {
         self.styles[node].display == Display::None
             || forms::kind(self.doc, node) == Some(Kind::Hidden)
-            || matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. }
-                if matches!(tag.as_str(), "head" | "title" | "script" | "style" | "link"
+            || matches!(self.html_tag(node), "head" | "title" | "script" | "style" | "link"
                     | "meta" | "base" | "template" | "iframe" | "object" | "datalist")
-                    || self.doc.scripting_enabled && tag == "noscript")
+            || self.doc.scripting_enabled && self.html_tag(node) == "noscript"
     }
 
     fn grid_column_width(&mut self, node: usize, width: i32, depth: usize) -> Option<i32> {

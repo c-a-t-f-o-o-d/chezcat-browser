@@ -111,8 +111,7 @@ impl Engine<'_> {
             } else {
                 Ok(None)
             };
-            let root_background = matches!(&self.doc.nodes[node].kind,
-                NodeKind::Element { tag, .. } if tag == "html" || tag == "body");
+            let root_background = matches!(crate::html::html_name(&self.doc.nodes[node]), "html" | "body");
             if root_background {
                 if !value.is_ok_and(|value| value.is_none_or(|value| value == 1.0)) {
                     self.layout.opacity_root_background_unsupported = true;

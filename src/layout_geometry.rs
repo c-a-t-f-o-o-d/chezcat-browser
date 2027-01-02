@@ -416,7 +416,8 @@ impl Engine<'_> {
             let mut column = 0;
             let mut parts: Vec<_> = self.layout_children(root).iter().rev().map(|&node| (node, false)).collect();
             while let Some((node, inner)) = parts.pop() {
-                let NodeKind::Element { tag, .. } = &self.doc.nodes[node].kind else { continue };
+                if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { continue; }
+                let tag = self.html_tag(node);
                 if self.styles[node].display == Display::None { continue; }
                 if matches!(self.styles[node].display, Display::TableRowGroup | Display::TableRow) {
                     // Without cells there is nothing to see of it.
@@ -426,10 +427,10 @@ impl Engine<'_> {
                     }
                     continue;
                 }
-                if inner && tag != "col" || !matches!(tag.as_str(), "col" | "colgroup") { continue; }
+                if inner && tag != "col" || !matches!(tag, "col" | "colgroup") { continue; }
                 let inside: Vec<_> = if tag == "col" { Vec::new() } else {
                     self.layout_children(node).iter().copied()
-                        .filter(|&child| matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "col")).collect()
+                        .filter(|&child| self.html_tag(child) == "col").collect()
                 };
                 let span = |node: usize| self.doc.attr(node, "span").and_then(|text| text.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 1000);
                 let mut covers = |node: usize, count: usize| {

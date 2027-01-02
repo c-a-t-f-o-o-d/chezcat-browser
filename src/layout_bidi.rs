@@ -176,7 +176,8 @@ impl<'a> Engine<'a> {
                         if ends { finish(&mut paragraph, &open, &mut found, &mut self.levels.apart); }
                     }
                 }
-                NodeKind::Element { tag, .. } => {
+                NodeKind::Element { .. } => {
+                    let tag = self.html_tag(node);
                     if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }
                     if tag == "br" || style.display.block_level() {
                         finish(&mut paragraph, &open, &mut found, &mut self.levels.apart);

@@ -63,8 +63,8 @@ impl Engine<'_> {
                     NodeKind::Comment(_) => {}
                     NodeKind::Text(value) if value.scalar().is_ok_and(|s|
                         s.bytes().all(|b| b.is_ascii_whitespace())) => {}
-                    NodeKind::Element { tag, .. } if element.is_none() => {
-                        element = Some((child, tag.as_str()));
+                    NodeKind::Element { .. } if element.is_none() => {
+                        element = Some((child, self.html_tag(child)));
                     }
                     _ => return Ok(None),
                 }

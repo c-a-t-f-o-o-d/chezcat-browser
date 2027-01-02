@@ -2226,7 +2226,7 @@ fn format_in(
     // The root background extends over the page viewport, including short pages.
     let root_background = ["html", "body"].iter().filter(|_| start.is_none()).find_map(|wanted| {
         doc.nodes.iter().enumerate().find_map(|(index, node)| {
-            if matches!(&node.kind, NodeKind::Element { tag, .. } if tag == wanted) {
+            if crate::html::html_name(node) == *wanted {
                 styles
                     .get(index)
                     .filter(|style| !style.display.boxless())
@@ -2307,6 +2307,15 @@ fn format_in(
                     previous = Some(child);
                 }
             }
+        }
+    }
+    // A part of a drawing outside of every drawing has no box.
+    // https://www.w3.org/TR/SVG2/render.html#TermRenderableElement
+    for (node, style) in styles.iter_mut().enumerate() {
+        if doc.nodes[node].namespace == crate::html::Namespace::Svg && style.display != Display::None && start.is_none_or(|start| start.node() != node)
+            && parents[node].is_none_or(|parent| doc.nodes[parent].namespace != crate::html::Namespace::Svg)
+            && !matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "svg") {
+            std::sync::Arc::make_mut(style).display = Display::None;
         }
     }
     if let Some(start) = start {
@@ -2571,8 +2580,12 @@ impl<'a> Engine<'a> {
         forms::kind(self.doc, node) == Some(Kind::Image) && self.image_sizes.contains_key(&node)
     }
 
+    /// The name of an element that HTML gives its layout, otherwise empty. In
+    /// another namespace an `img` or a `br` is an element like every other.
+    fn html_tag(&self, node: usize) -> &'a str { crate::html::html_name(&self.doc.nodes[node]) }
+
     fn replaced_image(&self, node: usize) -> bool {
-        matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+        self.html_tag(node) == "img"
             || self.video(node)
             || self.canvas(node)
             || self.vector(node)
@@ -3466,7 +3479,7 @@ impl<'a> Engine<'a> {
             return;
         }
         if self.doc.scripting_enabled
-            && matches!(&self.doc.nodes[index].kind, NodeKind::Element { tag, .. } if tag == "noscript")
+            && self.html_tag(index) == "noscript"
         {
             return;
         }
@@ -3564,10 +3577,11 @@ impl<'a> Engine<'a> {
                 self.last_inline_unforced = self.text(&text, &style, link).map(|strut_only| (index, strut_only));
                 if let Some(first_line::Mark::Ends(line)) = self.lines.of(index) { self.end_first_line(line); }
             },
-            NodeKind::Element { tag, .. } => {
+            NodeKind::Element { .. } => {
+                let tag = self.html_tag(index);
                 if style.display == Display::None
                     || matches!(
-                        tag.as_str(),
+                        tag,
                         "head"
                             | "title"
                             | "script"
@@ -5584,6 +5598,10 @@ mod latin1_ambiguous_word_break_tests;
 #[cfg(test)]
 #[path="layout_font_variant_tests.rs"]
 mod font_variant_tests;
+
+#[cfg(test)]
+#[path="layout_namespace_tests.rs"]
+mod namespace_tests;
 
 #[cfg(test)]
 #[path="layout_curly_quote_word_break_tests.rs"]

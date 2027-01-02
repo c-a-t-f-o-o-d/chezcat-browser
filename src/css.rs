@@ -82,7 +82,7 @@ mod font_displays;
 pub(crate) use font_choice::{shorthand_angle as font_shorthand_angle, slant as font_slant, synthesis as font_synthesis, synthesis_style as font_synthesis_style, synthesis_text, synthesis_words, SYNTHESIS_NAMES, width as font_width, FontChoice};
 #[path="css_mathml.rs"]
 mod mathml;
-pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle};
+pub(crate) use mathml::{attribute_length as math_attribute_length, MathStyle, MATH_CELL_PADDING};
 #[path="css_text_values.rs"]
 mod text_values;
 #[path = "css_text_align.rs"]

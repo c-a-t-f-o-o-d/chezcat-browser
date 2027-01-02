@@ -199,7 +199,8 @@ impl Engine<'_> {
                         _ => character,
                     }));
                 }
-                NodeKind::Element { tag, .. } => {
+                NodeKind::Element { .. } => {
+                    let tag = self.html_tag(node);
                     if style.display == Display::None || style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) || self.ruby.note(node) { continue; }
                     if self.ruby.unit(node) {
                         starts.push((node, at));

@@ -538,7 +538,7 @@ impl Engine<'_> {
                 value
             }
             NodeKind::Element { .. } if style.skip_contents => Intrinsic::default(),
-            NodeKind::Element { tag, .. } if tag == "img" || self.video(node) || self.canvas(node) || self.vector(node) || self.loaded_image_control(node) => {
+            NodeKind::Element { .. } if self.html_tag(node) == "img" || self.video(node) || self.canvas(node) || self.vector(node) || self.loaded_image_control(node) => {
                 self.replaced_intrinsic(node, &style, depth)
             }
             NodeKind::Element { .. } => {
@@ -602,7 +602,7 @@ impl Engine<'_> {
                             continue;
                         }
                         if self.ruby.aside(child) || self.outside_marker(child) { continue; }
-                        if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
+                        if self.html_tag(child) == "br"
                         {
                             if first_line.is_none() && preferred_tabs_compatible { first_preferred_tab = preferred_tab; first_tab_free = tabs == 0; }
                             tabs = 2;

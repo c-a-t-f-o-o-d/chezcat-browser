@@ -1,6 +1,8 @@
 //! Layout and painting of MathML formulas after MathML Core. One math element
 //! becomes one inline or block picture with a baseline. Lengths are device
 //! pixels; positions grow right and down from the left end of a baseline.
+#[path = "mathml_enclose.rs"]
+mod enclose;
 #[path = "mathml_font.rs"]
 mod font;
 #[path = "mathml_operators.rs"]
@@ -178,6 +180,8 @@ enum Ink {
     /// that this glyph joins, so both move to the same pixel row.
     Glyph { font: Arc<Font>, glyph: u16, size: [f64; 2], tie: Option<f64>, wait: Option<Wait> },
     Rule { width: f64, height: f64 },
+    /// A line of some thickness through points, with round ends.
+    Stroke { points: Vec<[f64; 2]>, line: f64 },
     /// The place of a token, and of its letters. It paints nothing.
     Token { node: usize, width: f64, line: [f64; 2], page: bool, letters: Vec<(f64, Letters)> },
     /// The letters of a token until its place is known.
@@ -197,6 +201,8 @@ impl Mark {
         match &self.ink {
             Ink::Rule { width, .. } | Ink::Token { width, .. } => (self.x, self.x + width),
             Ink::Part(_) | Ink::Moved { .. } | Ink::Letters(_) => (f64::INFINITY, f64::NEG_INFINITY),
+            Ink::Stroke { points, line } => points.iter().fold((f64::INFINITY, f64::NEG_INFINITY),
+                |(from, to), point| (from.min(self.x + point[0] - line / 2.0), to.max(self.x + point[0] + line / 2.0))),
             Ink::Glyph { font, glyph, size, .. } => font.bounds(*glyph).map_or((self.x, self.x), |edges| {
                 let (a, b) = (self.x + edges[0] * size[0], self.x + edges[2] * size[0]);
                 (a.min(b), a.max(b))
@@ -211,6 +217,7 @@ impl PartialEq for Mark {
             (Ink::Glyph { font: a, glyph: b, size: c, tie: d, .. }, Ink::Glyph { font: e, glyph: f, size: g, tie: h, .. }) =>
                 Arc::ptr_eq(a, e) && (b, c, d) == (f, g, h),
             (Ink::Rule { width: a, height: b }, Ink::Rule { width: c, height: d }) => a == c && b == d,
+            (Ink::Stroke { points: a, line: b }, Ink::Stroke { points: c, line: d }) => a == c && b == d,
             _ => false,
         }
     }
@@ -278,6 +285,8 @@ impl Picture {
             match &mark.ink {
                 Ink::Token { .. } | Ink::Part(_) | Ink::Moved { .. } | Ink::Letters(_) => {}
                 Ink::Rule { width, height } => rule(&mut bitmap, x, y, *width, *height, mark.color),
+                Ink::Stroke { points, line } => enclose::stroke(points, *line, [x, y], [width, height],
+                    |x, y, cover| blend(&mut bitmap, x as i64, y as i64, mark.color, cover)),
                 // Text that waits for its font keeps its place unseen.
                 Ink::Glyph { wait: Some(wait), .. } if wait.hides() => {}
                 Ink::Glyph { font, glyph, size, tie, .. } => {
@@ -403,6 +412,7 @@ impl Frame {
                 Ink::Glyph { size, .. } => size[0] = -size[0],
                 Ink::Rule { width, .. } | Ink::Token { width, .. } => mark.x -= *width,
                 Ink::Part(part) => mark.x -= part.width,
+                Ink::Stroke { points, .. } => for point in points { point[0] = -point[0]; },
                 Ink::Moved { .. } | Ink::Letters(_) => {}
             }
         }
@@ -522,7 +532,11 @@ impl<'a> Formula<'a> {
     }
 
     fn simple_length(&self, node: usize, name: &str) -> Option<Measure> {
-        let text = self.doc.attr(node, name)?.trim().to_ascii_lowercase();
+        self.measured(node, &self.doc.attr(node, name)?.trim().to_ascii_lowercase())
+    }
+
+    /// A number with a unit, in lower case.
+    fn measured(&self, node: usize, text: &str) -> Option<Measure> {
         let end = text.char_indices().find(|&(at, c)| !(c.is_ascii_digit() || c == '.' || at == 0 && matches!(c, '+' | '-')))
             .map_or(text.len(), |(at, _)| at);
         let number = text[..end].parse::<f64>().ok().filter(|value| value.is_finite() && value.abs() <= 1.0e6)?;
@@ -633,6 +647,7 @@ impl<'a> Formula<'a> {
                 Ink::Glyph { font, glyph, size, .. } => font.bounds(*glyph).map_or([0.0; 2], |edges| [-edges[3] * size[1], -edges[1] * size[1]]),
                 Ink::Rule { height, .. } => [0.0, *height],
                 Ink::Part(part) => [0.0, part.height],
+                Ink::Stroke { points, line } => points.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[above, below], point| [above.min(point[1] - line / 2.0), below.max(point[1] + line / 2.0)]),
                 _ => continue,
             };
             let (from, to) = if let Ink::Part(part) = &mark.ink { (mark.x, mark.x + part.width) } else { mark.extent() };
@@ -691,6 +706,7 @@ impl<'a> Formula<'a> {
             "msub" | "msup" | "msubsup" | "mmultiscripts" => self.attached(node, stretch),
             "munder" | "mover" | "munderover" => self.stacked(node, stretch),
             "mtable" => self.table(node),
+            "menclose" => self.enclosed(node),
             "mpadded" => self.padded(node, stretch),
             _ => { let children = self.children(node); self.row(node, &children, stretch) }
         };
@@ -960,6 +976,10 @@ pub(crate) fn italic_letter(letter: char) -> Option<char> {
 #[cfg(test)]
 #[path = "mathml_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "mathml_older_tests.rs"]
+mod older_tests;
 
 #[cfg(test)]
 #[path = "mathml_layout_tests.rs"]

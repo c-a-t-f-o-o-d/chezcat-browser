@@ -264,12 +264,13 @@ impl Engine<'_> {
                             return matches!(delimiter, b' ' | b'\t' | b'\r' | b'\n').then_some(width);
                         }
                     }
-                    NodeKind::Element { tag, .. } => {
+                    NodeKind::Element { .. } => {
+                        let tag = self.html_tag(node);
                         let skip = next_style.display == Display::None
                             || forms::kind(self.doc, node) == Some(Kind::Hidden)
                             || next_style.float != css::FloatSide::None
                             || matches!(next_style.position, Position::Absolute | Position::Fixed)
-                            || matches!(tag.as_str(), "head" | "title" | "script" | "style" | "link"
+                            || matches!(tag, "head" | "title" | "script" | "style" | "link"
                                 | "meta" | "base" | "template" | "iframe" | "object" | "datalist")
                             || (tag == "noscript" && self.doc.scripting_enabled);
                         if !skip {

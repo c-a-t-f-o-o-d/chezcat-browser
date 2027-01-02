@@ -601,7 +601,7 @@ impl Tree<'_> {
         self.unbroken(node);
         let mut steps = vec![node];
         while let Some(at) = steps.pop() {
-            let ends = matches!(&self.nodes[at].kind, NodeKind::Element { tag, .. } if tag == "br");
+            let ends = crate::html::html_name(&self.nodes[at]) == "br";
             if let Some(text) = self.text(at).filter(|text| text.contains(['\n', '\r'])) {
                 let text = text.replace(['\n', '\r'], " ");
                 self.nodes[at].kind = NodeKind::Text(text.into());
@@ -614,7 +614,7 @@ impl Tree<'_> {
             let mut out = Vec::new();
             for child in children {
                 out.push(child);
-                if !matches!(&self.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br") { continue; }
+                if crate::html::html_name(&self.nodes[child]) != "br" { continue; }
                 // A forced end of a line is only a space here.
                 let (style, home) = (self.styles[at].clone(), self.home(at));
                 out.push(self.add(Node { kind: NodeKind::Text(" ".to_string().into()), children: Vec::new(), namespace: Namespace::None }, style, (home, home)));
