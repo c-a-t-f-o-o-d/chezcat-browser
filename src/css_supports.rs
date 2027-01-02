@@ -152,6 +152,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "letter-spacing",
     "line-break",
     "line-height",
+    "list-style",
     "list-style-image",
     "list-style-position",
     "list-style-type",
@@ -285,6 +286,35 @@ const DRAWING: &[&str] = &[
     "vector-effect", "x", "y",
 ];
 
+/// The properties that the style object of a script has: both lists, in the
+/// order of their bytes.
+pub(crate) const STYLED: &[&str] = &joined::<{ PROPERTIES.len() + DRAWING.len() }>();
+
+const fn joined<const ALL: usize>() -> [&'static str; ALL] {
+    let (mut all, mut page, mut drawing) = ([""; ALL], 0, 0);
+    while page + drawing < ALL {
+        let next = drawing == DRAWING.len() || page < PROPERTIES.len() && before(PROPERTIES[page].as_bytes(), DRAWING[drawing].as_bytes());
+        all[page + drawing] = if next { PROPERTIES[page] } else { DRAWING[drawing] };
+        if next { page += 1; } else { drawing += 1; }
+    }
+    all
+}
+
+const fn before(one: &[u8], other: &[u8]) -> bool {
+    let mut at = 0;
+    while at < one.len() && at < other.len() {
+        if one[at] != other[at] { return one[at] < other[at]; }
+        at += 1;
+    }
+    one.len() < other.len()
+}
+
+/// Whether only drawings have this property.
+pub(crate) fn of_drawings(name: &str) -> bool { DRAWING.binary_search(&name).is_ok() }
+
+#[path = "css_shorthand_parts.rs"]
+pub(crate) mod parts;
+
 /// A condition, or the part of one between two brackets.
 struct Level { not: bool, value: bool, /** Whether `and` joins the terms, or `or`. */ all: Option<bool>, /** Whether a term has to come next. */ waits: bool, broken: bool }
 
@@ -417,10 +447,13 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.as_str();
     if DRAWING.binary_search(&name).is_ok() {
-        return if syntax::substituted(value) { super::inline_custom_value(value) } else { crate::image::svg_follows(name, value) };
+        if syntax::substituted(value) { return super::inline_custom_value(value); }
+        let text = super::without_comments(value);
+        let text = syntax::plain(syntax::trim(&text));
+        return ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|word| text.eq_ignore_ascii_case(word)) || crate::image::svg_follows(name, &text);
     }
     // A style keeps this one as text, and nothing on the page follows it.
-    if PROPERTIES.binary_search(&name).is_err() && name != "list-style" || name == "animation-timing-function" { return false; }
+    if PROPERTIES.binary_search(&name).is_err() || name == "animation-timing-function" { return false; }
     // What a value with a use of a custom property or of an environment
     // variable means is only known when it is used, so every property takes it.
     // https://www.w3.org/TR/css-variables-1/#using-variables
@@ -431,7 +464,7 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     let text = &*text;
     if text.is_empty() || matches!(name, "text-decoration" | "text-decoration-line") && !lines(text) { return false; }
     let wide = ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|word| text.eq_ignore_ascii_case(word));
-    // Style attributes of scripts do not have this shorthand in their list.
+    // The reader of declarations takes this shorthand with every value.
     if name == "list-style" { return wide || super::list_style::shorthand(text).is_some(); }
     // Who asks pays for the length of the text.
     let (mut work, mut copies) = (usize::MAX, usize::MAX);

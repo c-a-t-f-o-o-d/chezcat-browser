@@ -135,7 +135,7 @@ fn css_box_spacing_physical_readbacks_preserve_raw_mutation_and_detached_handles
     let(mut d,mut f,mut p)=fixture();
     run(&mut d,&mut f,&mut p,r#"
 var t=document.getElementById('target'),s=t.style;t.setAttribute('style','margin:1px 2px;padding:3px 4px;opacity:0.5');
-s.marginLeft='8px';s.paddingTop='9px';if(s.margin!=='1px 2px'||s.padding!=='3px 4px'||s.marginLeft!=='8px'||s.marginRight!=='2px'||s.marginTop!=='1px'||s.paddingTop!=='9px'||s.paddingRight!=='4px'||s.paddingBottom!=='3px'||s.opacity!=='0.5')throw 'raw mutation selection';
+s.marginLeft='8px';s.paddingTop='9px';if(s.margin!=='1px 2px 1px 8px'||s.padding!=='9px 4px 3px'||s.marginLeft!=='8px'||s.marginRight!=='2px'||s.marginTop!=='1px'||s.paddingTop!=='9px'||s.paddingRight!=='4px'||s.paddingBottom!=='3px'||s.opacity!=='0.5')throw 'raw mutation selection';
 var raw=t.getAttribute('style');if(raw.indexOf('margin:1px 2px')<0||raw.indexOf('padding:3px 4px')<0)throw 'readback rewrote parents';
 var o=new MutationObserver(function(){});o.observe(t,{attributes:true});s.marginLeft='bogus';s.paddingTop='-1px';if(t.getAttribute('style')!==raw||s.marginLeft!=='8px'||s.paddingTop!=='9px'||o.takeRecords().length)throw 'invalid mutation changed getter';o.disconnect();
 t.remove();if(s.marginBottom!=='1px'||s.paddingLeft!=='4px')throw 'detached spacing read';s.margin='5px 6px';s.padding='7px 8px';if(s.marginLeft!=='6px'||s.paddingTop!=='7px')throw 'detached whole reset';document.body.appendChild(t);if(s.marginLeft!=='6px'||s.paddingRight!=='8px')throw 'reattached spacing read';

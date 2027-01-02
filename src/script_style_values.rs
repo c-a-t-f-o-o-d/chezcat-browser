@@ -20,13 +20,18 @@ pub(super) fn takes(name: &str, value: &str, state: &mut State) -> Result<bool, 
             if name == "all" { return Ok(false); }
             Ok(paint(&value))
         }
+        _ if name == "list-style" || crate::css::supports::of_drawings(name) => {
+            state.work(value.len().saturating_mul(4))?;
+            state.copies(value.len().saturating_mul(3))?;
+            Ok(crate::css::supports::declaration(name, &crate::css::without_comments(value)))
+        }
         _ => Ok(true),
     }
 }
 
-/// Properties that the reader of style sheets names with every value, or with
-/// calculations that are none for them.
-pub(super) const LOOSE: [&str; 3] = ["fill", "opacity", "stroke"];
+/// Whether the reader of style sheets names this property with every value, or
+/// with calculations that are none for it.
+pub(super) fn loose(name: &str) -> bool { matches!(name, "fill" | "opacity" | "stroke" | "list-style") || crate::css::supports::of_drawings(name) }
 
 fn wide(value: &str) -> bool {
     ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|word| value.eq_ignore_ascii_case(word))
