@@ -443,3 +443,67 @@ fn window_scripts_and_clicks_move_a_drawing() {
         until(app, wake, |app| title(app, "first begins, first ends, paint begins, paint ends") && reds(app) == 0);
     });
 }
+
+/// A drawing that one key makes red and another one blue again, and a field.
+const KEYS: &str = "<svg id=svg width=100 height=100 style='display:block'><rect width=100 height=100 fill='#0000ff'>
+    <set id=paint attributeName=fill to='#ff0000' begin='accessKey(r)' end='accessKey(b)' /></rect></svg><input id=field>";
+
+fn type_key(app: &mut App, key: &str, ctrl: bool) {
+    let key_code = key.to_ascii_uppercase().as_bytes()[0] as u32;
+    for down in [true, false] { app.key_event(crate::scripting::KeyboardInput { down, key: key.into(), key_code, ctrl, ..Default::default() }); }
+}
+
+#[test]
+fn page_keys_move_a_drawing_with_and_without_scripts() {
+    for scripts in [false, true] {
+        let mut app = page(KEYS, scripts);
+        let blue = |app: &App| app.images[&node(app, "svg")].pixels[5050] & 0xffffff == 0x0000ff;
+        let wait = |app: &mut App, wanted: bool| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while blue(app) != wanted {
+                assert!(Instant::now() < end, "scripts {scripts}, blue {wanted}");
+                app.poll_svg_motions(Instant::now());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert!(blue(&app));
+        for (key, ctrl) in [("x", false), ("R", false), ("b", false)] {
+            type_key(&mut app, key, ctrl);
+            app.poll_svg_motions(Instant::now());
+            assert!(blue(&app), "{key}");
+        }
+        type_key(&mut app, "r", false);
+        wait(&mut app, false);
+        type_key(&mut app, "b", false);
+        wait(&mut app, true);
+        // A key in a field of the browser is none of the page.
+        app.focus_address();
+        type_key(&mut app, "r", false);
+        app.poll_svg_motions(Instant::now());
+        assert!(blue(&app));
+    }
+}
+
+#[test]
+fn window_keys_move_a_drawing_wherever_the_focus_is() {
+    let folder = Folder::page("svg-keys", &format!("<!DOCTYPE html><title>Keys</title><body style='margin:0'>{KEYS}
+        <script>var log=[],field=document.getElementById('field'),paint=document.getElementById('paint');
+            ['beginEvent','endEvent'].forEach(function(name){{paint.addEventListener(name,function(){{log.push(name);show()}})}});
+            function show(){{document.title=log.join(', ')+': '+field.value}}field.oninput=show;
+            field.addEventListener('keydown',function(event){{if(event.key=='b')event.preventDefault()}});field.focus();document.title='Ready'</script>"));
+    native(&folder, |app, wake| {
+        let title = |app: &App, wanted: &str| app.native_page_frame().is_some_and(|frame| frame.title == wanted);
+        let letter = |app: &mut App, key: &str| {
+            app.key_event(crate::scripting::KeyboardInput { down: true, key: key.into(), key_code: key.to_ascii_uppercase().as_bytes()[0] as u32, ..Default::default() });
+            if let Some(translation) = app.take_native_translation() { for &unit in &translation.units { app.native_key_unit(translation.key, unit); } }
+        };
+        until(app, wake, |app| title(app, "Ready") && app.native_input_frame().is_some());
+        assert_eq!(reds(app), 0);
+        // The field takes the letter too.
+        letter(app, "r");
+        until(app, wake, |app| title(app, "beginEvent: r") && reds(app) == 10_000);
+        // A page that prevents what the key does in the field does not stop it.
+        letter(app, "b");
+        until(app, wake, |app| title(app, "beginEvent, endEvent: r") && reds(app) == 0);
+    });
+}

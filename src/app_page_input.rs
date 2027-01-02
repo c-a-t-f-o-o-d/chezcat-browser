@@ -1052,10 +1052,12 @@ impl InputState {
                     input.alt,
                 );
                 note_key(doc, &input);
+                let animated = doc.document.press_animation_key(&input);
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     result.outcome = page.keyboard(&mut doc.document, &mut doc.forms, input);
                 }
+                result.outcome.layout_changed |= animated;
                 if let Some(text) = text {
                     if self.text.len() == 128 {
                         self.text.pop_front();
@@ -1308,10 +1310,12 @@ impl InputState {
                 input.target = Some(node);
                 let (key, shift) = (input.key_code, input.shift);
                 note_key(doc, &input);
+                let animated = doc.document.press_animation_key(&input);
                 if let Some(page) = &mut doc.scripting {
                     page.begin_job();
                     result.outcome = page.keyboard(&mut doc.document, &mut doc.forms, input);
                 }
+                result.outcome.layout_changed |= animated;
                 if !result.outcome.prevented && doc.document.native_focus.get() == Some(node) {
                     result.effect = Some(Effect::PickerKey { node, key, shift });
                 }

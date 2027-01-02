@@ -38,6 +38,8 @@ pub(crate) struct DrawnSource {
     pub(crate) moves: bool,
     /// Begins and ends that scripts and events gave to them, by element.
     pub(crate) given: Vec<(usize, timing::Given)>,
+    /// When its time was zero, in milliseconds since 1970, if it moves.
+    pub(crate) begun: Option<f64>,
 }
 
 /// How the page shows a drawing: its size in pixels, the pixels for one CSS
@@ -122,7 +124,7 @@ impl Drawing {
     /// drawing and keeps its place between calls.
     pub(crate) fn frame(&self, time: f64, timeline: &RefCell<Option<Timeline>>, check: &dyn Fn() -> ImageResult<()>) -> ImageResult<Bitmap> {
         let playhead = Some(animation::Playhead { timeline, time });
-        match rasterize(self.source.text.as_bytes(), Target { playhead, given: &self.source.given, insets: Some(&self.insets), ..self.view.target() }, Some(&self.source.geometry), check)? {
+        match rasterize(self.source.text.as_bytes(), Target { playhead, given: &self.source.given, begun: self.source.begun, insets: Some(&self.insets), ..self.view.target() }, Some(&self.source.geometry), check)? {
             SvgRaster::Painted(bitmap) => Ok(bitmap),
             SvgRaster::Empty(..) => Err("SVG image dimensions must be positive.".into()),
         }
@@ -192,7 +194,7 @@ impl Found {
 }
 
 fn collect<'a>(source: &'a DrawnSource, view: &'a View, insets: &'a Insets, playhead: Option<animation::Playhead<'a>>, check: &'a dyn Fn() -> ImageResult<()>) -> ImageResult<Targets> {
-    let target = Target { playhead, given: &source.given, insets: Some(insets), ..view.target() };
+    let target = Target { playhead, given: &source.given, begun: source.begun, insets: Some(insets), ..view.target() };
     let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         // A document without a scale draws nothing.

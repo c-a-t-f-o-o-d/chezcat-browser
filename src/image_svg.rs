@@ -2973,6 +2973,8 @@ struct Target<'a> {
     playhead: Option<animation::Playhead<'a>>,
     /// Begins and ends that the page gave to animation elements.
     given: &'a [(usize, timing::Given)],
+    /// When the document time was zero, in milliseconds since 1970.
+    begun: Option<f64>,
     /// The content of foreign elements.
     insets: Option<&'a Insets>,
     /// Where to say what the document has of a size.
@@ -3134,7 +3136,7 @@ fn prepare<'a>(
                 let rules = if geometry.is_none() && nodes.iter().any(|node| node.name == "style") {
                     stylesheet::matched(&nodes, surroundings(&nodes[0], used, None)?, &mut work)?
                 } else { Vec::new() };
-                playhead.begin(&nodes, &rules, target.given);
+                playhead.begin(&nodes, &rules, target.given, target.begun);
             }
             playhead.apply(&mut nodes, geometry.as_deref(), &mut work)?
         }

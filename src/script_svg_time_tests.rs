@@ -211,3 +211,48 @@ fn created_and_parsed_animations_are_the_same() {
     page.poll();
     page.logged("made:beginEvent:0 parsed:beginEvent:0 copy:beginEvent:0");
 }
+
+#[test]
+fn scripts_see_what_a_key_begins_and_ends() {
+    let mut page = Fixture::new("<!DOCTYPE html><svg id=svg><set id=a begin='accessKey(a)+1s' end='accessKey(e)' /><set id=b begin='a.begin' dur=1s /></svg><input id=field>");
+    let press = |page: &mut Fixture, key: &str| page.doc.press_animation_key(&KeyboardInput { down: true, key: key.into(), ..Default::default() });
+    page.run("hear($('a'));hear($('b'));refused('InvalidStateError',function(){$('a').getStartTime()})");
+    page.pass("svg", 5.);
+    assert!(!press(&mut page, "b"));
+    page.run("refused('InvalidStateError',function(){$('a').getStartTime()})");
+    assert!(press(&mut page, "a"));
+    page.run("near($('a').getStartTime(),6);near($('b').getStartTime(),6)");
+    page.pass("svg", 9.);
+    page.logged("a:beginEvent:0 b:beginEvent:0 b:endEvent:0");
+    assert!(press(&mut page, "e"));
+    page.poll();
+    page.logged("a:endEvent:0");
+    // A script that changes the clock after a key keeps what the key gave.
+    assert!(press(&mut page, "a"));
+    page.run("$('svg').pauseAnimations();near($('a').getStartTime(),10)");
+}
+
+#[test]
+fn an_animation_begins_and_ends_at_a_date() {
+    let mut page = Fixture::new("<!DOCTYPE html><svg id=svg><set id=a /><set id=b /><set id=c /><set id=d /></svg>");
+    page.run("function at(seconds){return 'wallclock('+new Date(Date.now()+seconds*1000).toISOString()+')'}
+        $('a').setAttribute('begin',at(100));$('a').setAttribute('end',at(200));$('b').setAttribute('begin',at(-100));
+        $('c').setAttribute('begin',at(-100));$('c').setAttribute('dur','50s');$('d').setAttribute('begin','wallclock(nothing)');
+        hear($('svg'),true);near($('a').getStartTime(),98);near($('b').getStartTime(),-102);
+        refused('InvalidStateError',function(){$('c').getStartTime()});refused('InvalidStateError',function(){$('d').getStartTime()});
+        $('svg').setCurrentTime(150)");
+    page.poll();
+    page.run("near($('a').getStartTime(),98);$('svg').setCurrentTime(0);near($('a').getStartTime(),98);log=[]");
+    // The clock reaches a date while the page waits.
+    let mut page = Fixture::new("<!DOCTYPE html><svg id=svg><set id=a /></svg>");
+    page.run("hear($('a'));$('a').setAttribute('begin','wallclock('+new Date(Date.now()+400).toISOString()+')')");
+    page.poll();
+    page.logged("");
+    let end = Instant::now() + Duration::from_secs(20);
+    while page.eval("if(!log.length)throw 'waiting'") != 0 {
+        assert!(Instant::now() < end, "{}", page.page.report());
+        std::thread::sleep(Duration::from_millis(20));
+        page.poll();
+    }
+    page.logged("a:beginEvent:0");
+}
