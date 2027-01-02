@@ -5,8 +5,11 @@ use crate::css::logical_names;
 #[path = "script_font_synthesis.rs"]
 mod font_synthesis;
 
+#[path = "script_style_shorthands.rs"]
+pub(super) mod shorthands;
+
 /// The properties that styles read, which a script can set.
-pub(super) const PROPERTIES: &[&str] = crate::css::supports::PROPERTIES;
+pub(super) const PROPERTIES: &[&str] = crate::css::supports::STYLED;
 
 pub(super) fn handle(object: u32) -> bool {
     (STYLE_BASE..DATASET_BASE).contains(&object)
@@ -927,6 +930,11 @@ impl Bridge<'_> {
 }
 
 
+/// The shorthands whose sides `replace_physical_box_shorthand` knows.
+fn boxed(name: &str) -> bool {
+    matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") || logical_names::components(name).is_some()
+}
+
 pub(super) fn replace(
     existing: &str,
     name: &str,
@@ -950,7 +958,8 @@ pub(super) fn replace(
     if font_synthesis::property(name) {
         return font_synthesis::replace(existing, name, value, priority.eq_ignore_ascii_case("important"), limit, state);
     }
-    if matches!(name, "margin" | "padding" | "inset" | "border" | "border-radius" | "scroll-margin" | "scroll-padding") || logical_names::components(name).is_some() {
+    if let Some(changed) = shorthands::replace(existing, name, value, priority.eq_ignore_ascii_case("important"), limit, state)? { return Ok(changed); }
+    if boxed(name) {
         return replace_physical_box_shorthand(existing, name, value, priority, limit, state);
     }
     let scroll_side = match name {
@@ -1179,7 +1188,10 @@ impl Bridge<'_> {
         }
         self.state.work(1 + raw.len().saturating_mul(4))?;
         self.state.copies(raw.len().saturating_mul(4))?;
-        if style_values::LOOSE.contains(&name.as_str()) {
+        if shorthands::unranked(&name) {
+            if let Some((_, important)) = shorthands::read(raw, &name, self.state)? { return self.string(if important { "important" } else { "" }); }
+        }
+        if style_values::loose(&name) {
             let important = raw_winner_with_priority(raw, &name, self.state)?.is_some_and(|(_, _, priority)| priority);
             return self.string(if important { "important" } else { "" });
         }
@@ -1206,10 +1218,10 @@ impl Bridge<'_> {
         let mut meter =
             crate::css::CssBudget::new(&mut self.state.host_work, &mut self.state.copy_work);
         let mut names = crate::css::inline_declaration_names(raw, PROPERTIES, Some(&mut meter))?;
-        for name in style_values::LOOSE {
-            if names.iter().any(|known| known == name) && raw_winner(raw, name, self.state)?.is_none() { names.retain(|known| known != name); }
+        for name in names.iter().filter(|name| style_values::loose(name)).cloned().collect::<Vec<_>>() {
+            if raw_winner(raw, &name, self.state)?.is_none() { names.retain(|known| *known != name); }
         }
-        Ok(names)
+        shorthands::listed(raw, names, self.state)
     }
 
     pub(super) fn inline_index(

@@ -14,7 +14,7 @@ var target=document.getElementById('target'),style=target.style;style.whiteSpace
 for(var bad of ['pre\u00a0','\u2003pre','preserve\u00a0nowrap','invalid','pre pre','var(--bad;']){style.whiteSpace=bad;if(target.getAttribute('style')!==before)throw 'invalid literal '+bad;}
 style.setProperty('white-space','pre','invalid');if(target.getAttribute('style')!==before)throw 'invalid priority';
 style.whiteSpace=' \t PrE-WrAp \n';if(style.whiteSpace!=='pre-wrap'||style.getPropertyValue('WHITE-SPACE')!=='pre-wrap'||getComputedStyle(target).whiteSpaceCollapse!=='preserve'||getComputedStyle(target).textWrapMode!=='wrap')throw 'CSS whitespace literal';
-if(style.length!==1||style.item(0)!=='white-space')throw 'native declaration key';
+if(style.length!==3||style.item(0)!=='white-space-collapse'||style.item(1)!=='text-wrap-mode'||style.item(2)!=='white-space-trim')throw 'native declaration key';
 "#);
 }
 #[test]
@@ -22,9 +22,9 @@ fn inline_white_space_css_text_names_priority_and_removal_use_native_winners(){
  let(mut d,mut f,mut p)=fixture();run(&mut d,&mut f,&mut p,r#"
 var target=document.getElementById('target'),style=target.style,saved=getComputedStyle(target);
 style.cssText='color:red;WHITE-SPACE:pre-wrap !important;white-space:nowrap;white-space:invalid';
-if(style.whiteSpace!=='pre-wrap'||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='wrap'||style.length!==2)throw 'important native winner';
+if(style.whiteSpace!=='pre-wrap'||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='wrap'||style.length!==4)throw 'important native winner';
 for(var source of ['white-space:pre\u00a0','white-space:\u2003pre','\u2003white-space:pre','white-space\u00a0:pre','whiteSpace:pre','white-space:pre!\u00a0important','white-space:pre!important\u2003']){
-style.cssText='white-space:nowrap;'+source;if(style.whiteSpace!=='nowrap'||saved.whiteSpaceCollapse!=='collapse'||saved.textWrapMode!=='nowrap'||style.length!==1)throw 'raw boundary '+source;
+style.cssText='white-space:nowrap;'+source;if(style.whiteSpace!=='nowrap'||saved.whiteSpaceCollapse!=='collapse'||saved.textWrapMode!=='nowrap'||style.length!==3)throw 'raw boundary '+source;
 }
 style.setProperty('white-space','pre-wrap','important');if(target.getAttribute('style').indexOf('!important')<0||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='wrap')throw 'priority mutation';
 if(style.removeProperty('WHITE-SPACE')!=='pre-wrap'||style.whiteSpace!==''||saved.whiteSpaceCollapse!=='preserve'||saved.textWrapMode!=='nowrap')throw 'removal inheritance';
@@ -32,7 +32,7 @@ style.whiteSpace='normal';style.whiteSpace='';if(style.whiteSpace!==''||saved.wh
 "#);
  let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some("target")).unwrap();
  for source in ["\u{2003}white-space:pre","white-space\u{00a0}:pre","whiteSpace:pre","white-space:pre!\u{00a0}important","white-space:pre!important\u{2003}"] {
-  run(&mut d,&mut f,&mut p,&format!("target.setAttribute('style','white-space:nowrap;{source}');if(style.whiteSpace!=='nowrap'||saved.textWrapMode!=='nowrap'||style.length!==1)throw 'attribute boundary';"));
+  run(&mut d,&mut f,&mut p,&format!("target.setAttribute('style','white-space:nowrap;{source}');if(style.whiteSpace!=='nowrap'||saved.textWrapMode!=='nowrap'||style.length!==3)throw 'attribute boundary';"));
   assert_eq!(d.attr(n,"style"),Some(format!("white-space:nowrap;{source}").as_str()));
  }
 

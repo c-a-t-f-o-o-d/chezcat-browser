@@ -78,8 +78,8 @@ style.fill='green';is(style.fill,'green','a valid value counts');is(style.length
 fn values_have_comments_escapes_and_an_open_end() {
     run("<body><p id=p>", r#"
 style.verticalAlign='/**/mid\\64le/**/';is(style.verticalAlign,'middle','escape');style.fill='url(#a';is(style.fill,'url(#a)','open end');
-style.fill=' red ';is(style.fill,'red','spaces');style.fill='';is(style.fill,'','removed');is(style.length,1,'the other one stays');
-p.setAttribute('style','fill:r\\65 d;vertical-align:/**/top');is(style.length,2,'both are read');
+style.fill=' red ';is(style.fill,'red','spaces');style.fill='';is(style.fill,'','removed');is(style.length,3,'the other one stays');
+p.setAttribute('style','fill:r\\65 d;vertical-align:/**/top');is(style.length,4,'both are read');
 "#);
 }
 
@@ -93,6 +93,8 @@ names.forEach(function(name){['%%','1px 2px 3px 4px 5px 6px','nonsense 7','1px,,
     if(name.indexOf('counter-')===0&&value==='nonsense 7')return;
     // Six lengths are six columns.
     if(name==='grid-template-columns'&&value[0]==='1'&&value[3]===' ')return;
+    // They are also six lengths of dashes and gaps.
+    if(name==='stroke-dasharray'&&value[0]==='1'&&value[3]===' ')return;
     p.removeAttribute('style');style.setProperty(name,value);
     if(style.length||p.getAttribute('style'))taken.push(name+': '+value);
     p.setAttribute('style',name+':'+value);if(style.length||style.getPropertyValue(name))taken.push('attribute '+name+': '+value);

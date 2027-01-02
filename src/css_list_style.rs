@@ -148,6 +148,23 @@ fn address(text: &str) -> Option<(Option<String>, &str)> {
 /// A valid value of the shorthand. Its parts stand in any order, each once,
 /// and a part that is left out has its first value.
 pub(super) fn shorthand(value: &str) -> Option<List> {
+    let Read { kind, image, inside, nones } = read(value)?;
+    let kind = kind.map_or(if nones > 0 { ListStyle::None } else { ListStyle::Disc }, |kind| kind.0);
+    Some(List { kind, image: image.and_then(|image| image.0), inside: inside.is_some_and(|inside| inside.0) })
+}
+
+/// The values of the position, the picture and the kind as they are written.
+pub(super) fn pieces(value: &str) -> Option<[String; 3]> {
+    let Read { kind, image, inside, nones } = read(value)?;
+    let text = |own: Option<&str>, first: &str| own.unwrap_or(first).to_owned();
+    Some([text(inside.map(|inside| inside.1), "outside"), text(image.map(|image| image.1), "none"),
+        text(kind.map(|kind| kind.1), if nones > 0 { "none" } else { "disc" })])
+}
+
+/// What a value names, each with its own text, and how often it has `none`.
+struct Read<'a> { kind: Option<(ListStyle, &'a str)>, image: Option<(Option<Arc<str>>, &'a str)>, inside: Option<(bool, &'a str)>, nones: usize }
+
+fn read(value: &str) -> Option<Read<'_>> {
     let (mut kind, mut image, mut inside, mut nones) = (None, None, None, 0);
     let mut rest = syntax::trim(value);
     if !syntax::whole(rest) { return None; }
@@ -155,23 +172,23 @@ pub(super) fn shorthand(value: &str) -> Option<List> {
         let word = syntax::name_at(rest, 0).map_or(0, |(_, end)| end);
         let place = || if rest[word..].starts_with('(') { None } else { position(&rest[..word]) };
         if let Some((url, behind)) = address(rest) {
-            if image.replace(url?.into()).is_some() { return None; }
+            if image.replace((Some(url?.into()), syntax::trim(&rest[..rest.len() - behind.len()]))).is_some() { return None; }
             rest = behind;
         } else if let Some(place) = place() {
-            if inside.replace(place).is_some() { return None; }
+            if inside.replace((place, &rest[..word])).is_some() { return None; }
             rest = &rest[word..];
         } else {
             let (found, behind) = first(rest)?;
+            let text = syntax::trim(&rest[..rest.len() - behind.len()]);
             rest = behind;
-            if found == ListStyle::None { nones += 1; } else if kind.replace(found).is_some() { return None; }
+            if found == ListStyle::None { nones += 1; } else if kind.replace((found, text)).is_some() { return None; }
         }
         rest = syntax::trim(rest);
     }
     if kind.is_none() && image.is_none() && inside.is_none() && nones == 0 { return None; }
     // Each `none` is for the kind or for the picture, whichever is not given.
     if nones > usize::from(kind.is_none()) + usize::from(image.is_none()) { return None; }
-    let kind = kind.unwrap_or(if nones > 0 { ListStyle::None } else { ListStyle::Disc });
-    Some(List { kind, image, inside: inside.unwrap_or(false) })
+    Some(Read { kind, image, inside, nones })
 }
 
 /// Whether the marker stands inside of its item.

@@ -4686,6 +4686,9 @@ impl Bridge<'_> {
             let value = script_inline_style::easing_declaration(style, self.state, script_inline_style::EasingText::Cssom)?.map_or_else(String::new, |(value, _)| value);
             return self.string(&value);
         }
+        if let Some((value, _)) = script_inline_style::shorthands::read(style, name, self.state)? {
+            return self.string(&value);
+        }
         if let Some(value) = script_inline_style::radius_shorthand_component(style, name, self.state)? {
             return self.string(&value);
         }
@@ -11944,8 +11947,9 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     }
     // The check of a paint knows the addresses that it can have.
     if matches!(name, "fill" | "stroke") && value.len() <= string_limit && style_values::paint(value.trim()) { return Ok(()); }
-    // So do the checks of generated content and of the pictures of markers.
-    if matches!(name, "content" | "list-style-image") && value.len() <= string_limit && crate::css::syntax::whole(value) { return Ok(()); }
+    // So do the checks of generated content, of the pictures of list markers
+    // and of the markers on lines.
+    if matches!(name, "content" | "list-style" | "list-style-image" | "marker" | "marker-start" | "marker-mid" | "marker-end") && value.len() <= string_limit && crate::css::syntax::whole(value) { return Ok(()); }
     if name == "background-image" {
         // Reuse the genuine single-image parser. Shared declaration boundaries
         // preserve semicolons and bangs inside URL payloads.

@@ -70,7 +70,7 @@ fn css_inset_mutation_whole_preserves_raw_families_and_logical_order() {
     d.scripting_enabled=true;let mut f=Forms::new(&d);let mut p=Page::with_limits(crate::javascript::limits::BROWSER);assert_eq!(p.start(&mut d,&mut f,&[]).errors,0);
     run(&mut d,&mut f,&mut p,r#"
 var t=document.getElementById('target'),s=t.style,raw=t.getAttribute('style');var o=new MutationObserver(function(){});o.observe(t,{attributes:true,attributeOldValue:true});s.inset='';
-if(t.getAttribute('style')!=='--quoted:"a;b";border:3px solid blue;border-width:4px;border-image-source:none;border-spacing:2px;margin:4px;padding:6px;/* keep */unrelated:raw;inset-inline-start:7px;--inset:kept;opacity:0.5'||s.border!=='3px solid blue'||s.borderWidth!=='4px'||s.borderSpacing!=='2px'||s.margin!=='4px'||s.padding!=='6px')throw 'unrelated parsed source';
+if(t.getAttribute('style')!=='--quoted:"a;b";border:3px solid blue;border-width:4px;border-image-source:none;border-spacing:2px;margin:4px;padding:6px;/* keep */unrelated:raw;inset-inline-start:7px;--inset:kept;opacity:0.5'||s.border!=='4px solid blue'||s.borderWidth!=='4px'||s.borderSpacing!=='2px'||s.margin!=='4px'||s.padding!=='6px')throw 'unrelated parsed source';
 var records=o.takeRecords();if(records.length!==1||records[0].oldValue!==raw)throw 'parsed clear record';o.disconnect();
 "#);
     // Preserve logical declarations and their ordering without extending CSSOM authority.
@@ -130,7 +130,7 @@ for(var value of ['var(--Offset)','var(--Offset, 1px 2px)','calc(var(--Offset) +
 fn css_inset_mutation_physical_readback_keeps_raw_setter_selection() {
     let(mut d,mut f,mut p)=fixture();
     run(&mut d,&mut f,&mut p,r#"
-var t=document.getElementById('target'),s=t.style;t.setAttribute('style','inset:1px 2px;opacity:0.5');s.left='8px';if(s.inset!=='1px 2px'||s.left!=='8px'||s.right!=='2px'||s.opacity!=='0.5'||t.getAttribute('style').indexOf('inset:1px 2px')<0)throw 'raw setter selection';s.top='3px';if(s.inset!=='1px 2px'||s.top!=='3px'||s.bottom!=='1px')throw 'other raw setter';
+var t=document.getElementById('target'),s=t.style;t.setAttribute('style','inset:1px 2px;opacity:0.5');s.left='8px';if(s.inset!=='1px 2px 1px 8px'||s.left!=='8px'||s.right!=='2px'||s.opacity!=='0.5'||t.getAttribute('style').indexOf('inset:1px 2px')<0)throw 'raw setter selection';s.top='3px';if(s.inset!=='3px 2px 1px 8px'||s.top!=='3px'||s.bottom!=='1px')throw 'other raw setter';
 "#);
 }
 
