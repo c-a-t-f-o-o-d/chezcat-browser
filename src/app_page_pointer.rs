@@ -318,6 +318,10 @@ mod selection_keys_tests;
 mod page_overflow_tests;
 
 #[cfg(test)]
+#[path = "app_formula_action_tests.rs"]
+mod formula_action_tests;
+
+#[cfg(test)]
 #[path = "app_focusable_tests.rs"]
 mod focusable_tests;
 

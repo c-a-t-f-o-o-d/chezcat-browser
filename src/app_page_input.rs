@@ -651,6 +651,22 @@ fn activate_summary(doc: &mut PageDocument, target: usize, mouse: NativeMouseEve
     }
 }
 
+/// A click, which a toggle of a formula answers unless the page prevents it.
+fn click_toggle(doc: &mut PageDocument, toggle: Option<usize>, click: Option<(usize, NativeMouseEvent)>, out: &mut Outcome) {
+    let mut sent = Outcome::default();
+    pointer::plain_click(doc, click, &mut sent);
+    let prevented = sent.prevented || doc.scripting.as_ref().is_some_and(|page| page.has_navigation_request());
+    merge(out, sent);
+    let Some(toggle) = toggle.filter(|&node| !prevented && doc.document.nodes.connected(node) && crate::mathml::action::toggles(&doc.document, node)) else { return };
+    merge(out, super::formula_action::step(doc, toggle));
+}
+
+/// The same for a key, which has no place.
+fn press_toggle(doc: &mut PageDocument, toggle: usize, shift: bool, out: &mut Outcome) {
+    let mouse = NativeMouseEvent { input: AnchorMouseInput { shift, ..Default::default() }, detail: 0 };
+    click_toggle(doc, Some(toggle), Some((toggle, mouse)), out);
+}
+
 fn edited(
     doc: &mut PageDocument,
     node: usize,
@@ -1011,6 +1027,9 @@ impl InputState {
                     .filter(|node| focused == Some(*node) && doc.document.is_summary(*node));
                 let summary_key = !input.ctrl && !input.alt && !input.meta
                     && matches!(input.key_code, 0x0d | 0x20);
+                // The toggle of a formula takes the same keys.
+                let toggle = focused.filter(|&node| summary_key && crate::mathml::action::toggles(&doc.document, node)
+                    && tab_order.as_ref().is_some_and(|order| current(doc, order.generation)));
                 let repeat = input.repeat;
                 input.target = focused;
                 let text = expected_text(&input).map(|s| s.chars().collect());
@@ -1031,7 +1050,7 @@ impl InputState {
                         self.text.pop_front();
                     }
                     self.text
-                        .push_back((ticket, text, result.outcome.prevented || summary.is_some() && summary_key));
+                        .push_back((ticket, text, result.outcome.prevented || (summary.is_some() || toggle.is_some()) && summary_key));
                 }
                 let held = if key == 0x20 && (!down || !repeat) { self.space.take() } else { None };
                 if held.is_some() { doc.press(None, By::Key); }
@@ -1047,6 +1066,17 @@ impl InputState {
                             (0x20, false) if held == Some(summary) => {
                                 merge(&mut result.outcome, activate_summary(doc, summary, mouse));
                             }
+                            _ => {}
+                        }
+                    }
+                    return result;
+                }
+                if let Some(toggle) = toggle {
+                    if !result.outcome.prevented && doc.document.native_focus.get() == Some(toggle) {
+                        match (key, down) {
+                            (0x0d, true) if !repeat => press_toggle(doc, toggle, shift, &mut result.outcome),
+                            (0x20, true) if !repeat => self.hold_space(doc, toggle),
+                            (0x20, false) if held == Some(toggle) => press_toggle(doc, toggle, shift, &mut result.outcome),
                             _ => {}
                         }
                     }
@@ -1445,7 +1475,9 @@ impl InputState {
                             }
                             merge(&mut result.outcome, activate_summary(doc, node, mouse));
                         } else {
-                            pointer::plain_click(doc, click, &mut result.outcome);
+                            let toggle = click.filter(|_| pointer.is_some_and(|p| !p.moved && p.mouse.input.button == 0))
+                                .and_then(|(node, _)| crate::mathml::action::toggle_at(&doc.document, node));
+                            click_toggle(doc, toggle, click, &mut result.outcome);
                         }
                         pointer::double_click(doc, click, &mut result.outcome);
                     }

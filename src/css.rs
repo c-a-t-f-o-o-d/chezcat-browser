@@ -1762,9 +1762,13 @@ fn cascade_pass(
         for (side, none) in [0, 2].into_iter().zip(no_margins) { if none { style.margin[side] = Length::Px(0.0); } }
         if let Some(math_tag) = math_tag {
             let owner = parents[index].and_then(|parent| Some((parent, crate::mathml::element(doc, parent)?)));
-            let place = previous_elements[index].map_or_else(Default::default, |previous| {
+            let first = || mathml::Place {
+                shown: owner.filter(|owner| owner.1 == "maction").map_or(0, |(parent, _)| crate::mathml::action::selected(doc, parent)),
+                ..Default::default()
+            };
+            let place = previous_elements[index].map_or_else(first, |previous| {
                 let place = math_places.get(&previous).copied().unwrap_or_default();
-                mathml::Place { index: place.index + 1, prescript: place.prescript
+                mathml::Place { index: place.index + 1, shown: place.shown, prescript: place.prescript
                     || crate::mathml::element(doc, previous) == Some("mprescripts") }
             });
             if owner.is_some() {

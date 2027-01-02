@@ -129,6 +129,8 @@ pub(crate) trait ShownContent {
     fn control(&self, node: usize) -> Option<ControlPlace>;
     fn backgrounds(&self) -> Box<dyn Iterator<Item = (usize, &BackgroundImage)> + '_>;
     fn hit(&self, x: i32, y: i32) -> Option<Hit<'_>>;
+    /// Texts for the pointer on parts of formulas.
+    fn hints(&self) -> &crate::mathml::action::Hints;
 
     fn element_node_at(&self, x: i32, y: i32) -> Option<usize> { self.hit(x, y).map(|hit| hit.node).filter(|node| *node != 0) }
     fn control_at(&self, x: i32, y: i32) -> Option<usize> { self.hit(x, y)?.control }
@@ -156,6 +158,7 @@ pub(crate) struct ShownPage {
     pub(crate) controls: Vec<ControlPlace>,
     /// The summaries that are drawn.
     pub(crate) summaries: Vec<usize>,
+    pub(crate) hints: Arc<crate::mathml::action::Hints>,
     pub(crate) backgrounds: Vec<(usize, BackgroundImage)>,
     pub(crate) aims: Aims,
 }
@@ -325,6 +328,7 @@ impl ShownContent for ShownPage {
     fn control(&self, node: usize) -> Option<ControlPlace> { self.controls.iter().find(|control| control.node == node).copied() }
     fn backgrounds(&self) -> Box<dyn Iterator<Item = (usize, &BackgroundImage)> + '_> { Box::new(self.backgrounds.iter().map(|(node, image)| (*node, image))) }
     fn hit(&self, x: i32, y: i32) -> Option<Hit<'_>> { self.aims.hit(x, y) }
+    fn hints(&self) -> &crate::mathml::action::Hints { &self.hints }
 }
 
 #[cfg(test)]

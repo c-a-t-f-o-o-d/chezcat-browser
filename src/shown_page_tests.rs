@@ -34,6 +34,7 @@ fn compare(layout: &ViewportLayout, copy: &ShownPage) {
     assert_eq!(numbers(layout), numbers(copy));
     assert!(layout.parts().eq(copy.parts()) && layout.parts().rev().eq(copy.parts().rev()));
     assert!(layout.backgrounds().eq(copy.backgrounds()));
+    assert_eq!(layout.hints(), copy.hints());
     for ((index, one), (_, two)) in texts(layout).zip(texts(copy)) {
         let place = |text: &dyn ShownText| (text.x(), text.y(), text.width(), text.height(), text.text().to_owned(), text.separator(), text.quarters());
         assert_eq!(place(one), place(two));

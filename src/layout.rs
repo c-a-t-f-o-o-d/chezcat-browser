@@ -777,6 +777,8 @@ pub struct ViewportLayout {
     /// Laid out formulas by their math element.
     pub(crate) formulas: HashMap<usize, std::sync::Arc<crate::mathml::Picture>>,
     pub(crate) rendered_summaries: Vec<usize>,
+    /// Texts for the pointer on parts of formulas.
+    pub(crate) hints: std::sync::Arc<crate::mathml::action::Hints>,
     /// Visible elements with a tab index, form controls included.
     pub(crate) focus_areas: Vec<usize>,
     targets: Vec<String>,
@@ -2185,6 +2187,7 @@ fn format_in(
         button_icons: HashMap::new(),
         formulas: HashMap::new(),
         rendered_summaries: Vec::new(),
+        hints: Default::default(),
         focus_areas: Vec::new(),
         targets: Vec::new(),
         target_nodes: Vec::new(),
@@ -2495,6 +2498,7 @@ fn format_in(
             && engine.geometry.border_rects[node].is_some_and(|rect| rect.width > 0 && rect.height > 0)
     });
     engine.layout.rendered_summaries = disclosure_summaries;
+    if !engine.layout.formulas.is_empty() { engine.layout.hints = std::sync::Arc::new(crate::mathml::action::Hints::collect(doc)); }
     engine.prepare_opacity(budget.as_deref_mut())?;
     check()?;
     engine.clip_overflow();

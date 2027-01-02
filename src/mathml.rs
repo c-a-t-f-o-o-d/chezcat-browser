@@ -1,6 +1,8 @@
 //! Layout and painting of MathML formulas after MathML Core. One math element
 //! becomes one inline or block picture with a baseline. Lengths are device
 //! pixels; positions grow right and down from the left end of a baseline.
+#[path = "mathml_action.rs"]
+pub(crate) mod action;
 #[path = "mathml_enclose.rs"]
 mod enclose;
 #[path = "mathml_font.rs"]
