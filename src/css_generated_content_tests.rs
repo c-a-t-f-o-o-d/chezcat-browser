@@ -45,6 +45,24 @@ fn boxes_need_content() {
     ] { assert_eq!(boxes(sheet, body), wanted, "{sheet}"); }
 }
 
+/// A marker never gets what is in its item, and a picture that is not there
+/// does not bring the type of the list back.
+#[test]
+fn a_marker_shows_only_its_own_content() {
+    for (value, wanted) in [("contents", "a*"), ("contents 'A'", "a*A"), ("url()", "a*"), ("url(a.png)", "a*[a.png]"), ("'A' url() 'B'", "a*AB"), ("none", "a*"), ("normal", "a*\u{2022} ")] {
+        assert_eq!(boxes(&format!("li::marker{{content:{value}}}"), "<ul><li id=a>x</ul>"), wanted, "{value}");
+    }
+}
+
+/// Contents that are skipped inside of contained ones leave the marks around
+/// them as they were.
+#[test]
+fn skipped_contents_keep_the_depth_of_quotations() {
+    for hidden in ["visible", "hidden"] {
+        assert_eq!(boxes(&format!("#a,#b{{contain:style}}#b{{content-visibility:{hidden}}}q{{quotes:'<' '>' '(' ')'}}"), "<q>1<div id=a><q>2<div id=b></div></q></div><q>3</q></q>"), "q>< q>( q<) q>( q<) q<>", "{hidden}");
+    }
+}
+
 /// Pictures stand between the texts, in the order of the value.
 #[test]
 fn pictures_are_parts_of_the_content() {

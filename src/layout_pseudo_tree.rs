@@ -52,6 +52,8 @@ pub(super) struct Homes {
     /// For each added node that is a generated box or in one, the number of
     /// its picture. They are the first ones.
     generated: Arc<Vec<usize>>,
+    /// The elements that are pictures, with their numbers.
+    replaced: Arc<Vec<(usize, usize)>>,
     added: Vec<(usize, usize)>,
     /// The parts of elements behind the end of a first line, and those before.
     halves: Vec<(usize, usize)>,
@@ -76,8 +78,8 @@ impl<'a> PseudoTree<'a> {
             if drawn(line.holder) { later.lines.push(line.clone()); } else { lines.push(FirstLine { holder: line.holder, boxes: line.boxes.clone(), stop: None }); }
         }
         let annotated = styles.iter().any(|style| ruby::annotated(style));
-        let generated = computed.generated();
-        if letters.is_empty() && lines.is_empty() && generated.is_empty() && !annotated { return Ok(None); }
+        let (generated, replaced) = (computed.generated(), computed.replaced());
+        if letters.is_empty() && lines.is_empty() && generated.is_empty() && replaced.is_empty() && !annotated { return Ok(None); }
         if let Some(meter) = meter {
             let times = if lines.is_empty() { 1 } else { 3 };
             meter.work(doc.nodes.len().saturating_mul(times))?;
@@ -90,6 +92,12 @@ impl<'a> PseudoTree<'a> {
             // The sources of scripts and style sheets show nowhere.
             let hidden = style.display == Display::None && matches!(node.kind, NodeKind::Text(_) | NodeKind::Cdata(_));
             nodes.push(if hidden { text_node(String::new()) } else { crate::scripting::copy_layout_node(node)? });
+        }
+        css::generated_content::Replaced::put_all(replaced, doc, &mut nodes);
+        for own in replaced {
+            // One that is not there takes no room of its own.
+            let size = sizes.get(&own.number()).copied().unwrap_or_default();
+            sizes.to_mut().insert(own.element, size);
         }
         let mut styles = styles.to_vec();
         let mut on_line = if lines.is_empty() && later.lines.is_empty() { HashMap::new() } else { found.map(|found| found.styles.clone()).unwrap_or_default() };
@@ -173,7 +181,7 @@ impl<'a> PseudoTree<'a> {
             let mut tree = ruby::Tree { doc, nodes: &mut nodes, styles: &mut styles, opacities: &mut opacities, added: &mut added, on_line: &mut on_line };
             ruby = ruby::Found::arrange(&mut tree, |node| start.is_none_or(|start| start.holds(doc, node)) && !drawn(node));
         }
-        if added.is_empty() && lines.is_empty() && !ruby.any { return Ok(None); }
+        if added.is_empty() && replaced.is_empty() && lines.is_empty() && !ruby.any { return Ok(None); }
         let mut parents = Vec::new();
         if !lines.is_empty() {
             parents.resize(nodes.len(), None);
@@ -181,7 +189,7 @@ impl<'a> PseudoTree<'a> {
         }
         if !later.lines.is_empty() { later.styles = on_line.clone(); }
         let around = ruby.containers.iter().filter(|held| held.0 < count).map(|held| (held.0, held.1.clone(), styles[held.0].writing.mode.vertical())).collect();
-        let homes = Homes { around, nodes: count, generated: Arc::new(numbers), added, halves: Vec::new(), computed: computed.clone() };
+        let homes = Homes { around, nodes: count, generated: Arc::new(numbers), replaced: Arc::new(replaced.iter().map(|own| (own.element, own.number())).collect()), added, halves: Vec::new(), computed: computed.clone() };
         let mut tree = Self { source: doc, nodes, styles, opacities, homes, lines, on_line, later: Arc::new(later), parents, ruby: Arc::new(ruby) };
         for line in 0..tree.lines.len() { tree.lines[line].stop = tree.stop(tree.lines[line].holder); }
         Ok(Some(tree))
@@ -413,7 +421,11 @@ impl Homes {
         for item in &mut page.items {
             match item {
                 // The text is inside of all that scrolls and clips the box.
-                PaintItem::Background { node, .. } | PaintItem::Image { node, .. } => *node = self.picture(*node),
+                PaintItem::Background { node, .. } => *node = self.picture(*node),
+                PaintItem::Image { node, .. } => *node = match self.replaced.binary_search_by_key(node, |own| own.0) {
+                    Ok(at) => self.replaced[at].1,
+                    Err(_) => self.picture(*node),
+                },
                 PaintItem::Rect { node, .. } | PaintItem::RoundedRect { node, .. }
                 | PaintItem::HitBox { node, .. } => text(node),
                 PaintItem::Text(_) | PaintItem::Control(_) => {}
@@ -423,6 +435,7 @@ impl Homes {
         for hit in &mut page.hits { element(&mut hit.node); }
         for hit in &mut page.raw_hits { text(&mut hit.node); }
         page.made = self.added.iter().zip(&*self.generated).map(|(home, &number)| (home.1, number)).collect();
+        page.replaced = self.replaced.to_vec();
         for (host, own, _) in &mut page.lent { text(host); text(own); }
         page.lent.retain(|lent| lent.0 != lent.1);
         for background in &mut page.unpainted_backgrounds { background.0 = self.picture(background.0); }
@@ -467,6 +480,9 @@ impl Engine<'_> {
 #[cfg(test)]
 #[path = "layout_generated_content_tests.rs"]
 mod generated_content_tests;
+#[cfg(test)]
+#[path = "layout_replacement_tests.rs"]
+mod replacement_tests;
 #[cfg(test)]
 #[path = "layout_pseudo_tree_tests.rs"]
 mod tests;

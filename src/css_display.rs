@@ -166,7 +166,7 @@ pub(super) fn settle(style: &mut Style, doc: &Document, node: usize, parent: &St
     let around = parent.box_around;
     if style.display == Display::Contents {
         if root { (style.display, style.display_alias) = (Display::Block, None); }
-        else if unusual(doc, node) { style.display = Display::None; }
+        else if unusual(doc, node) || generated_content::replacement(doc, node, style).is_some() { style.display = Display::None; }
     }
     if matches!(style.position, Position::Absolute | Position::Fixed) { style.float = FloatSide::None; }
     let part = matches!(style.display, Display::TableRowGroup | Display::TableRow | Display::TableCell);
