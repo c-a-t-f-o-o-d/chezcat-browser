@@ -4205,6 +4205,7 @@ pub enum Ia5StringConstraint<'a> {
     Size { min: usize, max: usize },
     PermittedAlphabet(&'a [u8]),
     SingleValue(&'a [u8]),
+    WholeValueSet(&'a [&'a [u8]]),
 }
 
 pub fn validate_ia5_string_constraints(
@@ -4239,6 +4240,25 @@ pub fn validate_ia5_string_constraints(
                 ia5_string_contents(expected)?;
                 if positions != *expected {
                     return Err("IA5String single-value constraint failed.".into());
+                }
+            }
+            Ia5StringConstraint::WholeValueSet(values) => {
+                if values.len() > 128 {
+                    return Err("IA5String whole-value set limit exceeded.".into());
+                }
+                let mut total = 0usize;
+                let mut admitted = false;
+                for &value in *values {
+                    total = total.checked_add(value.len())
+                        .ok_or("IA5String whole-value set limit exceeded.")?;
+                    if total > MAX_VALUE_BYTES {
+                        return Err("IA5String whole-value set limit exceeded.".into());
+                    }
+                    ia5_string_contents(value)?;
+                    admitted |= positions == value;
+                }
+                if !admitted {
+                    return Err("IA5String whole-value set constraint failed.".into());
                 }
             }
         }
@@ -8267,6 +8287,36 @@ mod tests {
         }
         let many: Vec<_> = (0..129).map(|_| Ia5StringConstraint::Size { min: 0, max: 1 }).collect();
         assert!(validate_ia5_string_constraints(b"A", &many).is_err());
+    }
+
+    #[test]
+    fn ia5_string_whole_value_set_admits_only_complete_fixed_position_values() {
+        let values: [&[u8]; 3] = [b"", b"A\0B", b"\x1b(B"];
+        let constraints = [Ia5StringConstraint::WholeValueSet(&values)];
+        for value in values {
+            let frame = encode_ia5_string_constrained(value, &constraints).unwrap();
+            assert_eq!(decode_ia5_string_constrained(&frame, &constraints).unwrap(), value);
+        }
+        for excluded in [b"A".as_slice(), b"\0B", b"\x1b", b"\x1b(b"] {
+            assert!(encode_ia5_string_constrained(excluded, &constraints).is_err());
+            let frame = encode_ia5_string(excluded).unwrap();
+            assert!(decode_ia5_string_constrained(&frame, &constraints).is_err());
+        }
+        let sized = [Ia5StringConstraint::WholeValueSet(&values),
+                     Ia5StringConstraint::Size { min: 3, max: 3 }];
+        assert!(encode_ia5_string_constrained(b"", &sized).is_err());
+        assert_eq!(decode_ia5_string_constrained(&[0x16, 3, b'A', 0, b'B'], &sized).unwrap(), b"A\0B");
+    }
+
+    #[test]
+    fn ia5_string_whole_value_set_refuses_invalid_and_unbounded_descriptors() {
+        assert!(encode_ia5_string_constrained(b"", &[Ia5StringConstraint::WholeValueSet(&[])]).is_err());
+        assert!(encode_ia5_string_constrained(b"A", &[Ia5StringConstraint::WholeValueSet(&[b"A", b"\x80"])]).is_err());
+        let too_many = vec![b"A".as_slice(); 129];
+        assert!(encode_ia5_string_constrained(b"A", &[Ia5StringConstraint::WholeValueSet(&too_many)]).is_err());
+        let large = vec![b'A'; MAX_VALUE_BYTES];
+        let values: [&[u8]; 2] = [&large, b"B"];
+        assert!(encode_ia5_string_constrained(&large, &[Ia5StringConstraint::WholeValueSet(&values)]).is_err());
     }
 
     #[test]
