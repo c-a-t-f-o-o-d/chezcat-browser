@@ -1,24 +1,43 @@
 //! Browser host calendar rules on Windows, fixed UTC on the headless host.
+//! A page process does not reach the rules of Windows, so its window reads them.
 //! No OS settings are changed. UTC Date operations remain independent.
 //! https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/
+
+/// What holds in one year: minutes, and the days on which the time changes,
+/// as year, month, day of the week, day, hour, minute, second, millisecond.
+/// The offsets are what Windows adds to UTC, each from its instant on.
+#[derive(Clone, Debug)]
+pub(crate) struct Year { bias: i32, standard: [u16; 8], standard_bias: i32, daylight: [u16; 8], daylight_bias: i32, offsets: Vec<(f64, f64)> }
+crate::wire::wire!(struct Year { bias, standard, standard_bias, daylight, daylight_bias, offsets });
+
+/// For a page process: the rules of its window for a year.
+#[cfg(windows)]
+pub(crate) fn year(year: u16) -> Option<Year> { native::year(year) }
+#[cfg(not(windows))]
+pub(crate) fn year(_: u16) -> Option<Year> { None }
+
 #[cfg(windows)]
 mod native {
+    use super::Year;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex, PoisonError};
+
     const EPOCH_MS: i128 = 11_644_473_600_000;
     const MIN_MS: f64 = -(EPOCH_MS as f64);
 
     #[repr(C)]
-    #[derive(Clone, Copy, Default)]
+    #[derive(Clone, Copy, Default, PartialEq)]
     struct SystemTime { year: u16, month: u16, weekday: u16, day: u16,
         hour: u16, minute: u16, second: u16, millisecond: u16 }
     #[repr(C)]
     #[derive(Default)]
     struct FileTime { low: u32, high: u32 }
     #[repr(C)]
-    #[derive(Clone, Copy, Default)]
+    #[derive(Clone, Copy, Default, PartialEq)]
     struct Rules { bias: i32, standard_name: [u16;32], standard_date: SystemTime,
         standard_bias: i32, daylight_name: [u16;32], daylight_date: SystemTime, daylight_bias: i32 }
     #[repr(C)]
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq)]
     struct Dynamic { rules: Rules, key: [u16;128], disabled: u8 }
     impl Default for Dynamic {
         fn default() -> Self {
@@ -73,8 +92,45 @@ mod native {
         Ok((i128::from(ticks / 10_000) - EPOCH_MS) as f64)
     }
 
+    impl From<SystemTime> for [u16; 8] {
+        fn from(time: SystemTime) -> Self { [time.year, time.month, time.weekday, time.day, time.hour, time.minute, time.second, time.millisecond] }
+    }
+    impl From<[u16; 8]> for SystemTime {
+        fn from([year, month, weekday, day, hour, minute, second, millisecond]: [u16; 8]) -> Self { Self { year, month, weekday, day, hour, minute, second, millisecond } }
+    }
+    impl Year {
+        fn rules(&self) -> Rules {
+            Rules { bias: self.bias, standard_date: self.standard.into(), standard_bias: self.standard_bias, daylight_date: self.daylight.into(), daylight_bias: self.daylight_bias, ..Rules::default() }
+        }
+
+        /// What is added to an instant of this year.
+        fn offset(&self, utc: f64) -> Option<f64> {
+            let after = self.offsets.partition_point(|(from, _)| *from <= utc);
+            Some(self.offsets.get(after.checked_sub(1)?)?.1)
+        }
+    }
+
+    pub(super) fn year(year: u16) -> Option<Year> { Zone::current().ok()?.year(year).ok() }
+
+    /// The years that the window has told, and the zone that they belong to.
+    static TOLD: Mutex<Option<(Dynamic, BTreeMap<u16, Arc<Year>>)>> = Mutex::new(None);
+
+    fn told(zone: &Dynamic, year: u16) -> Result<Arc<Year>, String> {
+        let kept = || TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((of, years)) = &*kept() { if of == zone { if let Some(year) = years.get(&year) { return Ok(year.clone()); } } }
+        let new = Arc::new(crate::loader::page_files::year(year).ok_or("Windows year-specific timezone rules are unavailable.")?);
+        let mut kept = kept();
+        match &mut *kept {
+            Some((of, years)) if of == zone => { years.insert(year, new.clone()); }
+            other => *other = Some((*zone, BTreeMap::from([(year, new.clone())]))),
+        }
+        Ok(new)
+    }
+
     struct Zone {
         info: Dynamic, maximum: f64,
+        /// Whether the window has the rules.
+        away: bool,
         #[cfg(test)]
         fixed_rules_forward: bool,
     }
@@ -82,7 +138,7 @@ mod native {
         fn new(info: Dynamic) -> Result<Self, String> {
             let maximum = wall_time(&SystemTime { year:30827, month:12, day:31,
                 hour:23, minute:59, second:59, millisecond:999, ..SystemTime::default() })?;
-            Ok(Self { info, maximum, #[cfg(test)] fixed_rules_forward:false })
+            Ok(Self { info, maximum, away: crate::loader::page_files::away(), #[cfg(test)] fixed_rules_forward:false })
         }
         fn current() -> Result<Self, String> {
             let mut info = Dynamic::default();
@@ -95,6 +151,10 @@ mod native {
         fn local(&self, utc: f64) -> Result<f64, String> {
             let input = system_time(utc)?;
             let mut output = SystemTime::default();
+            if self.away {
+                let offset = told(&self.info, input.year)?.offset(utc).ok_or("Windows UTC-to-local timezone conversion failed.")?;
+                return Ok(utc + offset);
+            }
             // The Ex API requires a registered timezone key. Explicit synthetic
             // constant-rule fixtures use the real older forward API; production
             // and default-profile tests always use the Ex snapshot path.
@@ -110,12 +170,43 @@ mod native {
             wall_time(&output)
         }
         fn rules(&self, year: u16) -> Result<Rules, String> {
+            if self.away { return Ok(told(&self.info, year)?.rules()); }
             if self.info.disabled != 0 { return Ok(self.info.rules); }
             let mut rules = Rules::default();
             if unsafe { GetTimeZoneInformationForYear(year, &self.info, &mut rules) } == 0 {
                 return Err("Windows year-specific timezone rules are unavailable.".into());
             }
             Ok(rules)
+        }
+        /// Asks Windows for a whole year, once a day, and looks for the instant
+        /// of each change between two days.
+        fn year(&self, year: u16) -> Result<Year, String> {
+            const DAY: f64 = 86_400_000.0;
+            let rules = self.rules(year)?;
+            let first = wall_time(&SystemTime { year, month:1, day:1, ..SystemTime::default() })?.max(MIN_MS);
+            let last = if year == 30827 { self.maximum } else { wall_time(&SystemTime { year:year+1, month:1, day:1, ..SystemTime::default() })? - 1.0 };
+            let mut probes: Vec<f64> = (0..366).map(|day| first + f64::from(day) * DAY).filter(|at| *at < last).collect();
+            probes.push(last);
+            let offset = |utc: f64| Ok::<_, String>(self.local(utc)? - utc);
+            let mut offsets: Vec<(f64, f64)> = Vec::new();
+            let mut before = first;
+            for at in probes {
+                // The time of an instant at the end of the calendar has no form.
+                let Ok(new) = offset(at) else { continue };
+                if offsets.is_empty() { offsets.push((at, new)); }
+                while let Some(&(_, old)) = offsets.last().filter(|(_, old)| *old != new) {
+                    let (mut same, mut other) = (before, at);
+                    while other - same > 1.0 {
+                        let middle = ((same + other) / 2.0).floor();
+                        if offset(middle)? == old { same = middle; } else { other = middle; }
+                    }
+                    offsets.push((other, offset(other)?));
+                    before = other;
+                }
+                before = at;
+            }
+            Ok(Year { bias: rules.bias, standard: rules.standard_date.into(), standard_bias: rules.standard_bias,
+                daylight: rules.daylight_date.into(), daylight_bias: rules.daylight_bias, offsets })
         }
         fn utc(&self, local: f64) -> Result<f64, String> {
             let year = system_time(local)?.year;
@@ -284,6 +375,45 @@ mod native {
             }
         }
 
+        /// What a page process computes from the rules of a year is what
+        /// Windows says, in every zone that it knows.
+        #[test]
+        fn timezone_rules_of_years_give_the_times_of_windows_in_every_zone() {
+            let (mut zones, mut wrong, mut longest) = (0, Vec::new(), std::time::Duration::ZERO);
+            for index in 0..1024 {
+                let mut info = Dynamic::default();
+                if unsafe { EnumDynamicTimeZoneInformation(index, &mut info) } != 0 { break; }
+                zones += 1;
+                let length = info.key.iter().position(|unit| *unit == 0).unwrap_or(info.key.len());
+                let name = String::from_utf16_lossy(&info.key[..length]);
+                let (windows, mut page) = (Zone::new(info).unwrap(), Zone::new(info).unwrap());
+                page.away = true;
+                let start = std::time::Instant::now();
+                *TOLD.lock().unwrap() = Some((info, (1999..=2032).map(|year| (year, Arc::new(crate::wire::across(windows.year(year).unwrap())))).collect()));
+                longest = longest.max(start.elapsed() / 34);
+                let mut instants: Vec<f64> = (0..11_000).step_by(3).map(|day| stamp(2001,1,1,0,30,0,7) + f64::from(day) * 86_400_000.0).collect();
+                // The hours around each new year and each change.
+                for year in 2001..=2030 {
+                    let rules = windows.rules(year).unwrap();
+                    let january = stamp(year,1,1,0,0,0,0);
+                    for at in [Some(january), transition(year, rules.standard_date).unwrap(), transition(year, rules.daylight_date).unwrap()].into_iter().flatten() {
+                        instants.extend((-60..=60).map(|quarter| at + f64::from(quarter) * 900_000.0));
+                    }
+                }
+                // Both directions, and instants that no probe meets.
+                let both = instants.iter().enumerate().filter(|(n, utc)| n % 40 == 0 && page.utc(**utc) != windows.utc(**utc)).count();
+                if both != 0 { wrong.push(format!("{name}: {both} the other way")); }
+                let odd: Vec<f64> = instants.iter().map(|utc| utc + 437_321.0).collect();
+                instants.extend(odd);
+                let differ: Vec<_> = instants.iter().filter(|utc| page.local(**utc) != windows.local(**utc)).collect();
+                if !differ.is_empty() { wrong.push(format!("{name}: {} of {}, first {} here {:?} there {:?}", differ.len(), instants.len(), differ[0], page.local(*differ[0]), windows.local(*differ[0]))); }
+            }
+            *TOLD.lock().unwrap() = None;
+            println!("{zones} zones, a year takes {longest:?} at most");
+            assert!(zones > 100, "{zones}");
+            assert!(wrong.is_empty(), "{} zones: {wrong:#?}", wrong.len());
+        }
+
         #[test]
         fn timezone_registered_ex_snapshot_obeys_real_central_fold_and_gap() {
             let mut found = None;
@@ -316,6 +446,18 @@ pub(super) fn to_utc(local: f64) -> Result<f64, String> { native::to_utc(local) 
 pub(super) fn to_local(utc: f64) -> Result<f64, String> { Ok(utc) }
 #[cfg(not(windows))]
 pub(super) fn to_utc(local: f64) -> Result<f64, String> { Ok(local) }
+
+/// Local times of many days and back, as this process has them.
+#[cfg(test)]
+pub(crate) fn times() -> String {
+    const DAY: f64 = 86_400_000.0;
+    let mut text = String::new();
+    for day in (-7_300..25_500).step_by(37) {
+        let utc = f64::from(day) * DAY + 1_234_567.0;
+        text += &format!("{day} {:?} {:?}\n", to_local(utc), to_utc(utc));
+    }
+    text
+}
 
 #[cfg(all(test, not(windows)))]
 #[test]

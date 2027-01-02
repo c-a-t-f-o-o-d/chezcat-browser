@@ -9,7 +9,7 @@ mod location_ancestor_tests;
 #[path = "script_promises.rs"]
 mod script_promises;
 #[path = "script_timezone.rs"]
-mod script_timezone;
+pub(crate) mod script_timezone;
 #[path="script_iframe_sandbox.rs"]
 mod script_iframe_sandbox;
 #[cfg(test)]

@@ -12,13 +12,17 @@ use crate::wire::{halves::{Gone, Half, On}, Broken, Input, Output, Wire};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 /// The pages of a tab run there too.
 #[path = "page_process_lines.rs"]
 pub(crate) mod lines;
+
+/// Windows runs them in containers.
+#[path = "page_container.rs"]
+mod container;
+use container::{Contained, Program, Started};
 
 /// The only argument of a page process.
 pub(crate) const ARGUMENT: &str = "--page-process";
@@ -240,7 +244,7 @@ struct Waiting { ended: Option<&'static str>, last: u64, open: BTreeMap<u64, Opt
 type Message = (Vec<u8>, bool);
 
 struct Process {
-    child: Mutex<Child>,
+    child: Contained,
     /// Whoever sends something does not wait until the process reads it.
     orders: mpsc::Sender<Message>,
     waiting: Arc<Mutex<Waiting>>,
@@ -251,15 +255,13 @@ struct Process {
 }
 
 impl Process {
-    fn start(side: Side, command: &mut Command) -> Result<Arc<Self>, String> {
+    fn start(side: Side, program: &Program) -> Result<Arc<Self>, String> {
         let failed = |error: io::Error| format!("Cannot start the page process: {error}");
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(failed)?;
-        let (orders, results) = (child.stdin.take(), child.stdout.take());
+        let Started { process: child, orders: mut pipe, mut results } = Contained::start(program)?;
         let (waiting, large) = (Arc::<Mutex<Waiting>>::default(), Half::window());
         let (sender, messages) = mpsc::channel::<Message>();
         let lines = Arc::<lines::Lines>::default();
-        let process = Arc::new(Self { child: Mutex::new(child), orders: sender, waiting: waiting.clone(), large: large.clone(), lines: lines.clone(), folders: Mutex::default() });
-        let mut pipe = orders.ok_or(ENDED)?;
+        let process = Arc::new(Self { child, orders: sender, waiting: waiting.clone(), large: large.clone(), lines: lines.clone(), folders: Mutex::default() });
         let owner = Arc::downgrade(&process);
         std::thread::Builder::new().name("page-orders".into()).spawn(move || while let Ok((mut message, secret)) = messages.recv() {
             let sent = pipe.write_all(&message).and_then(|()| pipe.flush());
@@ -269,7 +271,6 @@ impl Process {
                 return;
             }
         }).map_err(failed)?;
-        let mut results = results.ok_or(ENDED)?;
         let owner = Arc::downgrade(&process);
         std::thread::Builder::new().name("page-results".into()).spawn(move || {
             let reason = listen(&mut results, &waiting, &large, &lines);
@@ -284,7 +285,7 @@ impl Process {
         Ok(process)
     }
 
-    fn kill(&self) { let _ = held(&self.child).kill(); }
+    fn kill(&self) { self.child.kill(); }
 
     fn end(&self, reason: &'static str) {
         held(&self.waiting).ended.get_or_insert(reason);
@@ -453,7 +454,7 @@ fn process(side: Side) -> Result<Arc<Process>, String> {
     if let Some(process) = processes.get(&side).and_then(|entry| entry.running.upgrade()).filter(|process| process.ended().is_none()) { return Ok(process); }
     #[cfg(test)]
     tests::may_start(side)?;
-    let process = Process::start(side, &mut command()?)?;
+    let process = Process::start(side, &program()?)?;
     lines::prepare(side, &process);
     let entry = processes.entry(side).or_insert(Entry { owned: false, kept: None, running: Weak::new() });
     entry.running = Arc::downgrade(&process);
@@ -464,13 +465,15 @@ fn process(side: Side) -> Result<Arc<Process>, String> {
 }
 
 #[cfg(not(test))]
-fn command() -> Result<Command, String> {
-    let mut command = Command::new(std::env::current_exe().map_err(|error| format!("Cannot find the program of the page process: {error}"))?);
-    command.arg(ARGUMENT);
-    Ok(command)
+fn program() -> Result<Program, String> {
+    let path = std::env::current_exe().map_err(|error| format!("Cannot find the program of the page process: {error}"))?;
+    Ok(Program { path, arguments: vec![ARGUMENT.into()], variables: Vec::new() })
 }
 #[cfg(test)]
-use tests::command;
+use tests::program;
+
+/// The program calls this at its end, when no page is left.
+pub(crate) fn settle() { container::settle() }
 
 /// Runs an order in the process of this page side. This thread waits for it,
 /// answers its questions, and looks whether it is still wanted.

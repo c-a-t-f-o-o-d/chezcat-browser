@@ -1,13 +1,14 @@
 //! The files that a page needs from the disk, for a page in its page process.
 //! That process opens none itself. It asks here, and a function of the window
 //! answers. A page waits for the answer, so it does not go through the thread
-//! that draws the window.
+//! that draws the window. The rules of the local time come this way too.
 //!
 //! The window looks only into folders of documents that it has given to this
 //! process, and reads only the installed fonts of its own list.
 use super::page_process::lines::{self, Link};
 use crate::fonts::{FontFile, FontLetters, SystemFonts};
 use crate::navigation;
+use crate::scripting::script_timezone::Year;
 use crate::wire::Wire;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,11 +23,13 @@ enum Question {
     Letters(usize),
     /// The fonts that the browser has read already.
     Installed,
+    /// The rules of the local time in a year.
+    Year(u16),
 }
-crate::wire::wire!(enum Question { Place { file, folder }, Font(number), Letters(number), Installed });
+crate::wire::wire!(enum Question { Place { file, folder }, Font(number), Letters(number), Installed, Year(year) });
 
-enum Answer { Place(Result<PathBuf, String>), Font(Option<FontFile>), Letters(Option<FontLetters>), Installed(SystemFonts) }
-crate::wire::wire!(enum Answer { Place(place), Font(font), Letters(letters), Installed(fonts) });
+enum Answer { Place(Result<PathBuf, String>), Font(Option<FontFile>), Letters(Option<FontLetters>), Installed(SystemFonts), Year(Option<Year>) }
+crate::wire::wire!(enum Answer { Place(place), Font(font), Letters(letters), Installed(fonts), Year(rules) });
 
 const GONE: &str = "The window has gone.";
 
@@ -70,6 +73,11 @@ pub(crate) fn installed() -> Option<SystemFonts> {
     match ask(&Question::Installed) { Some(Answer::Installed(fonts)) => Some(fonts), _ => None }
 }
 
+/// For a page process: the rules of the local time in a year.
+pub(crate) fn year(number: u16) -> Option<Year> {
+    match ask(&Question::Year(number)) { Some(Answer::Year(rules)) => rules, _ => None }
+}
+
 /// The window side. It believes no folder that a page names.
 fn answer(way: &Link, question: Question) -> Answer {
     match question {
@@ -77,6 +85,7 @@ fn answer(way: &Link, question: Question) -> Answer {
         Question::Place { .. } => Answer::Place(Err(navigation::OUTSIDE.into())),
         Question::Font(number) => Answer::Font(FontFile::read(number)),
         Question::Letters(number) => Answer::Letters(FontLetters::read(number)),
+        Question::Year(number) => Answer::Year(crate::scripting::script_timezone::year(number)),
         Question::Installed => Answer::Installed(SystemFonts::newest()),
     }
 }
@@ -94,7 +103,7 @@ pub(super) fn hear(link: &Link) {
     let way = link.clone();
     link.hear(lines::FILES, move |input| {
         let (number, question) = (u64::read(input)?, Question::read(input)?);
-        let fonts = !matches!(question, Question::Place { .. });
+        let fonts = !matches!(question, Question::Place { .. } | Question::Year(_));
         let work = { let way = way.clone(); move || {
             let answer = answer(&way, question);
             way.post(lines::FILES, |out| { number.write(out); answer.write(out); });
