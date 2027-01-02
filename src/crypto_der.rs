@@ -1001,6 +1001,41 @@ pub struct ExternalSchema<'a> {
     pub descriptor_allowed: bool,
 }
 
+/// A frozen proposed OSI context pairs its canonical INTEGER contents with
+/// the explicit transfer OID carried as EXTERNAL's direct reference.
+pub struct ExternalProposedContext<'a> {
+    pub context_id: &'a [u8],
+    pub transfer_oid: &'a [Vec<u8>],
+}
+
+pub struct ExternalCandidateConstraints<'a> {
+    pub proposed: Option<&'a [ExternalProposedContext<'a>]>,
+}
+
+fn external_candidate_context(identification: &ExternalIdentification,
+    constraints: &ExternalCandidateConstraints<'_>) -> Result<(), ExternalError>
+{
+    if let ExternalIdentification::ContextNegotiation { context_id, transfer_oid } = identification {
+        let proposed = constraints.proposed.ok_or(ExternalError::UnresolvedBinding)?;
+        if proposed.len() > MAX_EXTERNAL_BINDINGS {
+            return Err(ExternalError::Resource("EXTERNAL proposed context limit exceeded.".into()));
+        }
+        let mut matched = false;
+        for (index, entry) in proposed.iter().enumerate() {
+            validate_integer_contents(entry.context_id).map_err(ExternalError::InvalidDescriptor)?;
+            encode_oid(entry.transfer_oid).map_err(ExternalError::InvalidDescriptor)?;
+            if proposed[..index].iter().any(|prior| prior.context_id == entry.context_id) {
+                return Err(ExternalError::InvalidDescriptor("Duplicate proposed EXTERNAL context identifier.".into()));
+            }
+            if entry.context_id == context_id.as_slice() && entry.transfer_oid == transfer_oid.as_slice() {
+                matched = true;
+            }
+        }
+        if !matched { return Err(ExternalError::Constraint); }
+    }
+    Ok(())
+}
+
 fn external_error(message: String) -> ExternalError {
     if message.contains("limit") || message.contains("allocation") || message.contains("overflow") {
         ExternalError::Resource(message)
@@ -1080,6 +1115,18 @@ fn external_payload(payload: &[u8], unused_bits: u8, binding: &ExternalBinding<'
 pub fn decode_external<'a>(input: &'a [u8], schema: &ExternalSchema<'_>)
     -> Result<ExternalValue<'a>, ExternalError>
 {
+    decode_external_impl(input, schema, None)
+}
+
+pub fn decode_external_with_constraints<'a>(input: &'a [u8], schema: &ExternalSchema<'_>,
+    constraints: &ExternalCandidateConstraints<'_>) -> Result<ExternalValue<'a>, ExternalError>
+{
+    decode_external_impl(input, schema, Some(constraints))
+}
+
+fn decode_external_impl<'a>(input: &'a [u8], schema: &ExternalSchema<'_>,
+    constraints: Option<&ExternalCandidateConstraints<'_>>) -> Result<ExternalValue<'a>, ExternalError>
+{
     let outer = decode_exact(input).map_err(external_error)?;
     if outer.tag != EXTERNAL_TAG {
         return Err(ExternalError::Malformed("Expected constructed universal DER EXTERNAL.".into()));
@@ -1132,6 +1179,9 @@ pub fn decode_external<'a>(input: &'a [u8], schema: &ExternalSchema<'_>)
         _ => return Err(ExternalError::Malformed("Wrong EXTERNAL encoding choice tag or form.".into())),
     };
     let binding = external_binding(&identification, schema)?;
+    if let Some(constraints) = constraints {
+        external_candidate_context(&identification, constraints)?;
+    }
     if form != binding.form { return Err(ExternalError::Constraint); }
     let payload_status = external_payload(payload, unused_bits, binding)?;
     Ok(ExternalValue { identification, descriptor, form, payload, unused_bits, payload_status })
@@ -1140,10 +1190,25 @@ pub fn decode_external<'a>(input: &'a [u8], schema: &ExternalSchema<'_>)
 pub fn encode_external(value: &ExternalValue<'_>, schema: &ExternalSchema<'_>)
     -> Result<Vec<u8>, ExternalError>
 {
+    encode_external_impl(value, schema, None)
+}
+
+pub fn encode_external_with_constraints(value: &ExternalValue<'_>, schema: &ExternalSchema<'_>,
+    constraints: &ExternalCandidateConstraints<'_>) -> Result<Vec<u8>, ExternalError>
+{
+    encode_external_impl(value, schema, Some(constraints))
+}
+
+fn encode_external_impl(value: &ExternalValue<'_>, schema: &ExternalSchema<'_>,
+    constraints: Option<&ExternalCandidateConstraints<'_>>) -> Result<Vec<u8>, ExternalError>
+{
     if value.payload.len() > MAX_VALUE_BYTES {
         return Err(ExternalError::Resource("EXTERNAL payload size limit exceeded.".into()));
     }
     let binding = external_binding(&value.identification, schema)?;
+    if let Some(constraints) = constraints {
+        external_candidate_context(&value.identification, constraints)?;
+    }
     if value.form != binding.form || value.payload_status != ExternalPayloadStatus::Valid {
         return Err(ExternalError::Constraint);
     }
@@ -10182,6 +10247,55 @@ mod tests {
         assert!(matches!(decode_external(&bits, &ExternalSchema { bindings: &bit_bindings,
             osi: Some(ExternalOsiContext { negotiating: false, defined: &defined, proposed: &proposed }),
             descriptor_allowed: false }), Err(ExternalError::Constraint)));
+    }
+
+    #[test]
+    fn external_candidate_requires_the_proposed_context_transfer_pair() {
+        let transfer = vec![vec![1], vec![2], vec![4]];
+        let other_transfer = vec![vec![1], vec![2], vec![5]];
+        let identification = ExternalIdentification::ContextNegotiation {
+            context_id: vec![9], transfer_oid: transfer.clone(),
+        };
+        let bindings = [ExternalBinding {
+            identification: identification.clone(), type_identity: "selected bits",
+            transfer_identity: "selected transfer", form: ExternalForm::ArbitraryBits,
+            selected_type: None, validate_transfer: external_selected_transfer,
+            handles_invalid_encodings: Some(false), application_handler: false,
+        }];
+        let proposed_ids: [&[u8]; 1] = [&[9]];
+        let schema = ExternalSchema { bindings: &bindings, osi: Some(ExternalOsiContext {
+            negotiating: true, defined: &[], proposed: &proposed_ids,
+        }), descriptor_allowed: false };
+        let value = ExternalValue { identification, descriptor: None,
+            form: ExternalForm::ArbitraryBits, payload: &[0xa0], unused_bits: 3,
+            payload_status: ExternalPayloadStatus::Valid };
+        let encoded = encode_external(&value, &schema).unwrap();
+        let matching = [ExternalProposedContext { context_id: &[9], transfer_oid: &transfer }];
+        let constraints = ExternalCandidateConstraints { proposed: Some(&matching) };
+        assert_eq!(encode_external_with_constraints(&value, &schema, &constraints).unwrap(), encoded);
+        assert_eq!(decode_external_with_constraints(&encoded, &schema, &constraints).unwrap().payload, &[0xa0]);
+
+        let wrong = [ExternalProposedContext { context_id: &[9], transfer_oid: &other_transfer }];
+        let constraints = ExternalCandidateConstraints { proposed: Some(&wrong) };
+        assert!(matches!(encode_external_with_constraints(&value, &schema, &constraints),
+                         Err(ExternalError::Constraint)));
+        assert!(matches!(decode_external_with_constraints(&encoded, &schema, &constraints),
+                         Err(ExternalError::Constraint)));
+        let missing = ExternalCandidateConstraints { proposed: None };
+        assert!(matches!(decode_external_with_constraints(&encoded, &schema, &missing),
+                         Err(ExternalError::UnresolvedBinding)));
+        let duplicate = [
+            ExternalProposedContext { context_id: &[9], transfer_oid: &transfer },
+            ExternalProposedContext { context_id: &[9], transfer_oid: &other_transfer },
+        ];
+        let constraints = ExternalCandidateConstraints { proposed: Some(&duplicate) };
+        assert!(matches!(decode_external_with_constraints(&encoded, &schema, &constraints),
+                         Err(ExternalError::InvalidDescriptor(_))));
+        let wrong_phase = ExternalSchema { bindings: &bindings, osi: Some(ExternalOsiContext {
+            negotiating: false, defined: &[], proposed: &proposed_ids,
+        }), descriptor_allowed: false };
+        assert!(matches!(decode_external_with_constraints(&encoded, &wrong_phase, &constraints),
+                         Err(ExternalError::Constraint)));
     }
 
     #[test]
