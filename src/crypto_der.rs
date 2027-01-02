@@ -4385,6 +4385,84 @@ pub fn encode_universal_string_candidate(positions: &[u32]) -> Result<Vec<u8>, S
     encode(UNIVERSAL_STRING_TAG, &bytes)
 }
 
+/// Candidate-level restrictions supplied by a selected type. These checks do
+/// not establish the adopted ISO 10646 subset, level, controls or schema.
+pub enum UniversalStringCandidateConstraint<'a> {
+    Size { min: usize, max: usize },
+    /// A sorted, duplicate-free list of at most 4,096 candidate positions.
+    PermittedPositions(&'a [u32]),
+    SingleValue(&'a [u32]),
+}
+
+pub fn validate_universal_string_candidate_constraints(
+    positions: &[u32],
+    constraints: &[UniversalStringCandidateConstraint<'_>],
+) -> Result<(), String> {
+    if positions.len() > MAX_VALUE_BYTES / 4 || constraints.len() > 128 {
+        return Err("UniversalString candidate constraint limit exceeded.".into());
+    }
+    for &position in positions {
+        universal_string_candidate_position(position)?;
+    }
+    for constraint in constraints {
+        match constraint {
+            UniversalStringCandidateConstraint::Size { min, max } => {
+                if min > max {
+                    return Err("Invalid UniversalString candidate SIZE bounds.".into());
+                }
+                if positions.len() < *min || positions.len() > *max {
+                    return Err("UniversalString candidate SIZE constraint failed.".into());
+                }
+            }
+            UniversalStringCandidateConstraint::PermittedPositions(allowed) => {
+                if allowed.len() > 4096 {
+                    return Err("UniversalString candidate position-set limit exceeded.".into());
+                }
+                let mut previous = None;
+                for &position in *allowed {
+                    universal_string_candidate_position(position)?;
+                    if previous.is_some_and(|last| last >= position) {
+                        return Err("UniversalString candidate positions must be sorted and unique.".into());
+                    }
+                    previous = Some(position);
+                }
+                if positions.iter().any(|position| allowed.binary_search(position).is_err()) {
+                    return Err("UniversalString candidate position constraint failed.".into());
+                }
+            }
+            UniversalStringCandidateConstraint::SingleValue(expected) => {
+                if expected.len() > MAX_VALUE_BYTES / 4 {
+                    return Err("UniversalString candidate single-value limit exceeded.".into());
+                }
+                for &position in *expected {
+                    universal_string_candidate_position(position)?;
+                }
+                if positions != *expected {
+                    return Err("UniversalString candidate single-value constraint failed.".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_universal_string_candidate_constrained(
+    positions: &[u32],
+    constraints: &[UniversalStringCandidateConstraint<'_>],
+) -> Result<Vec<u8>, String> {
+    validate_universal_string_candidate_constraints(positions, constraints)?;
+    encode_universal_string_candidate(positions)
+}
+
+pub fn decode_universal_string_candidate_constrained(
+    input: &[u8],
+    constraints: &[UniversalStringCandidateConstraint<'_>],
+) -> Result<UniversalStringCandidate, String> {
+    let candidate = decode_universal_string_candidate(input)?;
+    validate_universal_string_candidate_constraints(&candidate.positions, constraints)?;
+    Ok(candidate)
+}
+
 const BMP_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 30,
 };
@@ -8419,6 +8497,57 @@ mod tests {
             assert!(decode_universal_string_candidate(frame).is_err(),
                     "accepted frame {frame:?}");
         }
+    }
+
+    #[test]
+    fn universal_string_candidate_constraints_keep_whole_position_order() {
+        let positions = [0x41, 0x1f600, 0x41];
+        let allowed = [0x41, 0x1f600];
+        let constraints = [
+            UniversalStringCandidateConstraint::Size { min: 3, max: 3 },
+            UniversalStringCandidateConstraint::PermittedPositions(&allowed),
+            UniversalStringCandidateConstraint::SingleValue(&positions),
+        ];
+        let frame = encode_universal_string_candidate_constrained(&positions, &constraints).unwrap();
+        assert_eq!(frame, [0x1c, 12, 0, 0, 0, 0x41,
+                           0, 1, 0xf6, 0, 0, 0, 0, 0x41]);
+        assert_eq!(decode_universal_string_candidate_constrained(&frame, &constraints)
+                   .unwrap().positions, positions);
+        assert!(encode_universal_string_candidate_constrained(
+            &[0x41, 0x41, 0x1f600], &constraints).is_err());
+        assert!(decode_universal_string_candidate_constrained(
+            &encode_universal_string_candidate(&[0x41, 0x41, 0x1f600]).unwrap(),
+            &constraints).is_err());
+        let empty = [UniversalStringCandidateConstraint::Size { min: 0, max: 0 },
+                     UniversalStringCandidateConstraint::PermittedPositions(&[])];
+        assert_eq!(encode_universal_string_candidate_constrained(&[], &empty).unwrap(), [0x1c, 0]);
+        assert!(decode_universal_string_candidate_constrained(&[0x1c, 0], &empty).is_ok());
+    }
+
+    #[test]
+    fn universal_string_candidate_constraints_reject_invalid_profiles_and_frames() {
+        let value = [0x41, 0x1f600];
+        for constraint in [
+            UniversalStringCandidateConstraint::Size { min: 3, max: 2 },
+            UniversalStringCandidateConstraint::Size { min: 0, max: 1 },
+            UniversalStringCandidateConstraint::PermittedPositions(&[0x41]),
+            UniversalStringCandidateConstraint::PermittedPositions(&[0x1f600, 0x41]),
+            UniversalStringCandidateConstraint::PermittedPositions(&[0x41, 0x41]),
+            UniversalStringCandidateConstraint::PermittedPositions(&[0x41, 0xd800]),
+            UniversalStringCandidateConstraint::SingleValue(&[0x41, 0xd800]),
+            UniversalStringCandidateConstraint::SingleValue(&[0x1f600, 0x41]),
+        ] {
+            assert!(encode_universal_string_candidate_constrained(&value, &[constraint]).is_err());
+        }
+        let constraints = [UniversalStringCandidateConstraint::Size { min: 2, max: 2 }];
+        for frame in [&[0x1c, 0][..], &[0x1a, 0][..], &[0x1c, 4, 0, 0, 0, 0x41, 0][..]] {
+            assert!(decode_universal_string_candidate_constrained(frame, &constraints).is_err());
+        }
+        let many: Vec<_> = (0..129).map(|_| UniversalStringCandidateConstraint::Size { min: 0, max: 2 }).collect();
+        assert!(encode_universal_string_candidate_constrained(&value, &many).is_err());
+        let too_many = vec![0x41; 4097];
+        assert!(encode_universal_string_candidate_constrained(
+            &value, &[UniversalStringCandidateConstraint::PermittedPositions(&too_many)]).is_err());
     }
 
     #[test]
