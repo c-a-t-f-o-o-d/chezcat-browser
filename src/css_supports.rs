@@ -410,13 +410,12 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     if !syntax::whole(value) || has(value, b';') || has(value, b'!') { return false; }
     if super::custom_property_name(name) { return super::inline_custom_value(value); }
     let name = name.to_ascii_lowercase();
-    // Of this shorthand, styles read the kind of the marker only.
-    let name = if name == "list-style" { "list-style-type" } else { name.as_str() };
+    let name = name.as_str();
     if DRAWING.binary_search(&name).is_ok() {
         return if syntax::substituted(value) { super::inline_custom_value(value) } else { crate::image::svg_follows(name, value) };
     }
     // A style keeps this one as text, and nothing on the page follows it.
-    if PROPERTIES.binary_search(&name).is_err() || name == "animation-timing-function" { return false; }
+    if PROPERTIES.binary_search(&name).is_err() && name != "list-style" || name == "animation-timing-function" { return false; }
     // What a value with a use of a custom property or of an environment
     // variable means is only known when it is used, so every property takes it.
     // https://www.w3.org/TR/css-variables-1/#using-variables
@@ -426,13 +425,16 @@ pub(crate) fn declaration(name: &str, value: &str) -> bool {
     let text = syntax::plain(syntax::trim(&text));
     let text = &*text;
     if text.is_empty() || matches!(name, "text-decoration" | "text-decoration-line") && !lines(text) { return false; }
+    let wide = ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|word| text.eq_ignore_ascii_case(word));
+    // Style attributes of scripts do not have this shorthand in their list.
+    if name == "list-style" { return wide || super::list_style::shorthand(text).is_some(); }
     // Who asks pays for the length of the text.
     let (mut work, mut copies) = (usize::MAX, usize::MAX);
     let mut meter = CssBudget::new(&mut work, &mut copies);
     // The longhands are there only when the whole value of a shorthand is valid.
     let read = super::inline_text_declarations(&format!("{name}:{text}"), PROPERTIES, &mut meter);
     if !read.is_ok_and(|read| !read.is_empty()) { return false; }
-    if ["inherit", "initial", "unset", "revert", "revert-layer"].iter().any(|word| text.eq_ignore_ascii_case(word)) { return true; }
+    if wide { return true; }
     match name {
         // An opaque color needs no closer look.
         "color" | "background-color" | "background" => opaque(text) || replaces(name, text),

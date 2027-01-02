@@ -149,7 +149,7 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
             text_decoration::take(&mut own, Some(&read), name);
             Typed::Decoration(own)
         }),
-        "list-style-type" => list_style_type_value(value).map(Typed::ListStyle),
+        "list-style-type" => list_style::kind(value).map(Typed::ListStyle),
         "list-style" => list_style::shorthand(value).map(Typed::ListStyle),
         "caption-side" => match value { "top" => Some(Typed::CaptionBottom(false)), "bottom" => Some(Typed::CaptionBottom(true)), _ => None },
         _ => None,
@@ -186,6 +186,8 @@ pub(super) fn prepare(declaration: &Declaration) -> Typed {
             .map_or(Typed::Text, |value| Typed::Background(Box::new(value))),
         "background-image" => background_image_url(&declaration.value).map_or(Typed::Text, |url| Typed::BackgroundImage(Some(url))),
         "background-color" if value == "currentcolor" => Typed::Text,
+        // Names and texts keep their case.
+        "list-style" | "list-style-type" => literal(name, syntax::trim(&declaration.value)).unwrap_or(Typed::Text),
         _ => match literal(name, &value) {
             Some(typed) => typed,
             // A refused value of these properties has no effect at all.
@@ -267,7 +269,7 @@ impl Typed {
             Self::AlignItems(value) => style.align_items = *value,
             Self::AlignSelf(value) => style.align_self = *value,
             Self::Decoration(value) => style.decoration.clone_from(value),
-            Self::ListStyle(value) => style.list_style = *value,
+            Self::ListStyle(value) => style.list_style.clone_from(value),
             Self::CaptionBottom(value) => style.caption_bottom = *value,
         }
         true

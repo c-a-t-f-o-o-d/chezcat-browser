@@ -392,7 +392,7 @@ pub(super) fn valid_box(name:&str,value:&str)->bool {
     }
     if matches!(name,"width"|"height"|"min-width"|"min-height"|"flex-basis"){return sizing_keywords::size(value,Length::Auto).is_some();}
     if matches!(name,"max-width"|"max-height"){return sizing_keywords::maximum(value).is_some();}
-    if name=="list-style-type"{return list_style_type_value(value).is_some();}
+    if name=="list-style-type"{return list_style::kind(value).is_some();}
     if name=="list-style"{return list_style::shorthand(value).is_some();}
     if name=="caption-side"{return matches!(value,"top"|"bottom");}
     if name=="border-spacing"{return border_spacing_value(value).is_some();}
@@ -431,7 +431,7 @@ pub(super) fn reset_box(style:&mut Style,parent:&Style,name:&str,inherit:bool) {
     let initial=Style::default(); let source=if inherit{parent}else{&initial};
     let length=|value|if inherit{inherited_layout_length(value,parent)}else{value};
     match name{
-        "list-style"|"list-style-type"=>{style.list_style=source.list_style;return;},
+        "list-style"|"list-style-type"=>{style.list_style=source.list_style.clone();return;},
         "caption-side"=>{style.caption_bottom=source.caption_bottom;return;},
         "border-spacing"=>{style.border_spacing=source.border_spacing.clone().map(length);return;},
         "background-image"=>{style.background_image=source.background_image.clone();return;},
@@ -575,6 +575,11 @@ pub(super) fn apply_box_with_parent(style:&mut Style,parent:&Style,declaration:&
         let raw=result.as_deref().unwrap_or("").trim();
         style.background_image=if budget.copy(raw.len()).is_err() {None} else {background_image_url(raw)}
             .map(|url|BackgroundImage {url,stylesheet:declaration.stylesheet});
+    } else if matches!(declaration.name.as_str(),"list-style"|"list-style-type") {
+        // Names and texts keep their case.
+        let raw=result.as_deref().unwrap_or("").trim();
+        let read=if budget.copy(raw.len()).is_err() {None} else if declaration.name=="list-style" {list_style::shorthand(raw)} else {list_style::kind(raw)};
+        if let Some(found)=read {style.list_style=found;} else {reset_box(style,parent,&declaration.name,inherited);}
     } else if valid_box(&declaration.name,&value) {
         apply(style,parent,&Declaration {name:declaration.name.clone(),value,important:declaration.important,stylesheet:declaration.stylesheet},has_element_parent);
     } else {reset_box(style,parent,&declaration.name,inherited);}

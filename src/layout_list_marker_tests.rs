@@ -41,3 +41,49 @@ fn predefined_marker_layout_follows_the_counters_of_the_page() {
     assert_eq!(markers("p::before{content:'x';display:list-item;list-style:decimal}", "<div><p>a</p><p>b</p></div>"), "1. 1.");
     assert_eq!(markers("div{counter-reset:list-item 4}p::before{content:'x';display:list-item;list-style:decimal}", "<div><p>a</p><p>b</p></div>"), "5. 6.");
 }
+
+/// The place of a marker follows from its own text: what stands at the end of
+/// it touches the item, and a space there keeps them apart.
+#[test]
+fn markers_are_texts_and_numbers_of_any_style() {
+    let marker = |sheet: &str, item: &str| {
+        let d = crate::html::parse(&format!("<!doctype html><style>body,ol{{margin:0;padding:0}}ol{{padding-left:200px}}@counter-style own{{symbols:'*';prefix:'<';suffix:'>'}}{sheet}</style><ol start=2><li {item}>item</ol>"));
+        let p = layout(&d, 640);
+        let item = p.runs.iter().find(|run| run.text == "item").unwrap().x;
+        let runs: Vec<_> = p.runs.iter().filter(|run| run.x < item).collect();
+        let end = runs.iter().map(|run| run.x + run.width()).max();
+        (runs.iter().map(|run| run.text.as_str()).collect::<String>(), end.map_or(0, |end| item - end))
+    };
+    for (value, text, gap) in [("decimal", "2.", 8), ("hebrew", "\u{5d1}.", 8), ("cjk-decimal", "\u{4e8c}\u{3001}", 0), ("own", "<**>", 0), ("'->'", "->", 0), ("'-> '", "->", 8), ("symbols('a' 'b')", "b", 8),
+        ("disclosure-open", "\u{25be}", 8), ("none", "", 0), ("''", "", 0), ("unknown", "2.", 8)] {
+        assert_eq!(marker(&format!("li{{list-style-type:{value}}}"), ""), (text.into(), gap), "{value}");
+        assert_eq!(marker(&format!("li{{list-style:inside;list-style:{value} outside}}"), ""), (text.into(), gap), "{value}");
+    }
+    for (kind, text) in [("1", "2."), ("a", "b."), ("A", "B."), ("i", "ii."), ("I", "II."), ("DISC", "\u{2022}"), ("circle", "\u{25e6}"), ("Square", "\u{25aa}"), ("none", ""), ("x", "2."), ("", "2.")] {
+        assert_eq!(marker("", &format!("type='{kind}'")).0, text, "{kind}");
+    }
+    assert_eq!(marker("li{list-style-type:decimal}", "type=a").0, "2.", "a style sheet comes after the attribute");
+}
+
+#[test]
+fn a_closed_arrow_points_along_the_text() {
+    for (direction, arrow) in [("ltr", "\u{25b8}"), ("rtl", "\u{25c2}")] {
+        let d = crate::html::parse(&format!("<!doctype html><ul dir={direction}><li style='list-style-type:disclosure-closed'>a</ul>"));
+        assert!(layout(&d, 640).runs.iter().any(|run| run.text == arrow), "{direction}");
+    }
+}
+
+/// Lists and their items have the styles of their `type` attributes, and only
+/// the attribute of the list reaches all of its items.
+#[test]
+fn the_type_of_a_list_is_for_all_of_its_items() {
+    let markers = |body: &str| {
+        let d = crate::html::parse(&format!("<!doctype html>{body}"));
+        let mut runs: Vec<_> = layout(&d, 640).runs.iter().filter(|run| run.text != "x").map(|run| (run.y, run.text.clone())).collect();
+        runs.sort();
+        runs.into_iter().map(|run| run.1).collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(markers("<ol type=A><li>x<li type=i>x<li>x</ol>"), "A. ii. C.");
+    assert_eq!(markers("<ul type=square><li>x<li type=1>x</ul>"), "\u{25aa} 2.");
+    assert_eq!(markers("<ol type=square><li>x</ol><ul type=a><li>x</ul>"), "1. \u{2022}");
+}

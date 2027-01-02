@@ -23,6 +23,7 @@ pub(crate) struct PreparedStylesheetCache {
     has_transform: bool,
     has_hover:bool,
     faces: std::cell::OnceCell<SheetFaces>,
+    counters: std::cell::OnceCell<std::sync::Arc<CounterStyles>>,
 }
 
 /// The font faces of all sheets in use, each with the element of its sheet and
@@ -83,6 +84,31 @@ pub(crate) fn sheet_faces(doc: &Document, external: &HashMap<usize, String>, cac
         }).clone(),
         None => faces_of(accepted_stylesheets(doc, external).0.iter().map(|(owner, source)| (*owner, source.as_ref())),
             doc.stylesheet_limits, doc.media_environment),
+    }
+}
+
+/// The counter styles that these sheets define.
+fn counters_of<'a>(sources: impl Iterator<Item = &'a str> + Clone, limits: StylesheetLimits, environment: Option<MediaEnvironment>) -> std::sync::Arc<CounterStyles> {
+    if !sources.clone().any(|source| font_displays::names_rule(source, b"@counter-style")) { return std::sync::Arc::default(); }
+    let (mut rules, mut layers) = (counter_style_rules::Rules::default(), media::Layers::default());
+    for source in sources {
+        if limits.accept(source, StylesheetUsage::default()).is_err() { continue; }
+        let _ = media::walk_layered(source, limits.rules, environment, Some(&mut layers), |prelude, body, active, layer, _| {
+            if active { rules.read(prelude, body, layer); }
+            true
+        });
+    }
+    let ranks = layers.ranks();
+    std::sync::Arc::new(rules.styles(|layer| if layer == 0 { usize::MAX } else { ranks[layer] }))
+}
+
+/// The counter styles of the page. `cache` holds the sheets that it has now, if
+/// all of them could be kept.
+#[inline(never)]
+pub(super) fn counter_styles(doc: &Document, external: &HashMap<usize, String>, cache: Option<&StylesheetCache>) -> std::sync::Arc<CounterStyles> {
+    match cache {
+        Some(StylesheetCache(cache)) => cache.counters.get_or_init(|| counters_of(cache.sources.iter().map(|key| key.bytes.as_str()), cache.limits, cache.environment)).clone(),
+        None => counters_of(accepted_stylesheets(doc, external).0.iter().map(|(_, source)| source.as_ref()), doc.stylesheet_limits, doc.media_environment),
     }
 }
 
@@ -348,7 +374,7 @@ fn parse_sources<C>(
         candidates,
         has_transform,
         has_hover,
-        faces: Default::default(),
+        faces: Default::default(), counters: std::cell::OnceCell::new(),
     });
     Ok(ParsedSheets {
         cache: Some(cache),

@@ -22,10 +22,10 @@ fn run(markup: &str, source: &str) {
 fn a_property_and_a_value_count_when_a_style_takes_them() {
     run("<body><p>", r#"
 all(true,[['width','5px'],['WIDTH','5PX'],['width',' 5px '],['width','/**/5px'],['display','flex'],['display','grid'],['color','red'],['color','rgb(1 2 3)'],['margin','1px auto'],
- ['background','red'],['background','url(a.png) no-repeat'],['border','1px solid red'],['font','12px serif'],['font-family','A B, "1 #", -c, serif'],['list-style','none'],['text-decoration','underline'],['fill','red'],['fill','none'],
+ ['background','red'],['background','url(a.png) no-repeat'],['border','1px solid red'],['font','12px serif'],['font-family','A B, "1 #", -c, serif'],['list-style','none'],['list-style','square inside'],['list-style','url(a.png) "x"'],['list-style-type','Own'],['text-decoration','underline'],['fill','red'],['fill','none'],
  ['width','inherit'],['width','calc(1px + 2px)'],['width','calc(1px + 2px'],['width','var(--a)'],['--a','anything 1 {}'],['--a',''],['--\u00e4','1']]);
 all(false,[[' width','5px'],['width ','5px'],['wid\\th','5px'],['width',''],['width',' '],['width','5'],['width','5px 5px'],['width','5px;'],['width','5px !important'],['width','5px !x'],['width','5px)'],
- ['--a','1 !important'],['--a','1;2'],['--a',')'],['-a','1'],['','1'],['color','nothing'],['font-family','1a'],['font-family','a, #b'],['font-family','a,'],['nothing','red'],['width:5px;color','red'],['display','nothing'],['list-style','nothing']]);
+ ['--a','1 !important'],['--a','1;2'],['--a',')'],['-a','1'],['','1'],['color','nothing'],['font-family','1a'],['font-family','a, #b'],['font-family','a,'],['nothing','red'],['width:5px;color','red'],['display','nothing'],['list-style','square circle'],['list-style','inside outside']]);
 "#);
 }
 
@@ -54,7 +54,7 @@ all(true,[['text-decoration','line-through'],['text-decoration','underline dotte
 #[test]
 fn no_property_takes_a_value_that_makes_no_sense() {
     let (mut doc, mut forms, mut page) = page("<body><p>");
-    for (value, taken) in [("nonsense", &["counter-increment", "counter-reset", "counter-set", "font-family"][..]), ("1px nonsense", &["font"]), ("1px,2px", &[]), ("1px 2px 3px 4px 5px", &["grid-template-columns"]), ("-3px nonsense", &[]), ("@x", &[]), ("#", &[]), ("", &[])] {
+    for (value, taken) in [("nonsense", &["counter-increment", "counter-reset", "counter-set", "font-family", "list-style-type"][..]), ("1px nonsense", &["font"]), ("1px,2px", &[]), ("1px 2px 3px 4px 5px", &["grid-template-columns"]), ("-3px nonsense", &[]), ("@x", &[]), ("#", &[]), ("", &[])] {
         let names = format!("[{}]", script_inline_style::PROPERTIES.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(","));
         let outcome = page.console_eval(&mut doc, &mut forms, &format!("document.title={names}.filter(function(name){{return CSS.supports(name,'{value}');}}).join(' ')"));
         assert_eq!((outcome.errors, doc.title.as_str()), (0, taken.join(" ").as_str()), "{value}");

@@ -14,12 +14,12 @@ fn numbered_marker_style_admits_each_selected_predefined_name_and_case() {
 }
 #[test]
 fn numbered_marker_style_variables_inheritance_initial_and_invalid_computed_values() {
- let source="<style>#parent{--Marker:lower-roman;list-style-type:var(--Marker)}#alias{--Marker:upper-latin;list-style-type:var(--Marker)}#fallback{list-style-type:var(--absent,decimal-leading-zero)}#invalid{--bad:bogus;list-style-type:upper-alpha;list-style-type:var(--bad)}#initial{list-style-type:initial}#inherit{list-style-type:inherit}#unset{list-style-type:unset}</style><div id=parent><span id=child></span><span id=alias></span><span id=fallback></span><span id=invalid></span><span id=initial></span><span id=inherit></span><span id=unset></span></div>";
+ let source="<style>#parent{--Marker:lower-roman;list-style-type:var(--Marker)}#alias{--Marker:upper-latin;list-style-type:var(--Marker)}#fallback{list-style-type:var(--absent,decimal-leading-zero)}#invalid{--bad:1px;list-style-type:upper-alpha;list-style-type:var(--bad)}#initial{list-style-type:initial}#inherit{list-style-type:inherit}#unset{list-style-type:unset}</style><div id=parent><span id=child></span><span id=alias></span><span id=fallback></span><span id=invalid></span><span id=initial></span><span id=inherit></span><span id=unset></span></div>";
  for(id,expected)in[("parent","LowerRoman"),("child","LowerRoman"),("alias","UpperLatin"),("fallback","DecimalLeadingZero"),("invalid","LowerRoman"),("initial","Disc"),("inherit","LowerRoman"),("unset","LowerRoman")]{assert_eq!(value(source,id),expected,"{id}");}
 }
 #[test]
 fn numbered_marker_style_existing_invalid_and_decimal_controls() {
- for invalid in ["bogus","2","none decimal","lower-alpha upper-alpha","lower-roman,decimal","-1px"] {
+ for invalid in ["1px","2","none decimal","lower-alpha upper-alpha","lower-roman,decimal","-1px"] {
   assert_eq!(value(&format!("<div id=item style='list-style-type:decimal;list-style-type:{invalid}'>Text</div>"),"item"),"Decimal");
  }
  assert_eq!(value("<div style='list-style-type:circle'><span id=item style='list-style-type:var(--absent)'></span></div>","item"),"Circle");

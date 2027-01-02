@@ -11,7 +11,7 @@ fn predefined_marker_style_values_remain_distinct_through_cascade_and_variables(
 }
 #[test]
 fn predefined_marker_style_invalid_and_default_controls() {
-    let d=crate::html::parse("<div id=parent style='list-style-type:decimal'><span id=bad style='list-style-type:bogus'></span><span id=missing style='list-style-type:var(--missing)'></span><span id=none style='list-style-type:none'></span><span id=initial style='list-style-type:initial'></span></div>");
+    let d=crate::html::parse("<div id=parent style='list-style-type:decimal'><span id=bad style='list-style-type:1px'></span><span id=missing style='list-style-type:var(--missing)'></span><span id=none style='list-style-type:none'></span><span id=initial style='list-style-type:initial'></span></div>");
     let styles=compute(&d,&HashMap::new());
     for(name,expected)in[("bad",ListStyle::Decimal),("missing",ListStyle::Decimal),("none",ListStyle::None),("initial",ListStyle::Disc)] {
         let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();assert_eq!(styles[n].list_style,expected,"{name}");
@@ -30,7 +30,7 @@ fn predefined_marker_css_wide_keywords_replace_prior_values_and_variable_fallbac
 
 #[test]
 fn predefined_marker_variable_invalid_values_inherit_without_reviving_prior_declarations() {
-    let d=crate::html::parse("<style>#parent{list-style-type:circle}#invalid{--Marker:bogus;list-style-type:square;list-style-type:var(--Marker)}#missing{list-style-type:none;list-style-type:var(--absent)}#cycle{--a:var(--b);--b:var(--a);list-style-type:square;list-style-type:var(--a)}#wrong-case{--Marker:square;list-style-type:none;list-style-type:var(--marker)}#important{--Marker:bogus;list-style-type:var(--Marker)!important;list-style-type:square}</style><div id=parent><span id=invalid></span><span id=missing></span><span id=cycle></span><span id=wrong-case></span><span id=important></span></div>");
+    let d=crate::html::parse("<style>#parent{list-style-type:circle}#invalid{--Marker:1px;list-style-type:square;list-style-type:var(--Marker)}#missing{list-style-type:none;list-style-type:var(--absent)}#cycle{--a:var(--b);--b:var(--a);list-style-type:square;list-style-type:var(--a)}#wrong-case{--Marker:square;list-style-type:none;list-style-type:var(--marker)}#important{--Marker:1px;list-style-type:var(--Marker)!important;list-style-type:square}</style><div id=parent><span id=invalid></span><span id=missing></span><span id=cycle></span><span id=wrong-case></span><span id=important></span></div>");
     let styles=compute(&d,&HashMap::new());
     for name in ["invalid","missing","cycle","wrong-case","important"] {
         let n=(0..d.nodes.len()).find(|&n|d.attr(n,"id")==Some(name)).unwrap();

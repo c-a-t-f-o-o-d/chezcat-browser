@@ -95,6 +95,7 @@ impl ComputedPresentation {
             text_shadow::NAME=>return text_shadow::text(self.shadows.as_deref(),self.color),
             text_overflow::NAME=>return text_overflow::text(self.line_ends.as_deref()),
             "content"=>return Some(generated_content::content_text(self.content.as_deref())),
+            "list-style-type"=>return Some(self.list_style.text()),
             name if counters::property(name)=>return Some(counters::text(self.counters.as_deref(),name)),
             "quotes"=>return Some(generated_content::quotes_text(&self.quotes)),
             HANGING_PUNCTUATION=>return Some(self.hanging.text()),
@@ -109,7 +110,7 @@ impl ComputedPresentation {
 pub(crate) struct ComputedStyleUnavailable;
 
 #[derive(Clone)]
-pub(crate) struct ComputedPresentation {pub(super) content:generated_content::Own,pub(super) counters:counters::Own,pub(super) quotes:generated_content::Quotes,pub(super) font_choice:FontChoice,pub(super) font_settings:Option<Arc<FontSettings>>,pub(super) italic:bool,pub rtl:bool,pub(super) writing:Writing,pub(super) scope:DirectionScope,pub(super) align:Align,pub(super) align_end:Option<bool>,pub(super) align_last:LastAlign,pub(super) text_justify:TextJustify,pub(super) hanging:HangingPunctuation,pub(super) ruby:ruby::Ruby,pub(super) decoration:(Option<Arc<text_decoration::TextDecoration>>,text_decoration::Underlining),pub(super) emphasis:Option<Arc<text_emphasis::TextEmphasis>>,pub(super) shadows:text_shadow::Shadows,pub(super) line_ends:text_overflow::TextOverflow,pub(super) initial:initial_letter::InitialLetter,pub(super) math:MathStyle,pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub float:FloatSide,pub clear:FloatSide,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub(super) white_space_trim:SpaceTrim,pub(super) baseline:(vertical_align::BaselineSource,vertical_align::AlignmentBaseline,vertical_align::BaselineShift,vertical_align::AlignmentBaseline),pub overflow_wrap:OverflowWrap,pub word_break:WordBreak,pub line_break:LineBreak,pub hyphens:Hyphens,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
+pub(crate) struct ComputedPresentation {pub(super) content:generated_content::Own,pub(super) counters:counters::Own,pub(super) list_style:ListStyle,pub(super) quotes:generated_content::Quotes,pub(super) font_choice:FontChoice,pub(super) font_settings:Option<Arc<FontSettings>>,pub(super) italic:bool,pub rtl:bool,pub(super) writing:Writing,pub(super) scope:DirectionScope,pub(super) align:Align,pub(super) align_end:Option<bool>,pub(super) align_last:LastAlign,pub(super) text_justify:TextJustify,pub(super) hanging:HangingPunctuation,pub(super) ruby:ruby::Ruby,pub(super) decoration:(Option<Arc<text_decoration::TextDecoration>>,text_decoration::Underlining),pub(super) emphasis:Option<Arc<text_emphasis::TextEmphasis>>,pub(super) shadows:text_shadow::Shadows,pub(super) line_ends:text_overflow::TextOverflow,pub(super) initial:initial_letter::InitialLetter,pub(super) math:MathStyle,pub font_weight:u16,pub image_rendering:ImageRendering,pub text_indent:Option<TextIndent>,pub line_height:Option<LineHeight>,pub object_fit:ObjectFit,pub object_position:[Option<(f32,f32)>;2],pub display:&'static str,pub color:u32,pub visible:bool,pub skip_contents:bool,pub pointer_events:PointerEvents,pub float:FloatSide,pub clear:FloatSide,pub z_index:Option<Arc<z_index::Value>>,pub order:order::Value,pub white_space:WhiteSpace,pub(super) white_space_trim:SpaceTrim,pub(super) baseline:(vertical_align::BaselineSource,vertical_align::AlignmentBaseline,vertical_align::BaselineShift,vertical_align::AlignmentBaseline),pub overflow_wrap:OverflowWrap,pub word_break:WordBreak,pub line_break:LineBreak,pub hyphens:Hyphens,pub tab_size:Option<TabSize>,pub word_spacing:Option<f32>,pub letter_spacing:Option<f32>,pub justify_items:Justify,pub justify_self:Justify,pub scroll_margin:[Option<f32>;4],pub scroll_padding:[Option<(f32,f32)>;4]}
 pub(super) fn style_display(style: &Style) -> &'static str {
     match (style.display, style.display_alias) {
         (Display::Block | Display::Inline | Display::Table | Display::TableRowGroup, Some(alias)) if alias != "table-caption" => alias,
@@ -152,6 +153,8 @@ struct Snapshot {
     generated: Vec<generated_content::Generated>,
     /// The numbers of the list items that show one.
     ordinals: HashMap<usize, i32>,
+    /// The styles of the page for these numbers.
+    counter_styles: Arc<CounterStyles>,
     first_lines: first_line::FirstLines,
 }
 impl ComputedProperties {
@@ -197,6 +200,7 @@ impl ComputedProperties {
             first_letters: Vec::new(),
             generated: Vec::new(),
             ordinals: HashMap::new(),
+            counter_styles: Arc::default(),
             first_lines: first_line::FirstLines::default(),
         }), None)
     }
@@ -341,9 +345,9 @@ impl ComputedProperties {
     /// The boxes before and behind the content of elements. A layout that has
     /// them in its tree already finds none.
     pub(crate) fn generated(&self) -> &[generated_content::Generated] { if self.1.is_some() { &[] } else { &self.0.generated } }
-    pub(super) fn with_generated(mut self, generated: Vec<generated_content::Generated>, ordinals: HashMap<usize, i32>) -> Self {
+    pub(super) fn with_generated(mut self, generated: Vec<generated_content::Generated>, ordinals: HashMap<usize, i32>, counter_styles: Arc<CounterStyles>) -> Self {
         let own = Arc::get_mut(&mut self.0).expect("new computed snapshot is unique");
-        (own.generated, own.ordinals) = (generated, ordinals);
+        (own.generated, own.ordinals, own.counter_styles) = (generated, ordinals, counter_styles);
         self
     }
     /// The first lines that rules style.
@@ -364,6 +368,7 @@ impl ComputedProperties {
         Self(self.0.clone(), Some(Arc::new(Made { opacities, generated, lines })))
     }
     fn own(&self, node: usize) -> Option<&Style> { self.1.as_ref()?.generated.get(node.checked_sub(self.0.eligible.len())?)?.as_ref().map(|own| &*own.0) }
+    pub(crate) fn counter_styles(&self) -> &CounterStyles { &self.0.counter_styles }
     /// The number of a list item, or of a box that is one.
     pub(crate) fn ordinal(&self, node: usize) -> i32 {
         let boxed = || self.1.as_ref()?.generated.get(node.checked_sub(self.0.eligible.len())?)?.as_ref().map(|own| own.1);
