@@ -84,7 +84,6 @@ impl Engine<'_> {
         self.visits = checkpoint.visits;
         self.pending_separator = checkpoint.separator;
         self.last_inline_unforced = checkpoint.inline_unforced;
-        self.lists.clone_from(&checkpoint.lists);
         for item in items {
             (item.x, item.y, item.span) = (0, 0, None);
         }

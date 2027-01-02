@@ -381,7 +381,7 @@ enum ComputedProperty {
     Text(&'static str),
 }
 /// The names of such properties for scripts and in CSS, and what they mean.
-const TEXT_PROPERTIES: [(&str, &str, &str); 60] = [
+const TEXT_PROPERTIES: [(&str, &str, &str); 64] = [
     ("fontStyle", "font-style", "font-style"),
     ("fontWidth", "font-width", "font-width"),
     ("fontStretch", "font-stretch", "font-width"),
@@ -428,6 +428,10 @@ const TEXT_PROPERTIES: [(&str, &str, &str); 60] = [
     ("textDecorationSkipInk", "text-decoration-skip-ink", "text-decoration-skip-ink"),
     ("textOverflow", "text-overflow", "text-overflow"),
     ("content", "content", "content"),
+    ("contain", "contain", "contain"),
+    ("counterReset", "counter-reset", "counter-reset"),
+    ("counterIncrement", "counter-increment", "counter-increment"),
+    ("counterSet", "counter-set", "counter-set"),
     ("quotes", "quotes", "quotes"),
     ("textShadow", "text-shadow", "text-shadow"),
     ("textEmphasis", "text-emphasis", "text-emphasis"),

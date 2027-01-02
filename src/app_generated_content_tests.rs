@@ -128,6 +128,45 @@ fn a_moving_picture_in_a_box_moves() {
     });
 }
 
+/// Scripts change what is counted and read the three properties.
+#[test]
+fn counters_follow_the_changes_of_scripts() {
+    let wait = |app: &mut App, wanted: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            app.poll_native_page();
+            let Some(frame) = app.native_page_frame() else { std::thread::sleep(std::time::Duration::from_millis(1)); continue };
+            let mut runs: Vec<_> = frame.viewport.runs.iter().filter(|run| run.text.ends_with('.')).map(|run| (run.y, run.x, run.text.clone())).collect();
+            runs.sort();
+            let found = format!("{} {}", frame.title, runs.into_iter().map(|run| run.2).collect::<Vec<_>>().join(" "));
+            if found == wanted { return; }
+            assert!(std::time::Instant::now() < end, "{found} / {wanted}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    window("<style>h2{counter-increment:h;font-size:16px}h2::before{content:counters(h,'-') '.'}</style><div id=d><h2 id=a>a</h2><h2 id=b>b</h2></div><ol id=l><li>x</li><li id=i>y</li></ol>", "
+        var step=0,l=by('l'),d=by('d'),now=function(name){return getComputedStyle(d)[name]};
+        var steps=[
+            function(){l.reversed=true;return 'reversed'},
+            function(){l.start=8;return 'start'},
+            function(){by('i').value=40;return 'value'},
+            function(){l.reversed=false;l.removeAttribute('start');l.appendChild(document.createElement('li')).textContent='z';return 'item'},
+            function(){d.style.counterReset='h 3';return d.style.counterReset+','+now('counterReset')+','+now('counter-increment')},
+            function(){d.style.counterReset='h 1 2';d.style.setProperty('counter-set','h');return d.style.cssText+now('counterSet')},
+            function(){by('a').style.display='none';return 'hidden'},
+            function(){d.style.cssText='counter-reset: reversed(h)';by('b').style.counterIncrement='h -4';return now('counterReset')+','+CSS.supports('counter-set','a 1')+CSS.supports('counter-set','1')},
+            function(){d.style.contain='style';d.style.counterReset='';return d.style.cssText+now('contain')+CSS.supports('contain','layout')}];
+        document.addEventListener('keydown',function(){document.title=steps[step++]()});", |app| {
+        let key = |app: &mut App| app.key_event(crate::scripting::KeyboardInput { down: true, key: "a".into(), code: "KeyA".into(), key_code: 65, ..Default::default() });
+        wait(app, "ready 1. 2. 1. 2.");
+        for wanted in ["reversed 1. 2. 2. 1.", "start 1. 2. 8. 7.", "value 1. 2. 8. 40.", "item 1. 2. 1. 40. 41.", "h 3,h 3,none 4. 5. 1. 40. 41.",
+            "counter-reset: h 3; counter-set: h;h 0 1. 2. 1. 40. 41.", "hidden 1. 1. 40. 41.", "reversed(h),truefalse 4. 1. 40. 41.", "contain: style;stylefalse -4. 1. 40. 41."] {
+            key(app);
+            wait(app, wanted);
+        }
+    });
+}
+
 /// Boxes that show the same file wait for one answer, and others for theirs.
 #[test]
 fn one_file_serves_all_boxes_that_wait_for_it() {
