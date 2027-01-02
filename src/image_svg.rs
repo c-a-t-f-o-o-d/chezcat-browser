@@ -906,7 +906,15 @@ fn declared(style:&mut Style,parent:&Style,key:&str,value:Option<&str>,viewport:
     style_property(style,parent,key,value.ok_or("SVG computed paint is unavailable.")?,viewport).map(|_|())
 }
 
-fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,outer:bool,context:Option<&ComputedValues>,origin:Option<&ComputedValues>)->ImageResult<Style> {
+/// The place of an element of a file among its siblings.
+fn place(nodes: &[Node], index: usize) -> crate::css::tree_counting::Place {
+    let siblings = nodes.get(index).and_then(|node| node.parent).map_or(&[][..], |parent| &nodes[parent].children);
+    let at = siblings.iter().position(|&one| one == index).unwrap_or(0);
+    let number = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    crate::css::tree_counting::Place { index: number(at + 1), count: number(siblings.len().max(1)) }
+}
+
+fn computed(place:&dyn Fn()->crate::css::tree_counting::Place,node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,outer:bool,context:Option<&ComputedValues>,origin:Option<&ComputedValues>)->ImageResult<Style> {
     // The inline document's typed cascade has already applied hints, matched
     // rules, variables and priority. Do not replay lower-priority raw values.
     let supplied = |key: &str| context.is_some_and(|c| {
@@ -959,7 +967,10 @@ fn computed(node:&Node,parent:&Style,rules:&[stylesheet::Block],viewport:Point,o
     }
     let variables = style.variables.clone();
     let used = |value: &'_ str| -> String {
-        if context.is_none() { stylesheet::substituted(value, &variables).into_owned() } else { value.to_owned() }
+        if context.is_some() { return value.to_owned(); }
+        let value = stylesheet::substituted(value, &variables);
+        if !crate::css::tree_counting::contains(&value) { return value.into_owned(); }
+        crate::css::tree_counting::counted(&value, place()).unwrap_or_else(|| value.into_owned())
     };
     if let Some(context)=context {style.font_size=context.font;style.root_font_size=context.root_font;style.window=context.window;style.letters=context.letters;}
     // Font-relative lengths need this element's final font size.
@@ -2448,7 +2459,7 @@ impl Renderer<'_> {
             + 1;
         self.work.tick(cost.checked_mul(4).ok_or("SVG style work overflow.")?)?;
         let origin=self.nodes[index].parent;
-        let mut style = computed(&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.as_ref().and_then(|values|values[index]),
+        let mut style = computed(&||place(&self.nodes,index),&self.nodes[index], parent, &self.rules[index], self.viewport,index==0,self.geometry.as_ref().and_then(|values|values[index]),
             origin.and_then(|parent|self.geometry.as_ref().and_then(|values|values[parent])))?;
         for (key, value) in self.frame.values.get(&index).into_iter().flatten() {
             // A value with an error leaves the property as it is.
@@ -3045,7 +3056,7 @@ fn measured(root: &Node, style: &Style, used: Option<(f64, f64)>) -> ImageResult
 /// Media queries see the size that the image has without its style sheets.
 fn surroundings(root: &Node, used: Option<(f64, f64)>, context: Option<&ComputedValues>) -> ImageResult<crate::css::MediaEnvironment> {
     let fallback = parse_view_box(root)?.filter(|[_, _, width, height]| *width > 0. && *height > 0.).map_or((300., 150.), |[_, _, width, height]| (width, height));
-    let plain = computed(root, &Style { window: Some(fallback), ..Style::default() }, &[], fallback, true, context, None)?;
+    let plain = computed(&||place(&[],0),root, &Style { window: Some(fallback), ..Style::default() }, &[], fallback, true, context, None)?;
     let (width, height) = measured(root, &plain, used)?;
     Ok(crate::css::MediaEnvironment { width, height, hover: crate::css::Hover::None })
 }
@@ -3135,7 +3146,7 @@ fn prepare<'a>(
     let rules = stylesheet::matched(&nodes, surroundings(root, used, context)?, &mut work)?;
     selector::drop_foreign(&mut nodes);
     let root = &nodes[0];
-    let root_style = computed(root, &target.initial(fallback), &rules[0], fallback, true, context, None)?;
+    let root_style = computed(&||place(&nodes,0),root, &target.initial(fallback), &rules[0], fallback, true, context, None)?;
     if let Some(own) = target.own { own.set(own_size(root, &root_style)?); }
     let (width, height) = match target.glyph {
         // The square of the font size is the window of a glyph.

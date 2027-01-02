@@ -483,6 +483,11 @@ pub(crate) const SUBSTITUTED: [&str; 2] = ["var", "env"];
 /// Whether another text comes into this one before it has a meaning.
 /// https://www.w3.org/TR/css-values-5/#substitution
 pub(crate) fn substituted(text: &str) -> bool {
+    replaced(text) || super::tree_counting::counts(text)
+}
+/// The same for `var()` and `env()`, which can bring any text. A number of
+/// siblings is a number in every place.
+pub(crate) fn replaced(text: &str) -> bool {
     text.contains('(') && one_function(text, 0, &SUBSTITUTED).is_some()
 }
 /// The one name in a text, if there is nothing else but space around it.

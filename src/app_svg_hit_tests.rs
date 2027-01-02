@@ -97,6 +97,15 @@ fn svg_hits_apply_every_pointer_events_value() {
     let specified = |value| crate::css::specified_interaction_value("pointer-events", value);
     assert_eq!(specified("visiblePainted").as_deref(), Some("visiblepainted"));
     assert_eq!((specified("visiblePaint"), specified("fill stroke")), (None, None));
+    // Pictures and foreign content have no fill or stroke, but they can be hidden.
+    let gif = "data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs=";
+    for (value, hidden, shown) in [("auto", false, true), ("visible", false, true), ("visibleFill", false, true), ("painted", true, true), ("fill", true, true), ("stroke", true, true), ("all", true, true), ("none", false, false)] {
+        for (visibility, hit) in [("hidden", hidden), ("visible", shown)] {
+            for shape in [format!("<image id=a x=20 y=20 width=60 height=60 href='{gif}' />"), "<foreignObject id=a x=20 y=20 width=60 height=60></foreignObject>".into()] {
+                check(&format!("#a{{pointer-events:{value};visibility:{visibility}}}"), &shape, &[(50, 50, if hit { "a" } else { "svg" }), (10, 50, "svg")]);
+            }
+        }
+    }
     // The perimeter of a wide stroke lies half outside of the shape.
     check("#a{pointer-events:stroke}", &shape("stroke-width=10"), &[(16, 50, "a"), (24, 50, "a"), (26, 50, "svg"), (14, 50, "svg")]);
     // The box of a group covers the space between its shapes.

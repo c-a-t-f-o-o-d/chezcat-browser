@@ -468,7 +468,7 @@ fn boxed(item: &Style) -> bool { item.marker_inside() || item.shadows.is_some() 
 /// What is known on the way through the document.
 struct Making<'m> {
     /// Elements that share their style and their rules share these styles.
-    known: HashMap<(*const Style, Side, &'m Rules), Arc<Style>>,
+    known: HashMap<(*const Style, Side, &'m Rules, Option<tree_counting::Place>), Arc<Style>>,
     walk: counters::Walk,
     /// How many quotations are open.
     depth: usize,
@@ -547,7 +547,7 @@ impl Sources<'_, '_> {
     /// The style of a box whose parent has the style `parent`.
     #[allow(clippy::too_many_arguments)]
     fn made_style<'m>(&self, node: usize, side: Side, parent: &Arc<Style>, rules: &'m Rules, making: &mut Making<'m>, budget: &mut custom_properties::Budget, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Arc<Style>, String> {
-        let key = (Arc::as_ptr(parent), side, rules);
+        let key = (Arc::as_ptr(parent), side, rules, self.variables[node].place);
         if let Some(style) = making.known.get(&key) { return Ok(style.clone()); }
         charge(rules.iter().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>().saturating_mul(8).saturating_add(64))?;
         let style = Arc::new(self.box_style(&Asked { block: node, rules: rules.clone() }, side, parent, budget));

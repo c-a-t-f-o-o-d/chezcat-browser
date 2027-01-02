@@ -370,9 +370,12 @@ fn set(style: &mut Style, parent: &Style, key: &str, value: &str) -> ImageResult
         }),
         "glyph-orientation-vertical" => assign!(orientation, match lower.as_str() {
             "auto" => Some(Orientation::Mixed),
-            "0" | "0deg" => Some(Orientation::Upright),
-            "90" | "90deg" => Some(Orientation::Sideways),
-            _ => None,
+            // A number without a unit is one of degrees.
+            value => match presentation::number(value).ok().flatten().or_else(|| transforms::angle(value, units).map(f64::to_degrees)) {
+                Some(0.) => Some(Orientation::Upright),
+                Some(angle) if (angle - 90.).abs() < 1e-9 => Some(Orientation::Sideways),
+                _ => None,
+            },
         }),
         "unicode-bidi" => assign!(order, match lower.as_str() {
             "normal" => Some(Order::Normal),

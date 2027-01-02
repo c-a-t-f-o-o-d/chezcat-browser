@@ -21,6 +21,8 @@ pub(super) struct Inputs<'a> {
     padding: Option<&'a str>,
     /// Whether SVG content inside the element needs its paint values.
     painted: bool,
+    /// The place among the siblings, where the page has values that use it.
+    place: Option<tree_counting::Place>,
 }
 
 struct Entry<'a> {
@@ -67,7 +69,7 @@ impl<'a> Shared<'a> {
     }
 
     /// The inputs of an element, or None if it can depend on anything else.
-    pub(super) fn inputs(&self, doc: &'a Document, parents: &[Option<usize>], node: usize, painted: bool) -> Option<Inputs<'a>> {
+    pub(super) fn inputs(&self, doc: &'a Document, parents: &[Option<usize>], node: usize, painted: bool, place: Option<tree_counting::Place>) -> Option<Inputs<'a>> {
         #[cfg(test)]
         if tests::off() { return None; }
         let NodeKind::Element { tag, attrs, .. } = &doc.nodes[node].kind else { return None };
@@ -85,7 +87,7 @@ impl<'a> Shared<'a> {
                 .find(|&at| matches!(&doc.nodes[at].kind, NodeKind::Element { tag, .. } if tag == "table"));
             padding = table.and_then(|table| doc.attr(table, "cellpadding"));
         }
-        Some(Inputs { parent: self.origin(parents[node]), tag, link: doc.attr(node, "href").is_some(), padding, painted })
+        Some(Inputs { parent: self.origin(parents[node]), tag, link: doc.attr(node, "href").is_some(), padding, painted, place })
     }
 
     fn key(inputs: &Inputs<'_>, matched: &[Match]) -> u64 {

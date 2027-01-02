@@ -64,7 +64,11 @@ impl Budget {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Variables { layer: Option<Arc<Layer>>, blocked: bool }
+pub(super) struct Variables {
+    layer: Option<Arc<Layer>>, blocked: bool,
+    /// The place of the element among its siblings, if the page asks for it.
+    pub(super) place: Option<tree_counting::Place>,
+}
 
 // A parent's values are already computed. A child can shadow them, but can
 // never change their substitutions or introduce a cycle back into the parent.
@@ -139,10 +143,10 @@ fn references<'a>(text: &'a str, out: &mut Vec<Cow<'a, str>>, depth: usize, budg
 pub(super) fn valid_syntax(text: &str) -> bool {
     (may_use(text) || text.len() <= MAX_OUTPUT && syntax::whole(text)) && references(text,&mut Vec::new(),0,&mut Budget::default()).is_ok()
 }
-/// Whether a value has a use of a custom property or of a variable of the
-/// window, so that its meaning is only known when it is computed.
+/// Whether a value has a use of a custom property, of a variable of the
+/// window or of a number of siblings, so that its meaning is only known when it is computed.
 pub(super) fn has_var(text: &str) -> bool {
-    may_use(text) && parts(text,&mut Budget::default()).is_ok_and(|parts|parts.iter().any(|p|!matches!(p,Part::Text(_))))
+    tree_counting::counts(text) || may_use(text) && parts(text,&mut Budget::default()).is_ok_and(|parts|parts.iter().any(|p|!matches!(p,Part::Text(_))))
 }
 
 impl Variables {
@@ -271,16 +275,21 @@ impl Variables {
             depth = 1;
             None
         };
-        Ok((Self {layer:Some(Arc::new(Layer { values, inherited, depth })), blocked:false}, back))
+        Ok((Self {layer:Some(Arc::new(Layer { values, inherited, depth })), blocked:false, place:parent.place}, back))
     }
     pub(super) fn substitute(&self,text:&str,budget:&mut Budget)->Result<Option<String>,()> {
         if self.blocked { return Err(()); }
         let value = expand(text,budget,&mut |name,budget|self.lookup(name,Some(budget)))?;
         // The sign between two joined words is a comment. Words with escapes are
         // written out as in other declarations.
-        Ok(value.map(|value| {
+        Ok(value.and_then(|value| {
             let value = if value.contains("/*") { without_comments(&value) } else { value };
-            if value.contains('\\') { syntax::plain(&value).into_owned() } else { value }
+            let value = if value.contains('\\') { syntax::plain(&value).into_owned() } else { value };
+            match self.place {
+                // The functions in a custom property are still words there.
+                Some(place) if tree_counting::contains(&value) => tree_counting::counted(&value, place),
+                _ => Some(value),
+            }
         }))
     }
 }
