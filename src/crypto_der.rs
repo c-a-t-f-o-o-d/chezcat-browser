@@ -344,6 +344,7 @@ pub fn encode_open_value(selected: OpenValueSchema, value: &[u8])
 const INSTANCE_OF_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 8 };
 const INSTANCE_VALUE_TAG: Tag = Tag { class: TagClass::ContextSpecific, constructed: true, number: 0 };
 pub const MAX_INSTANCE_BINDINGS: usize = 256;
+pub const MAX_INSTANCE_CONSTRAINT_SETS: usize = 128;
 
 /// One resolved TYPE-IDENTIFIER object. `oid_der` is the object's complete
 /// canonical OBJECT IDENTIFIER encoding; `value_schema` validates its &Type.
@@ -450,6 +451,59 @@ pub fn encode_instance_of(oid_der: &[u8], value: &[u8], schema: &InstanceOfSchem
     contents.extend_from_slice(oid_der);
     contents.extend_from_slice(&explicit);
     encode(INSTANCE_OF_TAG, &contents).map_err(instance_error)
+}
+
+/// Apply every already-instantiated simple table constraint to the same
+/// declared TYPE-IDENTIFIER object. An extensible table may omit that object;
+/// the separate actual binding still has to validate its whole typed value.
+fn instance_constraints(
+    oid_der: &[u8], value: Tlv<'_>, actual: &InstanceBinding<'_>,
+    constraints: &[InstanceOfSchema<'_>],
+) -> Result<(), InstanceOfError> {
+    if constraints.len() > MAX_INSTANCE_CONSTRAINT_SETS {
+        return Err(InstanceOfError::InvalidDescriptor("Too many INSTANCE OF table constraints.".into()));
+    }
+    for constraint in constraints {
+        if !constraint.constrained {
+            return Err(InstanceOfError::InvalidDescriptor("INSTANCE OF table constraint is not marked constrained.".into()));
+        }
+        match instance_binding(constraint, oid_der)? {
+            Some(selected) => {
+                if selected.tag != actual.value_schema.tag {
+                    return Err(InstanceOfError::InvalidDescriptor("Conflicting TYPE-IDENTIFIER object type.".into()));
+                }
+                decode_open_value(value.full, selected).map_err(|_| InstanceOfError::Constraint)?;
+            }
+            None if !constraint.extensible => return Err(InstanceOfError::Constraint),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Decode a candidate INSTANCE OF with a declared actual object and all its
+/// applicable table constraints. This does not choose the consuming schema.
+pub fn decode_instance_of_with_constraints<'a>(
+    input: &'a [u8], actual: &InstanceBinding<'_>,
+    constraints: &[InstanceOfSchema<'_>],
+) -> Result<(&'a [u8], Tlv<'a>), InstanceOfError> {
+    let objects = [*actual];
+    let schema = InstanceOfSchema { bindings: &objects, constrained: false, extensible: false };
+    let (oid_der, value) = decode_instance_of(input, &schema)?;
+    instance_constraints(oid_der, value, actual, constraints)?;
+    Ok((oid_der, value))
+}
+
+/// Encode only a complete actual value that satisfies every applicable table.
+pub fn encode_instance_of_with_constraints(
+    oid_der: &[u8], value: &[u8], actual: &InstanceBinding<'_>,
+    constraints: &[InstanceOfSchema<'_>],
+) -> Result<Vec<u8>, InstanceOfError> {
+    let objects = [*actual];
+    let schema = InstanceOfSchema { bindings: &objects, constrained: false, extensible: false };
+    let encoded = encode_instance_of(oid_der, value, &schema)?;
+    decode_instance_of_with_constraints(&encoded, actual, constraints)?;
+    Ok(encoded)
 }
 
 const EMBEDDED_PDV_TAG: Tag = Tag { class: TagClass::Universal, constructed: true, number: 11 };
@@ -9710,6 +9764,66 @@ mod tests {
         assert_eq!(encode_instance_of(&[6, 2, 0x2a, 4], &[2, 1, 0], &extension).unwrap_err(), InstanceOfError::UnresolvedBinding);
         let duplicate = InstanceOfSchema { bindings: &[objects[0], objects[0]], constrained: true, extensible: false };
         assert!(matches!(decode_instance_of(&unknown, &duplicate), Err(InstanceOfError::InvalidDescriptor(_))));
+    }
+
+    #[test]
+    fn instance_of_applies_every_table_to_the_same_actual_value() {
+        let oid = [6, 2, 0x2a, 3];
+        let actual = InstanceBinding { oid_der: &oid,
+            value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: instance_zero } };
+        let general = InstanceBinding { oid_der: &oid,
+            value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: integer_component } };
+        let zero = [actual];
+        let any_integer = [general];
+        let tables = [
+            InstanceOfSchema { bindings: &zero, constrained: true, extensible: false },
+            InstanceOfSchema { bindings: &any_integer, constrained: true, extensible: false },
+        ];
+        let encoded = encode_instance_of_with_constraints(&oid, &[2, 1, 0], &actual, &tables).unwrap();
+        assert_eq!(encoded, [0x28, 9, 6, 2, 0x2a, 3, 0xa0, 3, 2, 1, 0]);
+        let (read_oid, value) = decode_instance_of_with_constraints(&encoded, &actual, &tables).unwrap();
+        assert_eq!(read_oid, oid);
+        assert_eq!(value.full, [2, 1, 0]);
+
+        let requires_one = [InstanceBinding { oid_der: &oid,
+            value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: instance_one } }];
+        let conflicting_value = [tables[0].bindings, &requires_one[..]];
+        let all = conflicting_value.map(|bindings|
+            InstanceOfSchema { bindings, constrained: true, extensible: false });
+        assert_eq!(encode_instance_of_with_constraints(&oid, &[2, 1, 0], &actual, &all).unwrap_err(),
+                   InstanceOfError::Constraint);
+        assert_eq!(decode_instance_of_with_constraints(&encoded, &actual, &all).unwrap_err(),
+                   InstanceOfError::Constraint);
+    }
+
+    #[test]
+    fn instance_of_table_extension_and_descriptor_conflicts_stay_distinct() {
+        let oid = [6, 2, 0x2a, 3];
+        let other_oid = [6, 2, 0x2a, 4];
+        let actual = InstanceBinding { oid_der: &oid,
+            value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: instance_zero } };
+        let other = [InstanceBinding { oid_der: &other_oid,
+            value_schema: OpenValueSchema { tag: INTEGER_TAG, validate: instance_zero } }];
+        let absent = [InstanceOfSchema { bindings: &other, constrained: true, extensible: false }];
+        assert_eq!(encode_instance_of_with_constraints(&oid, &[2, 1, 0], &actual, &absent).unwrap_err(),
+                   InstanceOfError::Constraint);
+        let extension = [InstanceOfSchema { bindings: &other, constrained: true, extensible: true }];
+        let encoded = encode_instance_of_with_constraints(&oid, &[2, 1, 0], &actual, &extension).unwrap();
+        assert_eq!(decode_instance_of_with_constraints(&encoded, &actual, &extension).unwrap().1.full,
+                   [2, 1, 0]);
+
+        let wrong_type = [InstanceBinding { oid_der: &oid,
+            value_schema: OpenValueSchema { tag: OCTET_STRING_TAG, validate: selected_open_octets_abc } }];
+        let conflicting = [InstanceOfSchema { bindings: &wrong_type, constrained: true, extensible: false }];
+        assert!(matches!(decode_instance_of_with_constraints(&encoded, &actual, &conflicting),
+                         Err(InstanceOfError::InvalidDescriptor(_))));
+        let unstated = [InstanceOfSchema { bindings: &other, constrained: false, extensible: false }];
+        assert!(matches!(decode_instance_of_with_constraints(&encoded, &actual, &unstated),
+                         Err(InstanceOfError::InvalidDescriptor(_))));
+        let too_many: Vec<_> = (0..=MAX_INSTANCE_CONSTRAINT_SETS).map(|_|
+            InstanceOfSchema { bindings: &other[..], constrained: true, extensible: true }).collect();
+        assert!(matches!(decode_instance_of_with_constraints(&encoded, &actual, &too_many),
+                         Err(InstanceOfError::InvalidDescriptor(_))));
     }
 
     fn embedded_selected_payload(bytes: &[u8]) -> Result<(), String> {
