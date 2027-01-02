@@ -2632,6 +2632,8 @@ pub enum TeletexInitialCharacter {
     Ir165Katakana(u8),
     /// One assigned Greek cell of ISO-IR 165 row 6.
     Ir165Greek(u8),
+    /// One assigned Cyrillic cell of ISO-IR 165 row 7.
+    Ir165Cyrillic(u8),
     /// One assigned ISO-IR 150 Greek primary G0 graphic.
     Ir150(u8),
     /// One assigned ISO-IR 126 Greek right-hand G1 graphic.
@@ -2820,6 +2822,11 @@ fn ir165_greek_cell(byte: u8) -> bool {
     (0x21..=0x38).contains(&byte) || (0x41..=0x58).contains(&byte)
 }
 
+/// ISO-IR 165 code-table pages 4-7: row 7 assigns 33 uppercase and 33 lowercase Cyrillic cells.
+fn ir165_cyrillic_cell(byte: u8) -> bool {
+    (0x21..=0x41).contains(&byte) || (0x51..=0x71).contains(&byte)
+}
+
 /// JIS X 0208-1983 / ISO-IR 87: row 6 has 24 uppercase and 24 lowercase Greek cells.
 fn ir87_greek_cell(byte: u8) -> bool {
     (0x21..=0x38).contains(&byte) || (0x41..=0x58).contains(&byte)
@@ -2982,6 +2989,7 @@ fn validate_teletex_underlines(
             TeletexInitialCharacter::Ir165Hiragana(_) |
             TeletexInitialCharacter::Ir165Katakana(_) |
             TeletexInitialCharacter::Ir165Greek(_) |
+            TeletexInitialCharacter::Ir165Cyrillic(_) |
             TeletexInitialCharacter::Ir150(_) |
             TeletexInitialCharacter::Ir126(_) |
             TeletexInitialCharacter::Ir144(_) |
@@ -3137,7 +3145,8 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Ir168 { .. } => Some(168),
             TeletexInitialCharacter::Ir165Hiragana(_) |
             TeletexInitialCharacter::Ir165Katakana(_) |
-            TeletexInitialCharacter::Ir165Greek(_) => Some(165),
+            TeletexInitialCharacter::Ir165Greek(_) |
+            TeletexInitialCharacter::Ir165Cyrillic(_) => Some(165),
             TeletexInitialCharacter::Ir150(_) => Some(150),
             TeletexInitialCharacter::Ir102(_) |
             TeletexInitialCharacter::Ir102NonSpacingUnderline => Some(102),
@@ -3305,7 +3314,8 @@ pub fn encode_teletex_initial_candidate(
         }
         if let TeletexInitialCharacter::Ir165Hiragana(cell) |
                TeletexInitialCharacter::Ir165Katakana(cell) |
-               TeletexInitialCharacter::Ir165Greek(cell) = character {
+               TeletexInitialCharacter::Ir165Greek(cell) |
+               TeletexInitialCharacter::Ir165Cyrillic(cell) = character {
             let row = if matches!(character, TeletexInitialCharacter::Ir165Hiragana(_)) {
                 if !ir165_hiragana_cell(*cell) {
                     return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 165 Hiragana cell.".into()));
@@ -3316,11 +3326,16 @@ pub fn encode_teletex_initial_candidate(
                     return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 165 Katakana cell.".into()));
                 }
                 0x25
-            } else {
+            } else if matches!(character, TeletexInitialCharacter::Ir165Greek(_)) {
                 if !ir165_greek_cell(*cell) {
                     return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 165 Greek cell.".into()));
                 }
                 0x26
+            } else {
+                if !ir165_cyrillic_cell(*cell) {
+                    return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 165 Cyrillic cell.".into()));
+                }
+                0x27
             };
             if contents.len().checked_add(2).filter(|&n| n <= MAX_VALUE_BYTES).is_none() {
                 return Err(TeletexInitialError::Invalid("TeletexString value limit exceeded.".into()));
@@ -3345,7 +3360,8 @@ pub fn encode_teletex_initial_candidate(
             TeletexInitialCharacter::Ir168 { .. } => unreachable!(),
             TeletexInitialCharacter::Ir165Hiragana(_) |
             TeletexInitialCharacter::Ir165Katakana(_) |
-            TeletexInitialCharacter::Ir165Greek(_) => unreachable!(),
+            TeletexInitialCharacter::Ir165Greek(_) |
+            TeletexInitialCharacter::Ir165Cyrillic(_) => unreachable!(),
             TeletexInitialCharacter::Ir150(byte) => *byte,
             TeletexInitialCharacter::Ir126(byte) => *byte,
             TeletexInitialCharacter::Ir144(byte) => *byte,
@@ -3510,6 +3526,7 @@ pub fn teletex_initial_candidate_value(
                 0x24 if ir165_hiragana_cell(cell) => TeletexInitialCharacter::Ir165Hiragana(cell),
                 0x25 if ir165_katakana_cell(cell) => TeletexInitialCharacter::Ir165Katakana(cell),
                 0x26 if ir165_greek_cell(cell) => TeletexInitialCharacter::Ir165Greek(cell),
+                0x27 if ir165_cyrillic_cell(cell) => TeletexInitialCharacter::Ir165Cyrillic(cell),
                 _ => return Err(TeletexInitialError::Invalid("Unassigned ISO-IR 165 graphic.".into())),
             };
             index += 1;
@@ -3555,6 +3572,7 @@ pub fn teletex_initial_candidate_value(
                                                 TeletexInitialCharacter::Ir165Hiragana(_) |
                                                 TeletexInitialCharacter::Ir165Katakana(_) |
                                                 TeletexInitialCharacter::Ir165Greek(_) |
+                                                TeletexInitialCharacter::Ir165Cyrillic(_) |
                                            TeletexInitialCharacter::Ir102(_) |
                                            TeletexInitialCharacter::Ir102NonSpacingUnderline);
         let g2_graphic = matches!(character, TeletexInitialCharacter::Ir103(_) |
@@ -5871,7 +5889,7 @@ mod tests {
         }
         for body in [
             &[0x1b, 0x24, 0x28, 0x45, 0x26][..],
-            &[0x1b, 0x24, 0x28, 0x45, 0x27, 0x21][..],
+            &[0x1b, 0x24, 0x28, 0x45, 0x28, 0x21][..],
             &[0x1b, 0x24, 0x28, 0x45, 0x26, 0x21,
               0x1b, 0x24, 0x28, 0x45, 0x26, 0x22][..],
         ] {
@@ -5879,6 +5897,54 @@ mod tests {
             frame.extend_from_slice(body);
             assert!(decode_teletex_initial_candidate(&frame).is_err(),
                     "admitted invalid ISO-IR 165 Greek transfer {body:?}");
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir165_cyrillic_row() {
+        // ISO-IR 165 pages 4-7: row 7 has two runs of 33 Cyrillic cells.
+        for cell in (0x21..=0x41).chain(0x51..=0x71) {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir165Cyrillic(cell),
+            ] };
+            let frame = [0x14, 6, 0x1b, 0x24, 0x28, 0x45, 0x27, cell];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir165Greek(0x21),
+            TeletexInitialCharacter::Ir165Cyrillic(0x71),
+            TeletexInitialCharacter::Ir87Cyrillic(0x71),
+            TeletexInitialCharacter::Ir165Cyrillic(0x21),
+        ] };
+        let frame = [0x14, 19,
+                     0x1b, 0x24, 0x28, 0x45, 0x26, 0x21, 0x27, 0x71,
+                     0x1b, 0x24, 0x42, 0x27, 0x71,
+                     0x1b, 0x24, 0x28, 0x45, 0x27, 0x21];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_invalid_ir165_cyrillic_transfer() {
+        for cell in [0x20, 0x42, 0x50, 0x72, 0x7e] {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir165Cyrillic(cell),
+            ] };
+            assert!(encode_teletex_initial_candidate(&value).is_err());
+            let frame = [0x14, 6, 0x1b, 0x24, 0x28, 0x45, 0x27, cell];
+            assert!(decode_teletex_initial_candidate(&frame).is_err());
+        }
+        for body in [
+            &[0x1b, 0x24, 0x28, 0x45, 0x27][..],
+            &[0x1b, 0x24, 0x28, 0x45, 0x28, 0x21][..],
+            &[0x1b, 0x24, 0x28, 0x45, 0x27, 0x21,
+              0x1b, 0x24, 0x28, 0x45, 0x27, 0x22][..],
+        ] {
+            let mut frame = vec![0x14, body.len() as u8];
+            frame.extend_from_slice(body);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(),
+                    "admitted invalid ISO-IR 165 Cyrillic transfer {body:?}");
         }
     }
 
