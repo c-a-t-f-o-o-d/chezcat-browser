@@ -77,6 +77,10 @@ table! {
     "text-transform" YES {to, from => (to.0.math.auto, to.0.math.transform) = (from.0.math.auto, from.0.math.transform)};
     "text-overflow" NO (line_ends);
     "content" NO (content);
+    "contain" NO {to, from => counters::take(&mut to.0.counters, from.0.counters.as_deref(), "contain")};
+    "counter-reset" NO {to, from => counters::take(&mut to.0.counters, from.0.counters.as_deref(), "counter-reset")};
+    "counter-increment" NO {to, from => counters::take(&mut to.0.counters, from.0.counters.as_deref(), "counter-increment")};
+    "counter-set" NO {to, from => counters::take(&mut to.0.counters, from.0.counters.as_deref(), "counter-set")};
     "quotes" YES (quotes);
     "text-shadow" YES {to, from => to.0.shadows = from.0.shadows.clone()};
     "text-decoration-line" NO {to, from => text_decoration::take(&mut to.0.decoration, from.0.decoration.as_deref(), "text-decoration-line")};

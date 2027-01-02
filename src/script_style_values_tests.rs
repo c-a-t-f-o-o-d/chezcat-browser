@@ -89,6 +89,8 @@ fn no_property_takes_a_value_that_none_has() {
     let names: Vec<String> = script_inline_style::PROPERTIES.iter().map(|name| format!("'{name}'")).collect();
     run("<body><p id=p>", &format!("var names=[{}],taken=[];", names.join(",")).chars().chain(r#"
 names.forEach(function(name){['%%','1px 2px 3px 4px 5px 6px','nonsense 7','1px,,2px'].forEach(function(value){
+    // Every name is one of a counter.
+    if(name.indexOf('counter-')===0&&value==='nonsense 7')return;
     // Six lengths are six columns.
     if(name==='grid-template-columns'&&value[0]==='1'&&value[3]===' ')return;
     p.removeAttribute('style');style.setProperty(name,value);

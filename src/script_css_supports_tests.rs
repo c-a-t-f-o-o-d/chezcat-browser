@@ -54,7 +54,7 @@ all(true,[['text-decoration','line-through'],['text-decoration','underline dotte
 #[test]
 fn no_property_takes_a_value_that_makes_no_sense() {
     let (mut doc, mut forms, mut page) = page("<body><p>");
-    for (value, taken) in [("nonsense", &["font-family"][..]), ("1px nonsense", &["font"]), ("1px,2px", &[]), ("1px 2px 3px 4px 5px", &["grid-template-columns"]), ("-3px nonsense", &[]), ("@x", &[]), ("#", &[]), ("", &[])] {
+    for (value, taken) in [("nonsense", &["counter-increment", "counter-reset", "counter-set", "font-family"][..]), ("1px nonsense", &["font"]), ("1px,2px", &[]), ("1px 2px 3px 4px 5px", &["grid-template-columns"]), ("-3px nonsense", &[]), ("@x", &[]), ("#", &[]), ("", &[])] {
         let names = format!("[{}]", script_inline_style::PROPERTIES.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(","));
         let outcome = page.console_eval(&mut doc, &mut forms, &format!("document.title={names}.filter(function(name){{return CSS.supports(name,'{value}');}}).join(' ')"));
         assert_eq!((outcome.errors, doc.title.as_str()), (0, taken.join(" ").as_str()), "{value}");

@@ -28,7 +28,6 @@ struct OpenBlock {
     specified_height: Option<i32>,
     drawing: Drawing,
     marker: std::ops::Range<usize>,
-    list: bool,
     atom_start: usize,
     first_box: usize,
     first_line_completion: usize,
@@ -254,32 +253,8 @@ impl Engine<'_> {
         self.flow.floats = if geometry.own { self.floats.len() } else { previous.floats };
         self.flow.waiting = if previous.top.is_none() { previous.waiting } else { self.waiting.len() };
         if let Some(id) = self.anchor_label(index) { self.anchor(index, id, y); }
-        let list = matches!(tag.as_str(), "ul" | "ol");
-        if list {
-            let start = self
-                .doc
-                .attr(index, "start")
-                .and_then(|value| value.parse::<i32>().ok())
-                .unwrap_or(1)
-                .clamp(-1_000_000, 1_000_000);
-            self.lists.push(start);
-        }
         let marker = if style.list_item() {
-            let count = if let Some(counter) = self.lists.last_mut() {
-                if let Some(value) = self
-                    .doc
-                    .attr(index, "value")
-                    .filter(|_| tag == "li")
-                    .and_then(|value| value.parse::<i32>().ok())
-                {
-                    *counter = value.clamp(-1_000_000, 1_000_000);
-                }
-                let value = *counter;
-                *counter = counter.saturating_add(1);
-                value
-            } else {
-                1
-            };
+            let count = self.layout.computed_properties.ordinal(index);
             let text = counter_style::marker(style.list_style, count);
             text.map(|text| self.marker_runs(text, [left, left + width.max(1)], top, style))
         } else {
@@ -309,7 +284,7 @@ impl Engine<'_> {
                 reference, style, vertical));
         self.flow.definite_height = specified_height;
         OpenBlock { vertical, reference, specified_height, drawing,
-            marker, list, atom_start, first_box: self.boxes.len(), first_line_completion, previous }
+            marker, atom_start, first_box: self.boxes.len(), first_line_completion, previous }
     }
 
     #[inline(never)]
@@ -353,7 +328,7 @@ impl Engine<'_> {
     fn close_block(&mut self, index: usize, style: &Style, depth: usize, geometry: BlockGeometry, open: OpenBlock, formatting: Option<FormattingContext>) {
         let BlockGeometry { margin, padding, border, width, x, y, own, cleared, .. } = geometry;
         let OpenBlock { vertical, reference, specified_height, drawing,
-            marker, list, atom_start, first_box, first_line_completion, previous } = open;
+            marker, atom_start, first_box, first_line_completion, previous } = open;
         self.finish_line(false, 0);
         // The lower margin meets that of the last child when neither the edges
         // nor a height of the box stand between them.
@@ -368,9 +343,6 @@ impl Engine<'_> {
         // It belongs to the line beside a large letter and not to the letter.
         if let Some(first) = self.atoms[atom_start..].iter().find(|atom| atom.context.is_none_or(|context| !self.initials.holds(context))) {
             for run in marker { self.leaves.runs[run].y = first.y; }
-        }
-        if list {
-            self.lists.pop();
         }
         // A box with a flow of its own holds its floats.
         // https://www.w3.org/TR/2011/REC-CSS2-20110607/visudet.html#root-height
