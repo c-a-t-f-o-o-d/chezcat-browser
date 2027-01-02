@@ -105,6 +105,9 @@ table! {
     "math-shift" YES {to, from => to.0.math.cramped = from.0.math.cramped};
     "math-depth" YES {to, from => to.0.math.depth = from.0.math.depth};
     "list-style-type" YES (list_style);
+    "list-style-image" YES (list_image);
+    "list-style-position" YES (list_inside);
+    "marker-side" YES (marker_by_parent);
     "caption-side" YES (caption_bottom);
     "border-spacing" YES (border_spacing);
     "visibility" YES (visible, collapse);
@@ -273,7 +276,7 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("gap", &["row-gap", "column-gap"]),
     ("grid-column", &["grid-column-start", "grid-column-end"]),
     ("inset", &["top", "right", "bottom", "left"]),
-    ("list-style", &["list-style-type"]),
+    ("list-style", &["list-style-position", "list-style-image", "list-style-type"]),
     ("margin", &["margin-top", "margin-right", "margin-bottom", "margin-left"]),
     ("marker", &["marker-start", "marker-mid", "marker-end"]),
     ("mask", &["mask-image", "mask-mode", "mask-composite"]),

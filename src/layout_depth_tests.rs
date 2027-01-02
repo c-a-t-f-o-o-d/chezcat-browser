@@ -111,7 +111,7 @@ fn deep_boxes_of_every_kind_show_their_content() {
         let page = layout(&doc, 400);
         assert!(USED.get() > 0 && levels(&doc) >= count * height, "{open}");
         assert_eq!(page.reached_limit.get(), None, "{open}");
-        assert_eq!(page.runs.iter().map(|run| run.text.as_str()).collect::<String>().replace('\u{2022}', ""), "x", "{open}");
+        assert_eq!(page.runs.iter().map(|run| run.text.as_str()).collect::<String>().replace(['\u{2022}', '\u{25e6}', '\u{25aa}'], ""), "x", "{open}");
         if USED.get() > levels(&doc) * LEVEL { over.push((open, USED.get() / levels(&doc))); }
     }
     assert!(over.is_empty(), "{over:?}");

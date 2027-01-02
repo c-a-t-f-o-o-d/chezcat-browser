@@ -43,7 +43,13 @@ impl Turn {
         Self { across: self.across != next.across, back: std::array::from_fn(|axis| next.back[axis] != self.back[next.from(axis)]) }
     }
 
-    fn inverse(self) -> Self {
+    /// How boxes with lines of one mode lie among those of another one.
+    pub(super) fn between(own: WritingMode, around: WritingMode) -> Self { Self::of(own).then(Self::of(around).inverse()) }
+
+    /// Whether lines along those around begin at their other end.
+    pub(super) fn flips(self) -> bool { self.back[0] }
+
+    pub(super) fn inverse(self) -> Self {
         Self { across: self.across, back: std::array::from_fn(|axis| self.back[self.from(axis)]) }
     }
 
@@ -57,7 +63,7 @@ impl Turn {
         [start(0), start(1), own[self.from(0)], own[self.from(1)]]
     }
 
-    fn size(self, size: [i32; 2]) -> [i32; 2] { [size[self.from(0)], size[self.from(1)]] }
+    pub(super) fn size(self, size: [i32; 2]) -> [i32; 2] { [size[self.from(0)], size[self.from(1)]] }
 
     /// Whether something at the end of each axis is there in the new space.
     pub(super) fn ends(self, ends: [bool; 2]) -> [bool; 2] { std::array::from_fn(|axis| ends[self.from(axis)] != self.back[axis]) }

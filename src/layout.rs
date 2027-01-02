@@ -55,6 +55,8 @@ mod initial_letter;
 mod float_paint;
 #[path = "layout_margins.rs"]
 mod margins;
+#[path = "layout_marker.rs"]
+mod marker;
 #[cfg(test)]
 #[path = "layout_margin_tests.rs"]
 mod margin_tests;
@@ -1838,6 +1840,7 @@ struct Engine<'a> {
     start: Option<&'a foreign::Start>,
     viewport: ContainingBlock,
     turns: turn::Turns,
+    markers: marker::Markers,
     /// The upper side of the letters is the lower side of the lines that are
     /// being placed.
     mirrored: bool,
@@ -2409,6 +2412,7 @@ fn format_in(
             vertical: page_vertical,
         },
         turns,
+        markers: Default::default(),
         mirrored: false,
         parents,
         next_siblings,
@@ -2533,6 +2537,8 @@ fn format_in(
             if let Some(grid) = engine.caption_grid_parent(node) {
                 engine.parents[node] = engine.parents[grid];
             }
+            // A marker beside an item does not scroll with what is in it.
+            if let Some(item) = engine.marked_item(node) { engine.parents[node] = engine.parents[item]; }
         }
         engine.layout.scroll_parents = std::mem::take(&mut engine.parents);
     }
@@ -2975,8 +2981,8 @@ impl<'a> Engine<'a> {
                 }
                 None
             }
-            _ => self.caption_grid_parent(node)
-                .map_or(self.parents[node], |grid| self.parents[grid]),
+            _ => if let Some(item) = self.marked_item(node) { self.clip_parent(item) }
+                else { self.caption_grid_parent(node).map_or(self.parents[node], |grid| self.parents[grid]) },
         }
     }
 
@@ -5479,8 +5485,6 @@ mod list_item_display_tests;
 #[path = "layout_numbered_marker_tests.rs"]
 mod numbered_marker_tests;
 
-#[path = "layout_counter_style.rs"]
-mod counter_style;
 
 #[cfg(test)]
 #[path="layout_text_indent_tests.rs"]

@@ -261,15 +261,43 @@ fn mark(quotes: &Quotes, around: Option<crate::text_language::Tag>, depth: usize
     }
 }
 
-/// The box before or behind the content of an element.
+/// The name of a marker in the tree of the layout.
+pub(crate) const MARKER: &str = "::marker";
+
+/// Which box of an element it is: the marker of an item, the box before or
+/// behind the content, or the marker of such a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Side { Marker, Before, After, BeforeMarker, AfterMarker }
+
+/// What selectors for these boxes have at their end, in the same order.
+pub(super) const TARGETS: [SelectorTarget; 5] = [SelectorTarget::Marker, SelectorTarget::Before, SelectorTarget::After, SelectorTarget::BeforeMarker, SelectorTarget::AfterMarker];
+
+/// The marker that a box can have.
+pub(super) fn marked_box(target: SelectorTarget) -> Option<(SelectorTarget, Side)> {
+    match target {
+        SelectorTarget::Before => Some((SelectorTarget::BeforeMarker, Side::BeforeMarker)),
+        SelectorTarget::After => Some((SelectorTarget::AfterMarker, Side::AfterMarker)),
+        _ => None,
+    }
+}
+
+impl Side {
+    pub(super) fn is_marker(self) -> bool { !matches!(self, Self::Before | Self::After) }
+    /// Whether it is in another generated box.
+    fn nested(self) -> bool { matches!(self, Self::BeforeMarker | Self::AfterMarker) }
+}
+
+/// The box before or behind the content of an element, or a marker.
 #[derive(Clone, Debug)]
 pub(crate) struct Generated {
     pub(crate) element: usize,
-    pub(crate) after: bool,
+    pub(crate) side: Side,
     pub(crate) style: Arc<Style>,
     pub(crate) parts: Vec<Part>,
     /// Its number, if it is an item of a list.
     pub(crate) ordinal: i32,
+    /// Its last text is there only when the picture before it is not.
+    pub(crate) either: bool,
 }
 
 /// What is in a box, as anonymous inline boxes.
@@ -298,7 +326,7 @@ impl Generated {
     /// The pictures in it, with their numbers.
     pub(crate) fn pictures(&self) -> impl Iterator<Item = (usize, &BackgroundImage)> {
         self.parts.iter().enumerate().filter_map(|(at, part)| match part {
-            Part::Picture(image) => Some((Self::picture(self.element, self.after, Some(at)), image)),
+            Part::Picture(image) => Some((Self::picture(self.element, self.side, Some(at)), image)),
             Part::Text(_) => None,
         })
     }
@@ -318,9 +346,15 @@ impl Generated {
     /// The number of its background picture, or of that in one of its parts.
     /// Nodes that scripts add to the document change the places of the boxes
     /// behind them, but not this.
-    pub(crate) fn picture(element: usize, after: bool, part: Option<usize>) -> usize { ((1 + part.map_or(0, |at| at + 1)) << 40) + element * 2 + usize::from(after) }
+    pub(crate) fn picture(element: usize, side: Side, part: Option<usize>) -> usize { ((1 + part.map_or(0, |at| at + 1)) << 40) + element * TARGETS.len() + side as usize }
 
-    pub(crate) fn tag(&self) -> &'static str { if self.after { "::after" } else { "::before" } }
+    pub(crate) fn tag(&self) -> &'static str { match self.side { Side::Before => "::before", Side::After => "::after", _ => MARKER } }
+
+    /// The parts that do not show, when it is known whether its picture does.
+    pub(crate) fn left_out(&self, pictured: bool) -> std::ops::Range<usize> {
+        let last = self.parts.len().saturating_sub(1);
+        if !self.either { 0..0 } else if pictured { last..last + 1 } else { 0..last }
+    }
 }
 
 /// Whether a number is that of a picture in the content of a box, and not that
@@ -332,8 +366,9 @@ fn loadable(url: &str) -> bool { !url.is_empty() && (url.len() <= 2048 || crate:
 
 /// The rules for the boxes of an element, by their order with the highest
 /// specificity of their selectors.
-pub(super) type AskedBoxes = (usize, [Rules; 2]);
+pub(super) type AskedBoxes = (usize, [Rules; 5]);
 type Rules = Vec<(usize, (u16, u16, u16))>;
+static NO_RULES: [Rules; 5] = [const { Vec::new() }; 5];
 
 /// Whether an element has the marks of a quotation in the style sheet of the
 /// browser.
@@ -348,13 +383,28 @@ pub(super) fn filled(rules: &[Rule], target: SelectorTarget) -> bool {
 }
 
 /// What the browser puts into a box if no rule says it.
-pub(super) fn default(doc: &Document, node: usize, after: bool) -> Own {
-    quotation(doc, node).then(|| Arc::new(Content::List { items: vec![if after { Item::CloseQuote } else { Item::OpenQuote }], words: Vec::new() }))
+pub(super) fn default(doc: &Document, node: usize, side: Side) -> Own {
+    let mark = match side { Side::Before => Item::OpenQuote, Side::After => Item::CloseQuote, _ => return None };
+    quotation(doc, node).then(|| Arc::new(Content::List { items: vec![mark], words: Vec::new() }))
 }
 
-/// Whether an item of a list shows its number.
-pub(super) fn numbered(styles: &[Arc<Style>]) -> bool { styles.iter().any(|style| shows_number(style)) }
+/// Whether an item of a list shows its number or has a box for its marker.
+pub(super) fn marked(styles: &[Arc<Style>]) -> bool { styles.iter().any(|style| style.list_item() && (shows_number(style) || boxed(style))) }
 fn shows_number(style: &Style) -> bool { style.list_item() && !style.list_style.is_fixed() }
+
+/// Whether the marker of an item needs a box even if no rule is for it. Others
+/// are texts that the layout puts beside the item.
+fn boxed(item: &Style) -> bool { item.marker_inside() || item.shadows.is_some() || item.emphasis.is_some() || item.list_image.as_ref().is_some_and(|image| loadable(&image.url)) }
+
+/// What is known on the way through the document.
+struct Making<'m> {
+    /// Elements that share their style and their rules share these styles.
+    known: HashMap<(*const Style, Side, &'m Rules), Arc<Style>>,
+    walk: counters::Walk,
+    /// How many quotations are open.
+    depth: usize,
+    styles: &'m CounterStyles,
+}
 
 impl Sources<'_, '_> {
     fn language_around(&self, element: usize) -> Option<crate::text_language::Tag> {
@@ -366,17 +416,15 @@ impl Sources<'_, '_> {
     /// all elements and boxes before them.
     #[inline(never)]
     pub(super) fn generated(&self, asked: &[AskedBoxes], styles: &CounterStyles, budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<(Vec<Generated>, HashMap<usize, i32>), String> {
-        let asked: HashMap<usize, &[Rules; 2]> = asked.iter().filter(|(node, _)| {
+        let asked: HashMap<usize, &[Rules; 5]> = asked.iter().filter(|(node, _)| {
             let NodeKind::Element { tag, .. } = &self.doc.nodes[*node].kind else { return false };
             self.styles[*node].display != Display::None && !stands_alone(self.doc, *node, tag)
         }).map(|(node, rules)| (*node, rules)).collect();
-        // Elements that share their style and their rules share these styles.
-        let mut known: HashMap<(*const Style, bool, &Rules), Arc<Style>> = HashMap::new();
-        let mut walk = counters::Walk::default();
+        let mut making = Making { known: HashMap::new(), walk: counters::Walk::default(), depth: 0, styles };
         loop {
             let (mut found, mut ordinals) = (Vec::new(), HashMap::new());
             charge(self.doc.nodes.len().saturating_mul(2))?;
-            let mut depth = 0usize;
+            making.depth = 0;
             let mut steps = vec![(0, false)];
             let mut depths = Vec::new();
             while let Some((node, after)) = steps.pop() {
@@ -385,43 +433,84 @@ impl Sources<'_, '_> {
                     if style.display == Display::None { continue; }
                     // What has no box of its own changes no counter.
                     if style.display != Display::Contents && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
-                        walk.enter(self.parents[node].unwrap_or(usize::MAX), style);
-                        if shows_number(style) { ordinals.insert(node, walk.item()); }
+                        making.walk.enter(self.parents[node].unwrap_or(usize::MAX), style);
+                        if shows_number(style) { ordinals.insert(node, making.walk.item()); }
                     }
                     steps.push((node, true));
                     // Skipped contents are contained: what they count and the
                     // marks that they open are not seen outside.
                     // https://www.w3.org/TR/css-contain-2/#containment-style
                     if style.skip_contents { continue; }
-                    if counters::boundary(style) { walk.bound(node); depths.push(depth); }
+                    if counters::boundary(style) { making.walk.bound(node); depths.push(making.depth); }
                     steps.extend(self.doc.nodes[node].children.iter().rev().map(|&child| (child, false)));
+                    if let NodeKind::Element { tag, .. } = &self.doc.nodes[node].kind {
+                        if style.list_item() && !stands_alone(self.doc, node, tag) {
+                            let rules = &asked.get(&node).copied().unwrap_or(&NO_RULES)[Side::Marker as usize];
+                            found.extend(self.marker(node, Side::Marker, style, rules, &mut making, budget, &mut charge)?);
+                        }
+                    }
                 }
-                if let Some(rules) = asked.get(&node).filter(|_| !self.styles[node].skip_contents).map(|rules| &rules[usize::from(after)]) {
+                if let Some(all) = asked.get(&node).copied().filter(|_| !self.styles[node].skip_contents) {
+                    let side = if after { Side::After } else { Side::Before };
+                    let rules = &all[side as usize];
                     let named = rules.iter().any(|&(rule, _)| self.rules[rule].declarations.iter().any(|declaration| declaration.name == "content"));
                     if named || quotation(self.doc, node) {
-                        let style = match known.get(&(Arc::as_ptr(&self.styles[node]), after, rules)) {
-                            Some(style) => style.clone(),
-                            None => {
-                                charge(rules.iter().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>().saturating_mul(8).saturating_add(64))?;
-                                let style = Arc::new(self.box_style(&Asked { block: node, rules: rules.clone() }, after, &self.styles[node], budget));
-                                known.insert((Arc::as_ptr(&self.styles[node]), after, rules), style.clone());
-                                style
+                        let style = self.made_style(node, side, &self.styles[node], rules, &mut making, budget, &mut charge)?;
+                        if let Some(made) = self.filled(node, side, style, &mut making, &mut charge)? {
+                            let item = made.style.list_item().then(|| made.style.clone());
+                            found.push(made);
+                            if let Some(item) = item {
+                                let side = if after { Side::AfterMarker } else { Side::BeforeMarker };
+                                found.extend(self.marker(node, side, &item, &all[side as usize], &mut making, budget, &mut charge)?);
                             }
-                        };
-                        found.extend(self.filled(node, after, style, (&mut depth, &mut walk), styles, &mut charge)?);
+                        }
                     }
                 }
                 if after {
-                    walk.leave(node);
-                    if counters::boundary(&self.styles[node]) { if let Some(outside) = depths.pop() { depth = outside; } }
+                    making.walk.leave(node);
+                    if counters::boundary(&self.styles[node]) { if let Some(outside) = depths.pop() { making.depth = outside; } }
                 }
             }
-            if !walk.again() { return Ok((found, ordinals)); }
+            if !making.walk.again() { return Ok((found, ordinals)); }
         }
     }
 
+    /// The style of a box whose parent has the style `parent`.
+    #[allow(clippy::too_many_arguments)]
+    fn made_style<'m>(&self, node: usize, side: Side, parent: &Arc<Style>, rules: &'m Rules, making: &mut Making<'m>, budget: &mut custom_properties::Budget, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Arc<Style>, String> {
+        let key = (Arc::as_ptr(parent), side, rules);
+        if let Some(style) = making.known.get(&key) { return Ok(style.clone()); }
+        charge(rules.iter().map(|&(rule, _)| self.rules[rule].declarations.len()).sum::<usize>().saturating_mul(8).saturating_add(64))?;
+        let style = Arc::new(self.box_style(&Asked { block: node, rules: rules.clone() }, side, parent, budget));
+        making.known.insert(key, style.clone());
+        Ok(style)
+    }
+
+    /// The marker of an item, if it needs a box. One that rules take away is
+    /// there without a display.
+    /// https://www.w3.org/TR/css-lists-3/#content-property
+    #[allow(clippy::too_many_arguments)]
+    fn marker<'m>(&self, node: usize, side: Side, item: &Arc<Style>, rules: &'m Rules, making: &mut Making<'m>, budget: &mut custom_properties::Budget, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Option<Generated>, String> {
+        if rules.is_empty() && !boxed(item) { return Ok(None); }
+        let style = self.made_style(node, side, item, rules, making, budget, charge)?;
+        let ordinal = making.walk.item();
+        if style.content.is_some() {
+            let none = || Generated { element: node, side, style: Arc::new(Style { display: Display::None, ..Style::clone(&style) }), parts: Vec::new(), ordinal, either: false };
+            return Ok(Some(self.filled(node, side, style.clone(), making, charge)?.unwrap_or_else(none)));
+        }
+        let text = making.styles.marker_of(item, || ordinal);
+        let image = item.list_image.as_deref().filter(|image| loadable(&image.url));
+        if text.is_none() && image.is_none() { return Ok(None); }
+        charge(text.as_ref().map_or(0, String::len) / 16 + 1)?;
+        let either = image.is_some();
+        let mut parts: Vec<Part> = image.into_iter().flat_map(|image| [Part::Picture(image.clone()), Part::Text(" ".into())]).collect();
+        if either || text.is_some() { parts.push(Part::Text(text.unwrap_or_default())); }
+        Ok(Some(Generated { element: node, side, style, parts, ordinal, either }))
+    }
+
     /// A box with what its style puts into it, or nothing if there is none.
-    fn filled(&self, node: usize, after: bool, style: Arc<Style>, (depth, walk): (&mut usize, &mut counters::Walk), styles: &CounterStyles, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Option<Generated>, String> {
+    fn filled(&self, node: usize, side: Side, style: Arc<Style>, making: &mut Making<'_>, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Option<Generated>, String> {
+        let Making { walk, depth, styles, .. } = making;
         let content = style.content.clone();
         let Some(Content::List { items, .. }) = content.as_deref() else { return Ok(None) };
         if style.display == Display::None || items.iter().all(|item| *item == Item::Contents) { return Ok(None); }
@@ -462,20 +551,22 @@ impl Sources<'_, '_> {
             }
         }
         if !text.is_empty() { parts.push(Part::Text(text)); }
-        Ok(Some(Generated { element: node, after, style, parts, ordinal }))
+        Ok(Some(Generated { element: node, side, style, parts, ordinal, either: false }))
     }
 
     /// The styles that generated boxes on first lines have there. What is in
     /// the boxes stays the same.
     #[inline(never)]
     pub(super) fn generated_on_lines(&self, asked: &[AskedBoxes], generated: &[Generated], lines: &first_line::Found, styles: &mut Vec<Arc<Style>>, budget: &mut custom_properties::Budget) {
+        let mut last = None;
         for made in generated {
             let own = styles.len();
-            let style = if lines.wanted[own] {
-                let parent = lines.given.get(&made.element).map_or_else(|| styles[made.element].clone(), |given| given.style.clone());
-                let rules = asked.iter().find(|asked| asked.0 == made.element).map(|asked| asked.1[usize::from(made.after)].clone()).unwrap_or_default();
-                Arc::new(self.box_style(&Asked { block: made.element, rules }, made.after, &parent, budget))
+            let style = if lines.wanted[own] && made.style.display != Display::None {
+                let parent = last.take().filter(|_| made.side.nested()).unwrap_or_else(|| lines.given.get(&made.element).map_or_else(|| styles[made.element].clone(), |given| given.style.clone()));
+                let rules = asked.iter().find(|asked| asked.0 == made.element).map(|asked| asked.1[made.side as usize].clone()).unwrap_or_default();
+                Arc::new(self.box_style(&Asked { block: made.element, rules }, made.side, &parent, budget))
             } else { made.style.clone() };
+            last = Some(style.clone());
             let made = Generated { style, ..made.clone() };
             styles.extend(std::iter::once(None).chain(made.parts.iter().map(Some)).map(|part| made.style_of(part)));
         }
@@ -499,28 +590,39 @@ pub(super) struct Extended {
 }
 
 /// Put the boxes of elements into their lists of children. Gives each new node
-/// in the order of the nodes: its box, and which part it is if it is not the
-/// box itself.
-pub(crate) fn insert(nodes: &mut Vec<crate::html::Node>, generated: &[Generated], mut each: impl FnMut(&Generated, Option<usize>)) {
+/// in the order of the nodes: its box with the node that holds it, and which
+/// part it is if it is not the box itself.
+pub(crate) fn insert(nodes: &mut Vec<crate::html::Node>, generated: &[Generated], mut each: impl FnMut(&Generated, usize, Option<usize>)) {
+    let mut last = 0;
     for made in generated {
         let own = nodes.len();
+        let holder = if made.side.nested() { last } else { made.element };
+        last = own;
         let element = |tag: &str, children| {
             let kind = NodeKind::Element { tag: tag.into(), expanded_name: Vec::new(), id: None, href: None, attrs: Vec::new() };
             crate::html::Node { kind, children, namespace: Namespace::Html }
         };
         nodes.push(element(made.tag(), (own + 1..own + made.nodes()).collect()));
-        each(made, None);
+        each(made, holder, None);
         for (at, part) in made.parts.iter().enumerate() {
             nodes.push(match part {
                 Part::Text(text) => crate::html::Node { kind: NodeKind::Text(text.as_str().into()), children: Vec::new(), namespace: Namespace::None },
                 Part::Picture(_) => element("img", Vec::new()),
             });
-            each(made, Some(at));
+            each(made, holder, Some(at));
         }
-        let children = &mut nodes[made.element].children;
-        if made.after { children.push(own); } else { children.insert(0, own); }
+        let place = match made.side {
+            Side::After => nodes[holder].children.len(),
+            // The marker is the first of all.
+            Side::Before => usize::from(nodes[holder].children.first().is_some_and(|&first| is_marker(&nodes[first]))),
+            _ => 0,
+        };
+        nodes[holder].children.insert(place, own);
     }
 }
+
+/// Whether a node in the tree of a layout is a marker.
+pub(crate) fn is_marker(node: &crate::html::Node) -> bool { matches!(&node.kind, NodeKind::Element { tag, .. } if tag == MARKER) }
 
 impl<'a> Sources<'a, '_> {
     /// The same for the document with its generated boxes, if that is given.
@@ -535,8 +637,8 @@ impl Extended {
     pub(super) fn new(doc: &Document, generated: &[Generated], parents: &[Option<usize>], styles: &[Arc<Style>], variables: &[custom_properties::Variables]) -> Result<Self, String> {
         let mut nodes = doc.nodes.iter().map(crate::scripting::copy_layout_node).collect::<Result<Vec<_>, _>>()?;
         let (mut parents, mut styles, mut variables) = (parents.to_vec(), styles.to_vec(), variables.to_vec());
-        insert(&mut nodes, generated, |made, part| {
-            parents.push(Some(part.map_or(made.element, |at| parents.len() - 1 - at)));
+        insert(&mut nodes, generated, |made, holder, part| {
+            parents.push(Some(part.map_or(holder, |at| parents.len() - 1 - at)));
             styles.push(made.style_of(part.map(|at| &made.parts[at])));
             variables.push(variables[made.element].clone());
         });

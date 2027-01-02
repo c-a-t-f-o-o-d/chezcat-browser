@@ -23,8 +23,9 @@ pub(super) enum Waiting {
     Box(BoxId),
     Anchor(usize),
     Positioned(usize),
-    Marker(std::ops::Range<usize>),
     Float(usize),
+    /// A marker, and where the top of its item was.
+    Marker(marker::Outside, i32),
 }
 
 impl Engine<'_> {
@@ -68,9 +69,7 @@ impl Engine<'_> {
                 Waiting::Anchor(anchor) => if let Some(anchor) = self.leaves.anchors.get_mut(anchor) { anchor.y = y; },
                 Waiting::Positioned(entry) => if let Some(entry) = self.pending.get_mut(entry) { entry.y = y; },
                 Waiting::Float(float) => self.settle_float(float, y),
-                Waiting::Marker(runs) => for run in runs {
-                    if let Some(run) = self.leaves.runs.get_mut(run) { run.y = y; }
-                },
+                Waiting::Marker(marker, top) => self.move_marker(&marker, 0, y.saturating_sub(top)),
             }
         }
     }

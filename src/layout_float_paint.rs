@@ -23,7 +23,8 @@ struct Place { holder: usize, in_float: bool }
 impl Engine<'_> {
     /// Whether the element is laid out as a float.
     fn floating(&self, node: usize) -> bool {
-        self.styles[node].float != css::FloatSide::None && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
+        // A marker beside its item is a part of the lines.
+        self.styles[node].float != css::FloatSide::None && !self.outside_marker(node) && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. })
             && self.parents[node].is_some_and(|parent| parent != 0
                 && !self.styles[parent].display.holds_items())
     }

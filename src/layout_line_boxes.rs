@@ -138,7 +138,7 @@ impl Engine<'_> {
     }
 
     /// How high a kind of baseline is in the first font.
-    fn height_of(&self, style: &Style, line: AlignmentBaseline) -> f32 {
+    pub(super) fn height_of(&self, style: &Style, line: AlignmentBaseline) -> f32 {
         use AlignmentBaseline::*;
         let letters = || self.font_spec(style).map_or_else(|| [5.0 * self.scale(style) as f32; 2], |font| font.letter_heights());
         let central = || self.central(style) as f32;

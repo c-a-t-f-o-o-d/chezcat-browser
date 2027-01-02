@@ -123,6 +123,7 @@ mod shorthand_names;
 #[path = "css_list_style.rs"]
 mod list_style;
 pub use list_style::ListStyle;
+pub(crate) use pseudo_elements::marker_defaults;
 #[path = "css_counters.rs"]
 mod counters;
 #[path = "css_counter_style.rs"]
@@ -808,6 +809,11 @@ pub struct Style {
     pub tab_size: TabSize,
     pub tab_size_known: bool,
     pub list_style: ListStyle,
+    /// The picture that is the marker of an item.
+    pub(crate) list_image: Option<std::sync::Arc<BackgroundImage>>,
+    pub(crate) list_inside: bool,
+    /// The direction of the parent says where a marker outside stands.
+    pub(crate) marker_by_parent: bool,
     pub(crate) text_indent: TextIndent,
     pub(crate) text_indent_known: bool,
     pub(crate) word_spacing: Length,
@@ -933,6 +939,9 @@ impl Default for Style {
             tab_size: TabSize::Spaces(8.0),
             tab_size_known: true,
             list_style: ListStyle::Disc,
+            list_image: None,
+            list_inside: false,
+            marker_by_parent: false,
             text_indent: TextIndent::default(),
             text_indent_known: true,
             word_spacing: Length::Px(0.0),
@@ -1033,6 +1042,9 @@ impl Style {
             tab_size: parent.tab_size.clone(),
             tab_size_known: parent.tab_size_known,
             list_style: parent.list_style.clone(),
+            list_image: parent.list_image.clone(),
+            list_inside: parent.list_inside,
+            marker_by_parent: parent.marker_by_parent,
             text_indent: TextIndent::inherited(parent),
             text_indent_known: parent.text_indent_known,
             word_spacing: word_spacing::inherited(parent),
@@ -1118,7 +1130,7 @@ enum Relation {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum SelectorTarget { Element, Before, After, FirstLetter, FirstLine, Prefix, Suffix }
+enum SelectorTarget { Element, Marker, Before, After, BeforeMarker, AfterMarker, FirstLetter, FirstLine, Prefix, Suffix }
 
 #[derive(Debug)]
 struct Selector {
@@ -1525,13 +1537,14 @@ fn cascade_pass(
     let quirks = selector_names::quirks(doc);
     let mut margin_edges = margin_quirks::Edges::default();
     let mut matched: Vec<shared_styles::Match> = Vec::new();
-    let has_boxes = [SelectorTarget::Before, SelectorTarget::After].map(|target| on_lines.is_none() && rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == target)));
-    let gives_content: Vec<bool> = if has_boxes == [false; 2] { Vec::new() } else { rules.iter().map(|rule| rule.declarations.iter().any(|declaration| declaration.name == "content")).collect() };
+    let has_boxes = generated_content::TARGETS.map(|target| on_lines.is_none() && rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == target)));
+    let gives_content: Vec<bool> = if has_boxes == [false; 5] { Vec::new() } else { rules.iter().map(|rule| rule.declarations.iter().any(|declaration| declaration.name == "content")).collect() };
     let mut asked_boxes: Vec<generated_content::AskedBoxes> = Vec::new();
     let has_letters = rules.iter().any(|rule| rule.selectors.iter().any(|selector| matches!(selector.target, SelectorTarget::FirstLetter | SelectorTarget::Prefix | SelectorTarget::Suffix)));
     let mut first_letters: Vec<pseudo_elements::AskedLetter> = Vec::new();
     let has_lines = on_lines.is_none() && rules.iter().any(|rule| rule.selectors.iter().any(|selector| selector.target == SelectorTarget::FirstLine));
     let mut first_lines: Vec<pseudo_elements::Asked> = Vec::new();
+    let mut lists = vec![list_style::Around::default(); doc.nodes.len()];
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
     let mut eligible = vec![false; doc.nodes.len()];
     let mut complete = true;
@@ -1618,7 +1631,9 @@ fn cascade_pass(
         matched.clear();
         let mut letter_rules: [Vec<(usize, (u16, u16, u16))>; 3] = Default::default();
         let mut line_rules = Vec::new();
-        let mut box_rules: [Vec<(usize, (u16, u16, u16))>; 2] = Default::default();
+        let mut box_rules: [Vec<(usize, (u16, u16, u16))>; 5] = Default::default();
+        let around_lists = parents[index].map_or_else(Default::default, |parent| lists[parent]);
+        lists[index] = if node.namespace == crate::html::Namespace::Html { around_lists.inside(tag) } else { around_lists };
         let candidates = if let Some(indexed) = prepared.rule_candidates().filter(|_| !generated_content::quotation(doc, index)) {
             indexed.for_element(&match_context, index, rules.len(), meter.as_deref_mut())?
         } else { rule_candidates::Candidates::All(0..rules.len()) };
@@ -1643,8 +1658,8 @@ fn cascade_pass(
                 .filter(|selector| matches_selector(selector, index, &match_context, &mut rule_budget))
                 .map(|selector| selector.specificity)
                 .max();
-            let mut box_specificity = [None; 2];
-            for ((own, target), _) in box_specificity.iter_mut().zip([SelectorTarget::Before, SelectorTarget::After]).zip(has_boxes).filter(|(_, has)| *has) {
+            let mut box_specificity = [None; 5];
+            for ((own, target), _) in box_specificity.iter_mut().zip(generated_content::TARGETS).zip(has_boxes).filter(|(_, has)| *has) {
                 *own = rule.selectors.iter().filter(|selector| selector.target == target)
                     .filter(|selector| matches_selector_target(selector, index, &match_context, &mut rule_budget, target))
                     .map(|selector| selector.specificity).max();
@@ -1674,7 +1689,7 @@ fn cascade_pass(
             for (rules, specificity) in box_rules.iter_mut().zip(box_specificity) { if let Some(specificity) = specificity { rules.push((order, specificity)); } }
             if let Some(specificity) = specificity { matched.push((order, specificity)); }
         }
-        if on_lines.is_none() && (generated_content::quotation(doc, index) || box_rules.iter().flatten().any(|&(rule, _)| gives_content[rule])) {
+        if on_lines.is_none() && (generated_content::quotation(doc, index) || !box_rules[0].is_empty() || box_rules[1..3].iter().flatten().any(|&(rule, _)| gives_content[rule])) {
             asked_boxes.push((index, box_rules));
         }
         if !line_rules.is_empty() { first_lines.push(pseudo_elements::Asked { block: index, rules: line_rules }); }
@@ -1764,6 +1779,7 @@ fn cascade_pass(
         }
         if node.namespace == crate::html::Namespace::Html && matches!(tag.as_str(), "details" | "summary") {
             style.display = Display::Block;
+            if tag == "summary" { list_style::summary(&mut style, doc, index); }
         }
         if !hidden_until_found && doc.attr(index, "hidden").is_some() {
             style.display = Display::None;
@@ -1775,7 +1791,7 @@ fn cascade_pass(
         }
         if node.namespace == crate::html::Namespace::Html { style.direction_scope = text_direction::scope(doc, index, tag); }
         vertical_align::elements(&mut style, &parent, doc, index, tag);
-        if node.namespace == crate::html::Namespace::Html { counters::defaults(&mut style, tag); }
+        if node.namespace == crate::html::Namespace::Html { counters::defaults(&mut style, tag); list_style::defaults(&mut style, tag, around_lists, quirks); }
         // `revert` goes back to the look that the element has up to here.
         let resets = matched.iter().any(|&(order, _)| rules[order].resets)
             || doc.attr(index, "style").is_some_and(|text| text.contains('\\') || defaulting::mentions(text)
@@ -1809,7 +1825,6 @@ fn cascade_pass(
         ) {
             match doc
                 .attr(index, "align")
-                .map(str::trim)
                 .map(str::to_ascii_lowercase)
                 .as_deref()
             {
@@ -2528,7 +2543,7 @@ fn cascade_pass(
         return Ok(CascadeOutput { has_hover: false, styles: computed, computed_properties: ComputedProperties::new(Vec::new(), Vec::new(), complete, Vec::new(), Vec::new(), Vec::new(), false, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new(), Vec::new(), Vec::new(), HashMap::new()).with_sizes_of_fonts(fonts.asked()), stylesheet_cache: None });
     }
     let (mut generated, mut ordinals, mut counter_styles) = (Vec::new(), HashMap::new(), std::sync::Arc::default());
-    if !asked_boxes.is_empty() || generated_content::numbered(&computed) {
+    if !asked_boxes.is_empty() || generated_content::marked(&computed) {
         let sources = pseudo_elements::Sources { doc, parents: &parents, rules, styles: &computed, variables: &variables, fonts: &fonts, window: environment, root: root_own };
         counter_styles = stylesheet_cache::counter_styles(doc, external, parsed.as_ref().and_then(|parsed| parsed.cache.as_ref()));
         (generated, ordinals) = sources.generated(&asked_boxes, &counter_styles, &mut variable_budget, |work| {
@@ -2599,7 +2614,7 @@ fn cascade_pass(
         presentation.try_reserve_exact(presented.len()).map_err(|_|"Computed presentation snapshot reservation failed.")?;
         let extra=presentation.capacity().checked_sub(presented.len()).and_then(|n|n.checked_mul(std::mem::size_of::<computed_style::ComputedPresentation>())).ok_or("Computed presentation extra backing overflow.")?;
         if extra!=0{if let Some(meter)=meter.as_deref_mut(){meter.copies(extra)?;}}
-        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{content:style.content.clone(),counters:style.counters.clone(),list_style:style.list_style.clone(),quotes:style.quotes.clone(),font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,decoration:(style.decoration.clone(),style.underlining.clone()),emphasis:style.emphasis.clone(),shadows:style.shadows.clone(),line_ends:style.line_ends.clone(),initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
+        presentation.extend(presented.iter().map(|&index|(index,&computed[index])).map(|(index,style)|computed_style::ComputedPresentation{content:style.content.clone(),counters:style.counters.clone(),list_style:style.list_style.clone(),list_marks:(style.list_inside,style.marker_by_parent,style.list_image.clone()),quotes:style.quotes.clone(),font_choice:style.font_choice,font_settings:style.font_settings.clone(),italic:style.italic,rtl:style.spacing_rtl,writing:style.writing,scope:style.direction_scope,align:style.align,align_end:style.align_end,align_last:style.align_last,text_justify:style.text_justify,hanging:style.hanging,ruby:style.ruby,decoration:(style.decoration.clone(),style.underlining.clone()),emphasis:style.emphasis.clone(),shadows:style.shadows.clone(),line_ends:style.line_ends.clone(),initial:style.initial.clone(),math:style.math,font_weight:style.font_weight,image_rendering:style.image_rendering,text_indent:computed_style::text_indent_value(style,environment),line_height:computed_style::line_height_value(style,font_sizes.get(&index).is_none_or(Option::is_some)),object_fit:style.object_fit,object_position:style.object_position.clone().map(computed_style::object_position_value),display:computed_style::style_display(style),color:style.color,visible:style.visible,skip_contents:style.skip_contents,pointer_events:style.pointer_events,float:style.float,clear:style.clear,z_index:style.z_index.clone(),order:style.order.clone(),white_space:style.white_space,white_space_trim:style.white_space_trim,baseline:(style.baseline_source,style.alignment_baseline,style.baseline_shift.clone(),style.dominant_baseline),overflow_wrap:style.overflow_wrap,word_break:style.word_break,line_break:style.line_break,hyphens:style.hyphens,tab_size:style.tab_size_known.then_some(style.tab_size.clone()),word_spacing:computed_style::spacing_value(&style.word_spacing,style.word_spacing_known,style,environment),letter_spacing:computed_style::spacing_value(&style.letter_spacing,style.letter_spacing_known,style,environment),justify_items:style.justify_items,justify_self:style.justify_self,scroll_margin:style.scroll_margin.clone().map(|value|value.resolve(0.0,style.font_size,style.root_font_size)),scroll_padding:style.scroll_padding.clone().map(|value|scroll_padding::computed(value,style.font_size,style.root_font_size))}));
     }
     Ok(CascadeOutput { has_hover:prepared.has_hover,styles: computed, computed_properties: ComputedProperties::new(variables, eligible, complete, overflows, positions, transforms, has_transform_geometry, canvas_foregrounds, opacities, touch_actions, font_sizes, presentation, slots, svg_geometry).with_individual_translates(individual_translates).with_sizes_of_fonts(fonts.asked() || sized).with_first_letters(first_letters).with_first_lines(lines).with_generated(generated, ordinals, counter_styles), stylesheet_cache: parsed.and_then(|parsed| parsed.cache) })
 }
@@ -2708,26 +2723,23 @@ fn user_agent(style: &mut Style, tag: &str, link: bool) {
     }
     if matches!(tag, "ul" | "ol") {
         style.padding[3] = Length::Px(32.0);
-        style.list_style = if tag == "ol" {
-            ListStyle::Decimal
-        } else {
-            ListStyle::Disc
-        };
+        if tag == "ol" { style.list_style = ListStyle::Decimal; }
     }
-    if let Some(size) = match tag {
-        "h1" => Some(32.0),
-        "h2" => Some(24.0),
-        "h3" => Some(20.0),
-        "h4" => Some(16.0),
-        "h5" => Some(14.0),
-        "h6" => Some(12.0),
+    // https://html.spec.whatwg.org/multipage/rendering.html#sections-and-headings
+    if let Some((size, margin)) = match tag {
+        "h1" => Some((2.0, 0.67)),
+        "h2" => Some((1.5, 0.83)),
+        "h3" => Some((1.17, 1.0)),
+        "h4" => Some((1.0, 1.33)),
+        "h5" => Some((0.83, 1.67)),
+        "h6" => Some((0.67, 2.33)),
         _ => None,
     } {
-        style.font_size = size;
+        style.font_size *= size;
         style.bold = true;
         style.font_weight = 700;
-        style.margin[0] = Length::Em(0.65);
-        style.margin[2] = Length::Em(0.5);
+        style.margin[0] = Length::Em(margin);
+        style.margin[2] = Length::Em(margin);
     }
     if matches!(tag, "strong" | "b" | "th") {
         style.bold = true;
@@ -3393,9 +3405,11 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                             else if name.eq_ignore_ascii_case("after") {SelectorTarget::After}
                             else if name.eq_ignore_ascii_case("first-letter") {SelectorTarget::FirstLetter}
                             else if name.eq_ignore_ascii_case("first-line") {SelectorTarget::FirstLine}
+                            else if name.eq_ignore_ascii_case("marker") {SelectorTarget::Marker}
                             else {return None;};
                         // This finite slice admits only a terminal pseudo-element.
                         // It never repairs a malformed suffix or later combinator.
+                        if let (Some((marker, _)), Some(end)) = (generated_content::marked_box(target), pseudo_elements::marker_at(source, position)) { (target, position) = (marker, end); add_specificity(&mut specificity, (0, 0, 1)); }
                         if target == SelectorTarget::FirstLetter {
                             if let Some((part, end)) = pseudo_elements::part_at(source, position) { (target, position) = (part, end); add_specificity(&mut specificity, (0, 0, 1)); }
                         }
@@ -3412,6 +3426,7 @@ fn parse_selector_at_depth(source: &str, depth: usize, state: &mut selector_grou
                         // Like ::before/::after, it is terminal and never a DOM target.
                         if state.in_has { return None; }
                         target=if name.eq_ignore_ascii_case("before") {SelectorTarget::Before} else if name.eq_ignore_ascii_case("after") {SelectorTarget::After} else if name.eq_ignore_ascii_case("first-line") {SelectorTarget::FirstLine} else {SelectorTarget::FirstLetter};
+                        if let (Some((marker, _)), Some(end)) = (generated_content::marked_box(target), pseudo_elements::marker_at(source, position)) { (target, position) = (marker, end); add_specificity(&mut specificity, (0, 0, 1)); }
                         if target == SelectorTarget::FirstLetter {
                             if let Some((part, end)) = pseudo_elements::part_at(source, position) { (target, position) = (part, end); add_specificity(&mut specificity, (0, 0, 1)); }
                         }
@@ -4412,7 +4427,7 @@ pub(crate) fn declaration_priority(value: &str) -> (&str, bool) { syntax::priori
 /// allows.
 fn value_limit(name: &str, value: &str) -> usize {
     if name.starts_with("--") { return custom_properties::MAX_OUTPUT; }
-    let embeds = matches!(name, "background" | "background-image" | "content") && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
+    let embeds = matches!(name, "background" | "background-image" | "content" | "list-style" | "list-style-image") && value.as_bytes().windows(5).any(|part| part.eq_ignore_ascii_case(b"data:"));
     if embeds || matches!(name, "d" | "clip-path" | "src" | "unicode-range" | "symbols" | "additive-symbols") { StylesheetLimits::default().sheet_bytes } else { 2_048 }
 }
 
@@ -5052,9 +5067,9 @@ fn apply(style: &mut Style, parent: &Style, declaration: &Declaration, has_eleme
         }
         "list-style" => {
             match value.as_str() {
-                "initial" => style.list_style = ListStyle::Disc,
-                "inherit" | "unset" => style.list_style = parent.list_style.clone(),
-                _ => if let Some(parsed) = list_style::shorthand(source) { style.list_style = parsed; },
+                "initial" => list_style::take(style, &Style::default()),
+                "inherit" | "unset" => list_style::take(style, parent),
+                _ => if let Some(parsed) = list_style::shorthand(source) { parsed.apply(style, declaration.stylesheet); },
             }
         }
         "margin" => {

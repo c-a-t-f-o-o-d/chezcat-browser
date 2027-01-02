@@ -170,13 +170,14 @@ fn markers_stand_beside_the_side_where_their_item_begins() {
         layout.runs.iter().map(|run| (run.text.clone(), run.x, run.x + run.width())).collect::<Vec<_>>()
     };
     let runs = at("<ol><li>ab</ol>");
-    assert_eq!(runs, [("1.".into(), 12, 24), ("ab".into(), 32, 44)]);
+    // A space of three pixels keeps them apart.
+    assert_eq!(runs, [("1.".into(), 17, 29), ("ab".into(), 32, 44)]);
     // The number keeps its order, and the point stands on its left side.
     let runs = at("<ol dir=rtl start=12><li>אב</ol>");
-    assert_eq!(runs, [("12".into(), 182, 194), (".".into(), 176, 182), ("אב".into(), 156, 168)]);
+    assert_eq!(runs, [("12".into(), 177, 189), (".".into(), 171, 177), ("אב".into(), 156, 168)]);
     // The direction of the item counts, and not that of the text before it.
     let runs = at("<p dir=rtl>אב</p><ol><li>ab</ol>");
-    assert_eq!(runs[1..], [("1.".into(), 12, 24), ("ab".into(), 32, 44)]);
+    assert_eq!(runs[1..], [("1.".into(), 17, 29), ("ab".into(), 32, 44)]);
 }
 
 #[test]

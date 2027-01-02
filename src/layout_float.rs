@@ -443,6 +443,7 @@ impl Engine<'_> {
     /// Lay out a floating box on its own and find its place. Only this short
     /// driver stays on the stack while the content is laid out.
     pub(super) fn float(&mut self, index: usize, link: Option<usize>, depth: usize) {
+        if self.outside_marker(index) { return self.walk_marker(index, link, depth); }
         let letter = self.initials.holds(index);
         let separator = self.pending_separator;
         if letter { self.settle(); }
@@ -454,7 +455,7 @@ impl Engine<'_> {
     }
 
     #[inline(never)]
-    fn open_float(&mut self, index: usize, depth: usize) -> Box<OpenFloat> {
+    pub(super) fn open_float(&mut self, index: usize, depth: usize) -> Box<OpenFloat> {
         let style = self.styles[index].clone();
         let available = (self.flow.right - self.flow.left).max(1);
         let margin = self.edges(style.margin.clone(), available, &style, true);

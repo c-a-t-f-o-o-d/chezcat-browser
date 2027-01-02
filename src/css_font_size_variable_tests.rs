@@ -24,7 +24,7 @@ fn font_size_variable_iacvt_initial_unset_and_inherit_do_not_revive_author_or_ua
         "<div id=p><div id=missing></div><div id=late></div><div id=important></div><div id=empty></div><div id=literal-inherit></div><div id=var-inherit></div><div id=literal-unset></div><div id=var-unset></div><div id=literal-initial></div><div id=var-initial></div><h1 id=heading-invalid>Invalid</h1><h1 id=heading-default>Default</h1></div>");
     for name in ["missing","important","empty","literal-inherit","var-inherit","literal-unset","var-unset","heading-invalid"] {assert_eq!(at(&doc,&styles,name).font_size,20.0,"{name}");}
     for name in ["literal-initial","var-initial"] {assert_eq!(at(&doc,&styles,name).font_size,INITIAL_FONT_SIZE,"{name}");}
-    assert_eq!(at(&doc,&styles,"late").font_size,24.0);assert_eq!(at(&doc,&styles,"heading-default").font_size,32.0,"Unspecified UA heading size stays unchanged");
+    assert_eq!(at(&doc,&styles,"late").font_size,24.0);assert_eq!(at(&doc,&styles,"heading-default").font_size,40.0,"Unspecified UA heading size stays twice that of its parent");
 }
 
 #[test]

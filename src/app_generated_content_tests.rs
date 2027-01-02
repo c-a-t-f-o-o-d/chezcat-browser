@@ -267,7 +267,7 @@ fn the_markers_of_a_list_follow_the_changes_of_scripts() {
             function(){l.style.listStyleType='';l.setAttribute('type','a')},
             function(){by('s').textContent=\"ol{list-style:symbols(cyclic '*')}li+li{list-style:'a-b' inside}\"}];
         document.addEventListener('keydown',function(){steps.shift()();document.title=getComputedStyle(by('b')).listStyleType+'|'+l.style.listStyleType});", |app| {
-        for wanted in ["Own|Own a) aa)", "Own|Own I/ II/", "hebrew|hebrew \u{5d0}. \u{5d1}.", "Ab|Ab 1. 2.", "lower-alpha| a. b.", "\"a-b\"| * a-b"] {
+        for wanted in ["Own|Own a) aa)", "Own|Own I/ II/", "hebrew|hebrew \u{5d0}|. \u{5d1}|.", "Ab|Ab 1. 2.", "lower-alpha| a. b.", "\"a-b\"| * a-b"] {
             app.key_event(crate::scripting::KeyboardInput { down: true, key: "a".into(), code: "KeyA".into(), key_code: 65, ..Default::default() });
             let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
@@ -275,11 +275,42 @@ fn the_markers_of_a_list_follow_the_changes_of_scripts() {
                 let Some(frame) = app.native_page_frame() else { std::thread::sleep(std::time::Duration::from_millis(1)); continue };
                 let mut runs: Vec<_> = frame.viewport.runs.iter().filter(|run| run.text != "x").map(|run| (run.y, run.x, run.text.clone())).collect();
                 runs.sort();
-                let found = format!("{} {}", frame.title, runs.into_iter().map(|run| run.2).collect::<Vec<_>>().join(" "));
+                let found = format!("{} {}", frame.title, runs.into_iter().map(|run| run.2).collect::<Vec<_>>().join(" ").replace(" .", "|."));
                 if found == wanted { break; }
                 assert!(std::time::Instant::now() < end, "{found} / {wanted}");
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
     });
+}
+
+/// A marker shows its picture as soon as it is there, and loads another one
+/// when a script changes it. Without one the text comes back.
+#[test]
+fn the_picture_of_a_marker_loads() {
+    let markup = format!("<style>body{{margin:0}}ul{{margin:0;padding:0 0 0 60px}}li{{line-height:20px;height:20px;list-style-image:{}}}.b{{list-style:{} inside}}.c{{list-style:'@'}}</style><ul><li id=p>x</li></ul>", drawing(20, 10, "red", ""), drawing(20, 10, "blue", ""));
+    window(&markup, "document.addEventListener('keydown',function(e){by('p').className=e.key;document.title=e.key;});", |app| {
+        // A space of the text stands between the picture and the item.
+        shows(app, &[(40, 10), (60, 10)], &[0xff0000, 0xffffff]);
+        let press = |app: &mut App, key: &str| { app.key_event(crate::scripting::KeyboardInput { down: true, key: key.into(), code: key.into(), key_code: 66, ..Default::default() }); };
+        press(app, "b");
+        shows(app, &[(40, 10), (62, 10)], &[0xffffff, 0x0000ff]);
+        press(app, "c");
+        until(app, "the text", |app| app.native_page_frame().is_some_and(|frame| frame.viewport.runs.iter().any(|run| run.text == "@")));
+        shows(app, &[(62, 10)], &[0xffffff]);
+        press(app, "a");
+        shows(app, &[(40, 10)], &[0xff0000]);
+    });
+}
+
+/// A marker is painted like the same text in its place, clipped and moved with
+/// its item.
+#[test]
+fn a_marker_is_drawn_like_a_text() {
+    for (style, around) in [("color:red;font-weight:bold", ""), ("font-size:30px", ""), ("", "position:relative;z-index:1;opacity:.5"), ("color:blue", "transform:translate(20px,10px)"), ("color:blue", "overflow:hidden;height:12px"), ("text-shadow:2px 2px 3px red;text-emphasis:dot", "")] {
+        let host = format!("#h{{margin:20px 0 0 80px;width:200px;{around}}}#p{{line-height:40px;height:40px}}");
+        let own = app(&format!("{host}#p{{display:list-item;list-style:'mark' inside}}#p::marker{{{style}}}"), "<div id=h><div id=p>some text</div></div>");
+        let like = app(&format!("{host}b{{font-weight:normal;{style}}}"), "<div id=h><div id=p><b>mark</b>some text</div></div>");
+        assert!(own.draw().pixels == like.draw().pixels, "{style} {around}");
+    }
 }

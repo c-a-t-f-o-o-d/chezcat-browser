@@ -4,7 +4,7 @@ use custom_properties::{Budget, Variables};
 
 pub(super) fn property(name: &str) -> bool {
     matches!(name, "unicode-bidi" | "white-space" | "white-space-collapse" | "white-space-trim" | "text-wrap-mode" | "tab-size")
-        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name) || text_decoration::property(name) || text_emphasis::property(name) || name == text_shadow::NAME || counters::property(name) || name == text_overflow::NAME || generated_content::property(name)
+        || vertical_align::property(name) || text_align::property(name) || name == HANGING_PUNCTUATION || ruby::property(name) || initial_letter::property(name) || text_decoration::property(name) || text_emphasis::property(name) || name == text_shadow::NAME || counters::property(name) || name == text_overflow::NAME || generated_content::property(name) || list_style::property(name)
 }
 
 /// The parts of a value of `white-space`. Those that are missing have their
@@ -135,6 +135,7 @@ pub(super) fn valid(name: &str, source: &str) -> bool {
         text_overflow::NAME => text_overflow::read(source).is_some(),
         name if generated_content::property(name) => generated_content::valid(name, source),
         name if counters::property(name) => counters::valid(name, source),
+        name if list_style::property(name) => list_style::valid(name, source),
         name if text_align::property(name) => text_align::valid(name, &value),
         HANGING_PUNCTUATION => HangingPunctuation::read(&value).is_some(),
         text_shadow::NAME => text_shadow::read(&value).is_some(),
@@ -164,6 +165,7 @@ fn reset(style: &mut Style, parent: Option<&Style>, name: &str) {
         text_overflow::NAME => style.line_ends = None,
         name if generated_content::property(name) => generated_content::reset(style, parent, name),
         name if counters::property(name) => counters::take(&mut style.counters, None, name),
+        name if list_style::property(name) => list_style::reset(style, parent, name),
         HANGING_PUNCTUATION => style.hanging = parent.map_or(HangingPunctuation::NONE, |parent| parent.hanging),
         "unicode-bidi" => style.direction_scope = DirectionScope::Normal,
         "white-space" => {
@@ -255,7 +257,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     let name = declaration.name.as_str();
     let parent = has_element_parent.then_some(parent);
     // Pictures inside of a sheet are as long as their files.
-    if name == "content" && !custom_properties::has_var(&declaration.value) { budget.work(declaration.value.len())?; budget.copy(declaration.value.len().saturating_mul(4).saturating_add(512))?; }
+    if matches!(name, "content" | list_style::IMAGE) && !custom_properties::has_var(&declaration.value) { budget.work(declaration.value.len())?; budget.copy(declaration.value.len().saturating_mul(4).saturating_add(512))?; }
     else { parser_storage(&declaration.value, budget)?; }
     let variable = custom_properties::has_var(&declaration.value);
     let substituted;
@@ -284,6 +286,7 @@ pub(super) fn apply(style: &mut Style, parent: &Style, declaration: &Declaration
     let accepted = if text_emphasis::property(name) { text_emphasis::literal(style, parent, name, source) }
         else if name == text_overflow::NAME { text_overflow::literal(style, parent, source) }
         else if generated_content::property(name) { generated_content::literal(style, parent, name, source, declaration.stylesheet) }
+        else if list_style::property(name) { list_style::literal(style, parent, name, source, declaration.stylesheet) }
         else if counters::property(name) { counters::literal(&mut style.counters, parent.and_then(|parent| parent.counters.as_deref()), name, source) } else { literal(style, parent, name, &value) };
     if !accepted && variable {
         reset(style, parent, name);

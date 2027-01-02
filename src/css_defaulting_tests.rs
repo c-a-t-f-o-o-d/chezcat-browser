@@ -19,7 +19,7 @@ pub(in crate::css) const VALUES: &[(&str, &str, &str)] = &[
     ("baseline-source", "first", "last"), ("alignment-baseline", "middle", "text-top"), ("baseline-shift", "3px", "bottom"), ("dominant-baseline", "middle", "hanging"), ("tab-size", "3", "10px"), ("overflow-wrap", "anywhere", "break-word"),
     ("word-break", "break-all", "keep-all"), ("line-break", "anywhere", "loose"), ("hyphens", "none", "auto"),
     ("math-style", "compact", "compact"), ("math-shift", "compact", "compact"), ("math-depth", "2", "3"),
-    ("list-style-type", "square", "none"), ("caption-side", "bottom", "bottom"), ("border-spacing", "5px", "6px"),
+    ("list-style-type", "square", "none"), ("list-style-image", "url(a.png)", "url(b.png)"), ("list-style-position", "inside", "inside"), ("marker-side", "match-parent", "match-parent"), ("caption-side", "bottom", "bottom"), ("border-spacing", "5px", "6px"),
     ("visibility", "hidden", "hidden"), ("pointer-events", "none", "all"), ("image-rendering", "pixelated", "pixelated"),
     ("display", "flex", "inline-block"), ("position", "relative", "absolute"), ("float", "left", "right"), ("clear", "left", "both"), ("top", "1px", "2px"), ("right", "1px", "2px"),
     ("bottom", "1px", "2px"), ("left", "1px", "2px"), ("z-index", "3", "4"), ("order", "3", "4"), ("opacity", "0.5", "0.25"),
@@ -355,7 +355,7 @@ const SHORT: &[(&str, &[&str])] = &[
     ("flex", &["none", "auto", "5", "5 7px", "7px"]), ("flex-flow", &["column-reverse", "wrap", "nowrap row"]),
     ("font", &["15px Verdana", "oblique 15px/3 Verdana", "small-caps 600 expanded 15px Verdana"]), ("font-synthesis", &["none", "weight", "style small-caps"]),
     ("font-variant", &["normal", "none", "all-small-caps tabular-nums"]), ("gap", &["7px", "7px 8px"]), ("grid-column", &["4", "4 / 5", "span 2"]),
-    ("inset", &["7px", "7px auto", "7px 8px 9px"]), ("list-style", &["none", "circle", "inside"]), ("margin", &["7px", "7px auto", "7px 8px 9px 6px"]),
+    ("inset", &["7px", "7px auto", "7px 8px 9px"]), ("list-style", &["none", "circle", "inside", "url(c.png) inside"]), ("margin", &["7px", "7px auto", "7px 8px 9px 6px"]),
     ("overflow", &["clip", "auto", "visible"]), ("padding", &["7px", "7px 8px"]), ("place-content", &["end", "start end"]), ("place-items", &["end", "start end"]),
     ("place-self", &["end", "start end"]), ("scroll-margin", &["7px", "7px 8px"]), ("scroll-padding", &["7px", "auto 8px"]),
     ("text-decoration", &["none", "line-through", "dotted"]), ("text-emphasis", &["none", "open dot", "'x' red"]), ("white-space", &["normal", "pre-line", "nowrap", "preserve discard-after"]), ("vertical-align", &["baseline", "first text-top", "middle 2px", "super"]),
@@ -377,7 +377,7 @@ fn a_shorthand_acts_like_all_of_its_parts_at_once() {
     let mut found = Vec::new();
     for (name, values) in SHORT {
         let parts: Vec<&str> = property_table::places(name, false).into_iter().map(|at| LONGHANDS[at].name).collect();
-        assert!(parts.len() > 1 || *name == "list-style", "{name}");
+        assert!(parts.len() > 1, "{name}");
         let others: Vec<_> = VALUES.iter().filter(|(own, ..)| parts.contains(own)).collect();
         assert_eq!(others.len(), parts.len(), "{name}");
         let all = |end: &str| others.iter().map(|(part, one, _)| format!("{part}:{one}{end};")).collect::<String>();

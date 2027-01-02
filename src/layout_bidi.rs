@@ -361,23 +361,17 @@ impl<'a> Engine<'a> {
         self.pre_text(&part, style, link) && unforced
     }
 
-    /// The text of a marker, beside the side where the lines of its item
-    /// begin. Numbers and their suffix can have different directions.
-    pub(super) fn marker_runs(&mut self, text: String, sides: [i32; 2], y: i32, style: &Style) -> std::ops::Range<usize> {
+    /// The text of a marker from the corner of the page, and its width with the
+    /// space at its end. Numbers and their suffix can have different
+    /// directions.
+    pub(super) fn marker_runs(&mut self, text: &str, style: &Style) -> (std::ops::Range<usize>, i32) {
         let first = self.leaves.runs.len();
-        // A space at the end of the text is the room beside the item.
-        let (text, gap) = match text.strip_suffix(' ') { Some(text) => (text.to_string(), (8.0 * self.zoom) as i32), None => (text, 0) };
-        if text.is_empty() { return first..first; }
-        if style.spacing_rtl {
-            self.paragraph_runs(&text, Some(true), style, None);
-            for run in &mut self.leaves.runs[first..] { (run.x, run.y) = (run.x.saturating_add(sides[1]).saturating_add(gap), y); }
-        } else {
-            let outer = (self.text_level.take(), std::mem::take(&mut self.text_places));
-            let width = self.text_width(&text, style);
-            self.add_run(text, sides[0] - width - gap, y, style, None);
-            (self.text_level, self.text_places) = outer;
-        }
-        first..self.leaves.runs.len()
+        let shown = text.trim_end_matches(' ');
+        let gap = if shown.len() == text.len() { 0 } else { self.text_width(&text[shown.len()..], style) };
+        if shown.is_empty() { return (first..first, gap); }
+        let width = self.paragraph_runs(shown, Some(style.spacing_rtl), style, None);
+        if style.spacing_rtl { for run in &mut self.leaves.runs[first..] { run.x = run.x.saturating_add(gap); } }
+        (first..self.leaves.runs.len(), width.saturating_add(gap))
     }
 
     /// A text as a paragraph of its own from the corner of the page, and its

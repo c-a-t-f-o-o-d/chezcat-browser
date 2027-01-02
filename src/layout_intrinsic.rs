@@ -601,7 +601,7 @@ impl Engine<'_> {
                         {
                             continue;
                         }
-                        if self.ruby.aside(child) { continue; }
+                        if self.ruby.aside(child) || self.outside_marker(child) { continue; }
                         if matches!(&self.doc.nodes[child].kind, NodeKind::Element { tag, .. } if tag == "br")
                         {
                             if first_line.is_none() && preferred_tabs_compatible { first_preferred_tab = preferred_tab; first_tab_free = tabs == 0; }

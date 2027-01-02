@@ -6,7 +6,7 @@ fn boxes(sheet: &str, body: &str) -> String {
     let output = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
     output.computed_properties.generated().iter().map(|made| {
         let name = doc.attr(made.element, "id").unwrap_or_else(|| match &doc.nodes[made.element].kind { NodeKind::Element { tag, .. } => tag, _ => "?" });
-        format!("{name}{}{}", if made.after { "<" } else { ">" }, made.text())
+        format!("{name}{}{}", match made.side { Side::Before => ">", Side::After => "<", _ => "*" }, made.text())
     }).collect::<Vec<_>>().join(" ")
 }
 

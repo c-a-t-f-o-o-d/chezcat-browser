@@ -77,7 +77,7 @@ fn links_labels_and_events_go_on_by_the_document() {
 
 #[test]
 fn a_closed_details_keeps_its_content_hidden() {
-    let texts = |body: &str| seen("", body).0.into_iter().map(|run| run.0.trim().to_owned()).collect::<Vec<_>>();
+    let texts = |body: &str| seen("summary{list-style:none}", body).0.into_iter().map(|run| run.0.trim().to_owned()).collect::<Vec<_>>();
     assert_eq!(texts("<details class=c><summary>one</summary>two</details>three"), ["one", "three"]);
     assert_eq!(texts("<details class=c open><summary>one</summary>two</details>three"), ["one", "two", "three"]);
     assert_eq!(texts("<details><summary class=c>one</summary><p class=c>two</details>three"), ["one", "three"]);

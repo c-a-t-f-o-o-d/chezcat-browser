@@ -51,8 +51,8 @@ impl Display {
 /// The names that need no display type of their own in the layout.
 const NAMES: [&str; 8] = ["list-item", "flow-root list-item", "flow-root", "table-caption", "table-header-group", "table-footer-group", "inline math", "block math"];
 
-/// A value with one word for each part, in any order. `run-in`, columns
-/// and inline list items are not laid out and are refused.
+/// A value with one word for each part, in any order. `run-in` and columns
+/// are not laid out and are refused.
 pub(super) fn parse(value: &str) -> Option<(Display, Option<&'static str>)> {
     let single = match value {
         "none" => Display::None,
@@ -85,7 +85,8 @@ fn words(value: &str) -> Option<(Display, Option<&'static str>)> {
     let inline = outside.unwrap_or(matches!(inside, Some("math" | "ruby")));
     if item {
         return match inside {
-            _ if inline => None,
+            None | Some("flow") if inline => Some((Display::Inline, Some("inline list-item"))),
+            Some("flow-root") if inline => Some((Display::InlineBlock, Some("inline flow-root list-item"))),
             None | Some("flow") => Some((Display::Block, Some("list-item"))),
             Some("flow-root") => Some((Display::Block, Some("flow-root list-item"))),
             _ => None,
@@ -112,8 +113,10 @@ fn words(value: &str) -> Option<(Display, Option<&'static str>)> {
 
 impl Style {
     pub(crate) fn list_item(&self) -> bool {
-        self.display == Display::Block && matches!(self.display_alias, Some("list-item" | "flow-root list-item"))
+        matches!(self.display, Display::Block | Display::Inline | Display::InlineBlock) && self.display_alias.is_some_and(|alias| alias.ends_with("list-item"))
     }
+    /// Whether the marker of an item stands in its first line.
+    pub(crate) fn marker_inside(&self) -> bool { self.list_inside || self.display == Display::Inline }
     /// Whether the value alone gives a block a flow of its own.
     pub(crate) fn flow_root(&self) -> bool {
         self.display == Display::Block && matches!(self.display_alias, Some("flow-root" | "flow-root list-item"))
@@ -148,6 +151,7 @@ fn inlinify(style: &mut Style) {
     (style.display, style.display_alias) = match style.display {
         Display::Block if style.display_alias == Some("block math") => (Display::Inline, Some("inline math")),
         Display::Block if style.ruby_block() => (Display::Inline, Some("ruby")),
+        Display::Block if style.list_item() => (Display::InlineBlock, Some("inline flow-root list-item")),
         Display::Block => (Display::InlineBlock, None),
         Display::Flex => (Display::InlineFlex, None),
         Display::Grid => (Display::InlineGrid, None),
@@ -173,6 +177,7 @@ pub(super) fn settle(style: &mut Style, doc: &Document, node: usize, parent: &St
         let display = style.display.blockified();
         if style.display_alias == Some("inline math") { style.display_alias = Some("block math"); }
         else if style.ruby_role() == Some(ruby::Role::Container) { style.display_alias = Some(ruby::BLOCK); }
+        else if display != style.display && style.list_item() { style.display_alias = Some(if style.display == Display::Inline { "list-item" } else { "flow-root list-item" }); }
         else if display != style.display || matches!(style.display_alias, Some("table-caption" | "inline-table")) { style.display_alias = None; }
         style.display = display;
     }

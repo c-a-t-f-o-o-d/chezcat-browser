@@ -157,6 +157,9 @@ pub(super) fn defaults(style: &mut Style, tag: &str) {
     if matches!(tag, "ol" | "ul" | "menu") { put(&mut style.counters, RESET, one(ITEM, Some(0), false)); }
 }
 
+/// The element is an item that does not count itself.
+pub(super) fn uncounted(style: &mut Style) { put(&mut style.counters, INCREMENT, one(ITEM, Some(0), false)); }
+
 /// The attributes of lists and their items.
 pub(super) fn hints(style: &mut Style, doc: &Document, node: usize, tag: &str) {
     let number = |name| doc.attr(node, name).and_then(crate::forms::parse_tab_index);

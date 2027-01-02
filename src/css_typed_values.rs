@@ -51,6 +51,7 @@ pub(super) enum Typed {
     AlignSelf(Option<FlexAlign>),
     Decoration(Option<std::sync::Arc<text_decoration::TextDecoration>>),
     ListStyle(ListStyle),
+    List(list_style::List),
     CaptionBottom(bool),
     FontSize(FontSize),
     LineHeight(LineHeight),
@@ -150,7 +151,7 @@ fn literal(name: &str, value: &str) -> Option<Typed> {
             Typed::Decoration(own)
         }),
         "list-style-type" => list_style::kind(value).map(Typed::ListStyle),
-        "list-style" => list_style::shorthand(value).map(Typed::ListStyle),
+        "list-style" => list_style::shorthand(value).map(Typed::List),
         "caption-side" => match value { "top" => Some(Typed::CaptionBottom(false)), "bottom" => Some(Typed::CaptionBottom(true)), _ => None },
         _ => None,
     }
@@ -270,6 +271,7 @@ impl Typed {
             Self::AlignSelf(value) => style.align_self = *value,
             Self::Decoration(value) => style.decoration.clone_from(value),
             Self::ListStyle(value) => style.list_style.clone_from(value),
+            Self::List(value) => value.apply(style, stylesheet),
             Self::CaptionBottom(value) => style.caption_bottom = *value,
         }
         true
