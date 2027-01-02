@@ -3737,6 +3737,73 @@ pub fn decode_teletex_initial_candidate(
     teletex_initial_candidate_value(decode_exact(input).map_err(TeletexInitialError::Invalid)?)
 }
 
+const VIDEOTEX_STRING_TAG: Tag = Tag {
+    class: TagClass::Universal, constructed: false, number: 21,
+};
+
+/// A graphic in the initial ISO-IR 102 G0 state of VideotexString.
+/// SPACE and DELETE have separate identities outside that graphic set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VideotexInitialCharacter {
+    Space,
+    Delete,
+    Ir102(u8),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VideotexInitialCandidate {
+    pub characters: Vec<VideotexInitialCharacter>,
+}
+
+/// ISO-IR 102 code table: six positions have no graphic. Position 5/15 is
+/// a nonspacing mark whose association is outside this initial graphic slice.
+fn videotex_initial_ir102_graphic(byte: u8) -> bool {
+    (0x21..=0x7e).contains(&byte) &&
+        !matches!(byte, 0x5c | 0x5e | 0x5f | 0x60 | 0x7b | 0x7d | 0x7e)
+}
+
+/// Encode the source-established initial G0 graphics only. C0/C1 controls,
+/// further registrations and shifts require their own registered semantics.
+pub fn encode_videotex_initial_candidate(value: &VideotexInitialCandidate) -> Result<Vec<u8>, String> {
+    if value.characters.len() > MAX_VALUE_BYTES {
+        return Err("VideotexString value limit exceeded.".into());
+    }
+    let mut contents = Vec::new();
+    contents.try_reserve_exact(value.characters.len())
+        .map_err(|_| "VideotexString allocation failed.".to_owned())?;
+    for character in &value.characters {
+        contents.push(match *character {
+            VideotexInitialCharacter::Space => b' ',
+            VideotexInitialCharacter::Delete => 0x7f,
+            VideotexInitialCharacter::Ir102(byte) if videotex_initial_ir102_graphic(byte) => byte,
+            VideotexInitialCharacter::Ir102(_) => return Err("Unassigned or conditional ISO-IR 102 graphic.".into()),
+        });
+    }
+    encode(VIDEOTEX_STRING_TAG, &contents)
+}
+
+pub fn videotex_initial_candidate_value(tlv: Tlv<'_>) -> Result<VideotexInitialCandidate, String> {
+    if tlv.tag != VIDEOTEX_STRING_TAG {
+        return Err("Expected primitive DER VideotexString.".into());
+    }
+    let mut characters = Vec::new();
+    characters.try_reserve_exact(tlv.value.len())
+        .map_err(|_| "VideotexString allocation failed.".to_owned())?;
+    for &byte in tlv.value {
+        characters.push(match byte {
+            b' ' => VideotexInitialCharacter::Space,
+            0x7f => VideotexInitialCharacter::Delete,
+            byte if videotex_initial_ir102_graphic(byte) => VideotexInitialCharacter::Ir102(byte),
+            _ => return Err("Unsupported VideotexString initial-state transfer.".into()),
+        });
+    }
+    Ok(VideotexInitialCandidate { characters })
+}
+
+pub fn decode_videotex_initial_candidate(input: &[u8]) -> Result<VideotexInitialCandidate, String> {
+    videotex_initial_candidate_value(decode_exact(input)?)
+}
+
 const UTF8_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 12,
 };
@@ -5530,6 +5597,53 @@ mod tests {
             Err(ObjectDescriptorError::UnsupportedAssociation));
         assert!(encode_object_descriptor(&ObjectDescriptor {
             graphics: vec![DescriptorGraphic::Space; MAX_VALUE_BYTES + 1] }).is_err());
+    }
+
+    #[test]
+    fn videotex_initial_candidate_preserves_own_tag_and_ir102_graphics() {
+        let mut count = 0;
+        for byte in 0x21..=0x7e {
+            if !videotex_initial_ir102_graphic(byte) {
+                continue;
+            }
+            let value = VideotexInitialCandidate { characters: vec![
+                VideotexInitialCharacter::Ir102(byte),
+            ] };
+            let frame = [0x15, 1, byte];
+            assert_eq!(encode_videotex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_videotex_initial_candidate(&frame).unwrap(), value);
+            assert!(decode_teletex_initial_candidate(&frame).is_err());
+            count += 1;
+        }
+        assert_eq!(count, 87);
+        assert_eq!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
+            characters: vec![] }).unwrap(), [0x15, 0]);
+        let value = VideotexInitialCandidate { characters: vec![
+            VideotexInitialCharacter::Space, VideotexInitialCharacter::Ir102(b'A'),
+            VideotexInitialCharacter::Ir102(b'A'), VideotexInitialCharacter::Delete,
+        ] };
+        let frame = [0x15, 4, b' ', b'A', b'A', 0x7f];
+        assert_eq!(encode_videotex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_videotex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn videotex_initial_candidate_refuses_unestablished_transfers_and_malformed_der() {
+        for byte in [0x00, 0x08, 0x1b, 0x5c, 0x5e, 0x5f, 0x60, 0x7b,
+                     0x7d, 0x7e, 0x80, 0x9b, 0xff] {
+            assert!(decode_videotex_initial_candidate(&[0x15, 1, byte]).is_err());
+            assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
+                characters: vec![VideotexInitialCharacter::Ir102(byte)] }).is_err());
+        }
+        for frame in [&[][..], &[0x15][..], &[0x15, 1][..], &[0x14, 1, b'A'][..],
+                      &[0x35, 0][..], &[0x15, 0x81, 1, b'A'][..],
+                      &[0x15, 0, 0x15, 0][..]] {
+            assert!(decode_videotex_initial_candidate(frame).is_err(), "accepted {frame:?}");
+        }
+        assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
+            characters: vec![VideotexInitialCharacter::Ir102(b' ')] }).is_err());
+        assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
+            characters: vec![VideotexInitialCharacter::Ir102(0x7f)] }).is_err());
     }
 
     #[test]
