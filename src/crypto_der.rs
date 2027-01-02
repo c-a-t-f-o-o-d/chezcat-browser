@@ -576,6 +576,70 @@ pub struct EmbeddedPdvSchema<'a> {
     pub osi: Option<EmbeddedOsiContext<'a>>,
 }
 
+/// Candidate constraints from one admitted operation. An empty allowed list
+/// excludes every identification; None leaves the alternative unconstrained.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EmbeddedIdentificationKind {
+    Syntaxes, Syntax, PresentationContextId, ContextNegotiation, TransferSyntax, Fixed,
+}
+
+impl EmbeddedIdentification {
+    fn kind(&self) -> EmbeddedIdentificationKind {
+        match self {
+            Self::Syntaxes { .. } => EmbeddedIdentificationKind::Syntaxes,
+            Self::Syntax(_) => EmbeddedIdentificationKind::Syntax,
+            Self::PresentationContextId(_) => EmbeddedIdentificationKind::PresentationContextId,
+            Self::ContextNegotiation { .. } => EmbeddedIdentificationKind::ContextNegotiation,
+            Self::TransferSyntax(_) => EmbeddedIdentificationKind::TransferSyntax,
+            Self::Fixed => EmbeddedIdentificationKind::Fixed,
+        }
+    }
+}
+
+/// A proposed context pairs its canonical INTEGER contents with the explicit
+/// transfer OID. The caller freezes this snapshot for one operation.
+pub struct EmbeddedProposedContext<'a> {
+    pub context_id: &'a [u8],
+    pub transfer_oid: &'a [Vec<u8>],
+}
+
+pub struct EmbeddedPdvConstraints<'a> {
+    pub allowed_modes: Option<&'a [EmbeddedIdentificationKind]>,
+    pub proposed: Option<&'a [EmbeddedProposedContext<'a>]>,
+}
+
+fn embedded_candidate_constraints(identification: &EmbeddedIdentification,
+    constraints: &EmbeddedPdvConstraints<'_>) -> Result<(), EmbeddedPdvError>
+{
+    if let Some(modes) = constraints.allowed_modes {
+        if modes.len() > 6 {
+            return Err(EmbeddedPdvError::InvalidDescriptor("Too many EMBEDDED PDV alternative constraints.".into()));
+        }
+        if !modes.contains(&identification.kind()) {
+            return Err(EmbeddedPdvError::Constraint);
+        }
+    }
+    if let EmbeddedIdentification::ContextNegotiation { context_id, transfer_oid } = identification {
+        let proposed = constraints.proposed.ok_or(EmbeddedPdvError::UnresolvedBinding)?;
+        if proposed.len() > MAX_EMBEDDED_BINDINGS {
+            return Err(EmbeddedPdvError::Resource("EMBEDDED PDV proposed context limit exceeded.".into()));
+        }
+        let mut matched = false;
+        for (index, entry) in proposed.iter().enumerate() {
+            validate_integer_contents(entry.context_id).map_err(EmbeddedPdvError::InvalidDescriptor)?;
+            encode_oid(entry.transfer_oid).map_err(EmbeddedPdvError::InvalidDescriptor)?;
+            if proposed[..index].iter().any(|prior| prior.context_id == entry.context_id) {
+                return Err(EmbeddedPdvError::InvalidDescriptor("Duplicate proposed OSI context identifier.".into()));
+            }
+            if entry.context_id == context_id.as_slice() && entry.transfer_oid == transfer_oid.as_slice() {
+                matched = true;
+            }
+        }
+        if !matched { return Err(EmbeddedPdvError::Constraint); }
+    }
+    Ok(())
+}
+
 fn embedded_error(message: String) -> EmbeddedPdvError {
     if message.contains("limit") || message.contains("allocation") || message.contains("overflow") {
         EmbeddedPdvError::Resource(message)
@@ -728,6 +792,18 @@ fn embedded_binding<'a>(identification: &EmbeddedIdentification,
 pub fn decode_embedded_pdv<'a>(input: &'a [u8], schema: &EmbeddedPdvSchema<'_>)
     -> Result<EmbeddedPdvValue<'a>, EmbeddedPdvError>
 {
+    decode_embedded_pdv_impl(input, schema, None)
+}
+
+pub fn decode_embedded_pdv_with_constraints<'a>(input: &'a [u8], schema: &EmbeddedPdvSchema<'_>,
+    constraints: &EmbeddedPdvConstraints<'_>) -> Result<EmbeddedPdvValue<'a>, EmbeddedPdvError>
+{
+    decode_embedded_pdv_impl(input, schema, Some(constraints))
+}
+
+fn decode_embedded_pdv_impl<'a>(input: &'a [u8], schema: &EmbeddedPdvSchema<'_>,
+    constraints: Option<&EmbeddedPdvConstraints<'_>>) -> Result<EmbeddedPdvValue<'a>, EmbeddedPdvError>
+{
     let outer = decode_exact(input).map_err(embedded_error)?;
     if outer.tag != EMBEDDED_PDV_TAG {
         return Err(EmbeddedPdvError::Malformed("Expected constructed universal DER EMBEDDED PDV.".into()));
@@ -742,6 +818,9 @@ pub fn decode_embedded_pdv<'a>(input: &'a [u8], schema: &EmbeddedPdvSchema<'_>)
         return Err(EmbeddedPdvError::Malformed("EMBEDDED PDV requires primitive context 2 data.".into()));
     }
     let binding = embedded_binding(&identification, schema)?;
+    if let Some(constraints) = constraints {
+        embedded_candidate_constraints(&identification, constraints)?;
+    }
     let property = binding.handles_invalid_encodings.ok_or(EmbeddedPdvError::UnresolvedBinding)?;
     let payload_status = match (binding.validate_payload)(data.value) {
         Ok(()) => EmbeddedPayloadStatus::Valid,
@@ -755,7 +834,24 @@ pub fn decode_embedded_pdv<'a>(input: &'a [u8], schema: &EmbeddedPdvSchema<'_>)
 pub fn encode_embedded_pdv(identification: &EmbeddedIdentification, data_value: &[u8],
     schema: &EmbeddedPdvSchema<'_>) -> Result<Vec<u8>, EmbeddedPdvError>
 {
+    encode_embedded_pdv_impl(identification, data_value, schema, None)
+}
+
+pub fn encode_embedded_pdv_with_constraints(identification: &EmbeddedIdentification,
+    data_value: &[u8], schema: &EmbeddedPdvSchema<'_>, constraints: &EmbeddedPdvConstraints<'_>)
+    -> Result<Vec<u8>, EmbeddedPdvError>
+{
+    encode_embedded_pdv_impl(identification, data_value, schema, Some(constraints))
+}
+
+fn encode_embedded_pdv_impl(identification: &EmbeddedIdentification, data_value: &[u8],
+    schema: &EmbeddedPdvSchema<'_>, constraints: Option<&EmbeddedPdvConstraints<'_>>)
+    -> Result<Vec<u8>, EmbeddedPdvError>
+{
     let binding = embedded_binding(identification, schema)?;
+    if let Some(constraints) = constraints {
+        embedded_candidate_constraints(identification, constraints)?;
+    }
     binding.handles_invalid_encodings.ok_or(EmbeddedPdvError::UnresolvedBinding)?;
     (binding.validate_payload)(data_value).map_err(EmbeddedPdvError::Payload)?;
     let choice = encode_embedded_identification(identification).map_err(embedded_error)?;
@@ -9925,6 +10021,70 @@ mod tests {
         assert_eq!(handled.payload_status, EmbeddedPayloadStatus::ApplicationHandledInvalid);
         assert_eq!(handled.data_value, &[0, 0]);
         assert!(matches!(encode_embedded_pdv(&id, &[0, 0], &handler_schema), Err(EmbeddedPdvError::Payload(_))));
+    }
+
+    #[test]
+    fn embedded_pdv_candidate_requires_the_proposed_transfer_oid() {
+        let transfer = vec![vec![1], vec![2], vec![4]];
+        let other_transfer = vec![vec![1], vec![2], vec![5]];
+        let id = EmbeddedIdentification::ContextNegotiation { context_id: vec![7], transfer_oid: transfer.clone() };
+        let bindings = [EmbeddedPdvBinding {
+            identification: id.clone(), type_identity: "selected type", transfer_identity: "selected transfer",
+            validate_payload: embedded_selected_payload, handles_invalid_encodings: Some(false),
+            application_handler: false,
+        }];
+        let proposed_ids: [&[u8]; 1] = [&[7]];
+        let schema = EmbeddedPdvSchema { bindings: &bindings, osi: Some(EmbeddedOsiContext {
+            negotiating: true, defined: &[], proposed: &proposed_ids,
+        }) };
+        let encoded = encode_embedded_pdv(&id, &[0xaa, 0xbb], &schema).unwrap();
+        let matching = [EmbeddedProposedContext { context_id: &[7], transfer_oid: &transfer }];
+        let allowed = [EmbeddedIdentificationKind::ContextNegotiation];
+        let constraints = EmbeddedPdvConstraints { allowed_modes: Some(&allowed), proposed: Some(&matching) };
+        assert_eq!(encode_embedded_pdv_with_constraints(&id, &[0xaa, 0xbb], &schema, &constraints).unwrap(), encoded);
+        assert_eq!(decode_embedded_pdv_with_constraints(&encoded, &schema, &constraints).unwrap().data_value,
+                   &[0xaa, 0xbb]);
+
+        let wrong = [EmbeddedProposedContext { context_id: &[7], transfer_oid: &other_transfer }];
+        let constraints = EmbeddedPdvConstraints { allowed_modes: Some(&allowed), proposed: Some(&wrong) };
+        assert!(matches!(encode_embedded_pdv_with_constraints(&id, &[0xaa, 0xbb], &schema, &constraints),
+                         Err(EmbeddedPdvError::Constraint)));
+        assert!(matches!(decode_embedded_pdv_with_constraints(&encoded, &schema, &constraints),
+                         Err(EmbeddedPdvError::Constraint)));
+        let missing = EmbeddedPdvConstraints { allowed_modes: Some(&allowed), proposed: None };
+        assert!(matches!(decode_embedded_pdv_with_constraints(&encoded, &schema, &missing),
+                         Err(EmbeddedPdvError::UnresolvedBinding)));
+        let duplicate = [
+            EmbeddedProposedContext { context_id: &[7], transfer_oid: &transfer },
+            EmbeddedProposedContext { context_id: &[7], transfer_oid: &other_transfer },
+        ];
+        let constraints = EmbeddedPdvConstraints { allowed_modes: Some(&allowed), proposed: Some(&duplicate) };
+        assert!(matches!(decode_embedded_pdv_with_constraints(&encoded, &schema, &constraints),
+                         Err(EmbeddedPdvError::InvalidDescriptor(_))));
+    }
+
+    #[test]
+    fn embedded_pdv_candidate_enforces_allowed_identification_mode() {
+        let fixed = EmbeddedIdentification::Fixed;
+        let syntax = EmbeddedIdentification::Syntax(vec![vec![1], vec![2], vec![3]]);
+        let bindings = [
+            EmbeddedPdvBinding { identification: fixed.clone(), type_identity: "fixed type",
+                transfer_identity: "fixed transfer", validate_payload: embedded_selected_payload,
+                handles_invalid_encodings: Some(false), application_handler: false },
+            EmbeddedPdvBinding { identification: syntax.clone(), type_identity: "registered type",
+                transfer_identity: "registered transfer", validate_payload: embedded_selected_payload,
+                handles_invalid_encodings: Some(false), application_handler: false },
+        ];
+        let schema = EmbeddedPdvSchema { bindings: &bindings, osi: None };
+        let allowed = [EmbeddedIdentificationKind::Fixed];
+        let constraints = EmbeddedPdvConstraints { allowed_modes: Some(&allowed), proposed: None };
+        let fixed_der = encode_embedded_pdv_with_constraints(&fixed, &[0xaa, 0xbb], &schema, &constraints).unwrap();
+        assert_eq!(decode_embedded_pdv_with_constraints(&fixed_der, &schema, &constraints).unwrap().identification, fixed);
+        let syntax_der = encode_embedded_pdv(&syntax, &[0xaa, 0xbb], &schema).unwrap();
+        assert!(matches!(encode_embedded_pdv_with_constraints(&syntax, &[0xaa, 0xbb], &schema, &constraints),
+                         Err(EmbeddedPdvError::Constraint)));
+        assert!(matches!(decode_embedded_pdv_with_constraints(&syntax_der, &schema, &constraints),
+                         Err(EmbeddedPdvError::Constraint)));
     }
 
     fn external_selected_transfer(bytes: &[u8], unused: u8) -> Result<(), String> {
