@@ -558,6 +558,11 @@ impl ComputedValues {
         if key == "vector-effect" { self.vector_effect = None; }
         if let Some(n) = geometry::property(key) { self.unknown |= 1 << n; }
     }
+    /// The computed value of a geometry property as CSS writes it.
+    pub(crate) fn geometry_text(own:Option<&Self>,key:&str)->ImageResult<String> {
+        if own.is_some_and(|own|geometry::property(key).is_some_and(|n|own.unknown&(1<<n)!=0)) {return Err("SVG computed geometry is unavailable.".into());}
+        geometry::text(own.and_then(|own|own.geometry.as_deref()),key)
+    }
     pub(crate) fn resolve(&self,key:&str,reference:f64)->ImageResult<Option<f64>> {
         if geometry::property(key).is_some_and(|n|self.unknown&(1<<n)!=0) {return Err("SVG computed geometry is unavailable.".into());}
         geometry::resolve(&Style {geometry:self.geometry.clone(),..Style::default()},key,reference)

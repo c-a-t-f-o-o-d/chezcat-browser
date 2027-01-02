@@ -41,8 +41,8 @@ if(head.nextElementSibling!==body||body.previousElementSibling!==head||get.call(
 }
 
 #[test]
-fn element_siblings_distinguish_template_hosts_from_unsupported_inert_or_foreign_nodes() {
-    let(mut doc,mut forms,mut page)=fixture("<!doctype html><title>Sibling refusals</title><body><div><span id=a></span><template id=template><span id=inert></span></template><span id=b></span></div><div><span id=blocked></span><object><span id=hidden></span></object><span id=other></span></div><div><span id=before></span><svg id=foreign>foreign text</svg><span id=after></span></div>");
+fn element_siblings_distinguish_template_hosts_from_their_content_and_reach_foreign_nodes() {
+    let(mut doc,mut forms,mut page)=fixture("<!doctype html><title>Sibling reads</title><body><div><span id=a></span><template id=template><span id=inert></span></template><span id=b></span></div><div><span id=blocked></span><object><span id=hidden></span></object><span id=other></span></div><div><span id=before></span><svg id=foreign>foreign text</svg><span id=after></span></div>");
     run(&mut doc, &mut forms, &mut page, r#"
 var a=document.getElementById('a'),b=document.getElementById('b'),template=document.getElementById('template');
 var blocked=document.getElementById('blocked'),before=document.getElementById('before'),after=document.getElementById('after');
@@ -53,11 +53,10 @@ if(a.nextSibling!==template||a.nextElementSibling!==template||template.nextEleme
 "#);
     run(&mut doc, &mut forms, &mut page, "var object=blocked.nextElementSibling;if(object.localName!=='object'||object.previousElementSibling!==blocked||object.nextElementSibling.id!=='other'||document.querySelector('object')!==object||document.getElementById('hidden')!==null)throw 'object host between its siblings';");
     let snapshot=format!("{:?}",doc.nodes);
-    for source in ["before.nextElementSibling;","foreign.nextElementSibling;","foreignText.nextElementSibling;"] {
-        page.clear_console();let out=page.console_eval(&mut doc,&mut forms,source);
-        assert_eq!(out.errors,1,"{source}\n{}",page.report());
+    for source in ["if(before.nextElementSibling!==foreign)throw 'drawing after';","if(foreign.nextElementSibling!==after||foreign.previousElementSibling!==before)throw 'beside a drawing';","if(foreignText.nextElementSibling!==null)throw 'text in a drawing';"] {
+        run(&mut doc,&mut forms,&mut page,source);
         assert_eq!(format!("{:?}",doc.nodes),snapshot,"{source}");
-        run(&mut doc,&mut forms,&mut page,"if(a.nextSibling!==template||template.nextElementSibling!==b||text.data!=='kept'||document.title!=='Sibling refusals'||document.getElementById('after')!==after||document.getElementById('hidden')!==null)throw 'sibling refusal altered existing boundaries';");
+        run(&mut doc,&mut forms,&mut page,"if(a.nextSibling!==template||template.nextElementSibling!==b||text.data!=='kept'||document.title!=='Sibling reads'||document.getElementById('after')!==after||document.getElementById('hidden')!==null)throw 'sibling reads altered existing boundaries';");
     }
     run(&mut doc,&mut forms,&mut page,"text.arbitrarySiblingState=17;if(text.arbitrarySiblingState!==17||text.data!=='kept')throw 'ordinary CharacterData state';");
     assert_eq!(format!("{:?}",doc.nodes),snapshot);

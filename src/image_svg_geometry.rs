@@ -8,6 +8,13 @@ pub(super) enum Value {
     Length(Length),
 }
 impl Value {
+    /// The computed value. A length out of range is an error.
+    fn text(&self) -> ImageResult<String> {
+        match self {
+            Self::Auto => Ok("auto".into()),
+            Self::Length(length) => length.text(),
+        }
+    }
     pub(super) fn resolve(&self, reference: f64) -> ImageResult<Option<f64>> {
         match self {
             Self::Auto => Ok(None),
@@ -116,6 +123,11 @@ pub(super) fn resolve(style: &Style, key: &str, reference: f64) -> ImageResult<O
         .geometry
         .as_deref()
         .map_or_else(|| Geometry::default().values[index].resolve(reference), |g| g.values[index].resolve(reference))
+}
+/// The computed value of a property. Without a style it is the initial one.
+pub(super) fn text(style: Option<&Geometry>, key: &str) -> ImageResult<String> {
+    let index = property(key).ok_or("Unknown SVG geometry property.")?;
+    style.map_or_else(|| Geometry::default().values[index].text(), |own| own.values[index].text())
 }
 pub(super) fn font_size(
     style: &mut Style,

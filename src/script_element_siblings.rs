@@ -1,4 +1,4 @@
-//! Finite NonDocumentTypeChildNode reads over real, guarded sibling vectors.
+//! The element siblings of a node, in every kind of document and namespace.
 //! https://dom.spec.whatwg.org/#interface-nondocumenttypechildnode
 use super::*;
 
@@ -22,6 +22,9 @@ pub(super) fn operation(name:&str)->Option<(Family,bool)> {
 impl Bridge<'_> {
     pub(super) fn element_sibling_family(&self,object:u32)->Option<Family> {
         if self.frame_element_sibling_receiver(object) {return Some(Family::Element);}
+        if let Some(kind)=self.inert_node_type(object) {
+            return match kind {1=>Some(Family::Element),3|4|7|8=>Some(Family::CharacterData),_=>None};
+        }
         let node=node_index(object).filter(|&node|self.dom_accessible(node))?;
         match self.doc.nodes.get(node)?.kind {
             NodeKind::Element {..}=>Some(Family::Element),
@@ -35,37 +38,13 @@ impl Bridge<'_> {
             && !self.form_named_control(object,name)
     }
 
-    // Existing ownership/inert admission remains authoritative. A physical
-    // ancestry containing an unsupported foreign or inaccessible node cannot
-    // become traversable merely because this operation returns no text.
-    fn element_sibling_ancestry(&mut self,node:usize)->Result<(),String> {
-        let mut current=node;
-        for _ in 0..self.doc.nodes.len() {
-            self.state.work(1)?;
-            let item=self.doc.nodes.get(current).ok_or("Invalid element-sibling ancestry index.")?;
-            if current==0 {return Ok(());}
-            if item.namespace==crate::html::Namespace::UnknownForeign
-                || matches!(item.kind,NodeKind::Element {..}) && item.namespace!=crate::html::Namespace::Html
-                || !self.dom_accessible(current) {
-                return Err("Element sibling ancestry is inert or has unknown namespace provenance.".into());
-            }
-            if current!=node && item.kind.character_data().is_some() {
-                return Err("CharacterData cannot own an element-sibling subtree.".into());
-            }
-            let parent=self.doc.nodes.parents().get(current).ok_or("Invalid element-sibling parent index.")?;
-            let Some(parent)=*parent else {return Ok(());};
-            current=parent;
-        }
-        Err("Cyclic element-sibling ancestry.".into())
-    }
-
     pub(super) fn element_sibling(&mut self,object:u32,next:bool)->Result<Value,String> {
         if self.is_frame_handle(object) {return self.frame_element_sibling(object,next);}
+        if self.inert_node_type(object).is_some() {return self.inert_element_sibling(object,next);}
         let node=self.dom_node(object)?;
         if self.element_sibling_family(object).is_none() {
             return Err("Element sibling access requires an Element or CharacterData node.".into());
         }
-        self.element_sibling_ancestry(node)?;
         let parent=*self.doc.nodes.parents().get(node).ok_or("Invalid element-sibling receiver index.")?;
         let Some(parent)=parent else {return Ok(Value::Null);};
         let siblings=&self.doc.nodes.get(parent).ok_or("Invalid element-sibling parent.")?.children;
@@ -84,11 +63,8 @@ impl Bridge<'_> {
         for offset in 0..count {
             let child=siblings[if next {at+1+offset}else{at-1-offset}];
             let item=&self.doc.nodes[child];
-            if item.namespace==crate::html::Namespace::UnknownForeign
-                || matches!(item.kind,NodeKind::Element {..}) && item.namespace!=crate::html::Namespace::Html
-                || !self.dom_accessible(child) {
-                return Err("Element sibling is inert or has unknown namespace provenance.".into());
-            }
+            // Scripts do not see what has no node for them, as in nextSibling.
+            if !self.dom_accessible(child) {continue;}
             match item.kind {
                 NodeKind::Element {..}=>return Ok(Value::Host(node_handle(child))),
                 NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction { .. } | NodeKind::DocumentType(_) => {},
@@ -96,5 +72,20 @@ impl Bridge<'_> {
             }
         }
         Ok(Value::Null)
+    }
+
+    /// The same in a template, a fragment of one, or a document that a script made.
+    fn inert_element_sibling(&mut self,object:u32,next:bool)->Result<Value,String> {
+        if self.element_sibling_family(object).is_none() {
+            return Err("Element sibling access requires an Element or CharacterData node.".into());
+        }
+        let Value::Host(parent)=self.inert_get(object,"parentNode")? else {return Ok(Value::Null);};
+        let count=self.inert_children(parent).map_or(0,<[u32]>::len);
+        self.state.work(count.saturating_add(1))?;
+        let siblings=self.inert_children(parent).ok_or("Invalid element-sibling parent.")?;
+        let at=siblings.iter().position(|&child|child==object).ok_or("Element sibling receiver is absent from its parent.")?;
+        let element=|child:&&u32|self.inert_node_type(**child)==Some(1);
+        let found=if next {siblings[at+1..].iter().find(element)}else{siblings[..at].iter().rev().find(element)};
+        Ok(found.map_or(Value::Null,|&child|Value::Host(child)))
     }
 }
