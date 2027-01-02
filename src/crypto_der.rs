@@ -3741,13 +3741,14 @@ const VIDEOTEX_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 21,
 };
 
-/// A graphic in the initial ISO-IR 102 G0 state of VideotexString.
-/// SPACE and DELETE have separate identities outside that graphic set.
+/// A character in the initial VideotexString state. ISO-IR 73 direct C1
+/// controls retain their own identity; CSI needs further sequence parsing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideotexInitialCharacter {
     Space,
     Delete,
     Ir102(u8),
+    Ir73(u8),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3762,8 +3763,14 @@ fn videotex_initial_ir102_graphic(byte: u8) -> bool {
         !matches!(byte, 0x5c | 0x5e | 0x5f | 0x60 | 0x7b | 0x7d | 0x7e)
 }
 
-/// Encode the source-established initial G0 graphics only. C0/C1 controls,
-/// further registrations and shifts require their own registered semantics.
+/// ISO-IR 73 assigns the initial C1 set at 8/0 through 9/15. Position 9/11
+/// introduces a control sequence, so a lone CSI is not a complete character.
+fn videotex_initial_ir73_direct_control(byte: u8) -> bool {
+    (0x80..=0x9f).contains(&byte) && byte != 0x9b
+}
+
+/// Encode source-established initial G0 graphics and direct C1 controls.
+/// C0, CSI sequences and further registrations need their own semantics.
 pub fn encode_videotex_initial_candidate(value: &VideotexInitialCandidate) -> Result<Vec<u8>, String> {
     if value.characters.len() > MAX_VALUE_BYTES {
         return Err("VideotexString value limit exceeded.".into());
@@ -3777,6 +3784,8 @@ pub fn encode_videotex_initial_candidate(value: &VideotexInitialCandidate) -> Re
             VideotexInitialCharacter::Delete => 0x7f,
             VideotexInitialCharacter::Ir102(byte) if videotex_initial_ir102_graphic(byte) => byte,
             VideotexInitialCharacter::Ir102(_) => return Err("Unassigned or conditional ISO-IR 102 graphic.".into()),
+            VideotexInitialCharacter::Ir73(byte) if videotex_initial_ir73_direct_control(byte) => byte,
+            VideotexInitialCharacter::Ir73(_) => return Err("Invalid or incomplete ISO-IR 73 control.".into()),
         });
     }
     encode(VIDEOTEX_STRING_TAG, &contents)
@@ -3794,6 +3803,7 @@ pub fn videotex_initial_candidate_value(tlv: Tlv<'_>) -> Result<VideotexInitialC
             b' ' => VideotexInitialCharacter::Space,
             0x7f => VideotexInitialCharacter::Delete,
             byte if videotex_initial_ir102_graphic(byte) => VideotexInitialCharacter::Ir102(byte),
+            byte if videotex_initial_ir73_direct_control(byte) => VideotexInitialCharacter::Ir73(byte),
             _ => return Err("Unsupported VideotexString initial-state transfer.".into()),
         });
     }
@@ -5630,7 +5640,7 @@ mod tests {
     #[test]
     fn videotex_initial_candidate_refuses_unestablished_transfers_and_malformed_der() {
         for byte in [0x00, 0x08, 0x1b, 0x5c, 0x5e, 0x5f, 0x60, 0x7b,
-                     0x7d, 0x7e, 0x80, 0x9b, 0xff] {
+                     0x7d, 0x7e, 0x9b, 0xff] {
             assert!(decode_videotex_initial_candidate(&[0x15, 1, byte]).is_err());
             assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
                 characters: vec![VideotexInitialCharacter::Ir102(byte)] }).is_err());
@@ -5644,6 +5654,43 @@ mod tests {
             characters: vec![VideotexInitialCharacter::Ir102(b' ')] }).is_err());
         assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
             characters: vec![VideotexInitialCharacter::Ir102(0x7f)] }).is_err());
+    }
+
+    #[test]
+    fn videotex_initial_candidate_roundtrips_every_direct_ir73_control() {
+        let mut count = 0;
+        for byte in 0x80..=0x9f {
+            if byte == 0x9b { continue; }
+            let value = VideotexInitialCandidate { characters: vec![
+                VideotexInitialCharacter::Ir73(byte),
+            ] };
+            let frame = [0x15, 1, byte];
+            assert_eq!(encode_videotex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_videotex_initial_candidate(&frame).unwrap(), value);
+            count += 1;
+        }
+        assert_eq!(count, 31);
+        let mixed = VideotexInitialCandidate { characters: vec![
+            VideotexInitialCharacter::Ir102(b'A'), VideotexInitialCharacter::Ir73(0x80),
+            VideotexInitialCharacter::Space, VideotexInitialCharacter::Ir73(0x9f),
+        ] };
+        let frame = [0x15, 4, b'A', 0x80, b' ', 0x9f];
+        assert_eq!(encode_videotex_initial_candidate(&mixed).unwrap(), frame);
+        assert_eq!(decode_videotex_initial_candidate(&frame).unwrap(), mixed);
+    }
+
+    #[test]
+    fn videotex_initial_candidate_rejects_incomplete_csi_and_wrong_control_class() {
+        for byte in [0x00, 0x1b, 0x7f, 0x9b, 0xa0, 0xff] {
+            assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
+                characters: vec![VideotexInitialCharacter::Ir73(byte)] }).is_err());
+        }
+        for value in [&[0x9b][..], &[0x9b, 0x30][..], &[0x9b, 0x30, 0x40][..]] {
+            let mut frame = vec![0x15, value.len() as u8];
+            frame.extend_from_slice(value);
+            assert!(decode_videotex_initial_candidate(&frame).is_err());
+        }
+        assert!(decode_videotex_initial_candidate(&[0x15, 2, 0x80]).is_err());
     }
 
     #[test]
