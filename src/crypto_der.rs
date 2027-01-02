@@ -4525,6 +4525,84 @@ pub fn encode_bmp_string_candidate(positions: &[u16]) -> Result<Vec<u8>, String>
     encode(BMP_STRING_TAG, &bytes)
 }
 
+/// Candidate-level restrictions supplied by a selected type. These checks do
+/// not establish the adopted ISO 10646 BMP subset, level, controls or schema.
+pub enum BmpStringCandidateConstraint<'a> {
+    Size { min: usize, max: usize },
+    /// A sorted, duplicate-free list of at most 4,096 candidate positions.
+    PermittedPositions(&'a [u16]),
+    SingleValue(&'a [u16]),
+}
+
+pub fn validate_bmp_string_candidate_constraints(
+    positions: &[u16],
+    constraints: &[BmpStringCandidateConstraint<'_>],
+) -> Result<(), String> {
+    if positions.len() > MAX_VALUE_BYTES / 2 || constraints.len() > 128 {
+        return Err("BMPString candidate constraint limit exceeded.".into());
+    }
+    for &position in positions {
+        bmp_string_candidate_position(position)?;
+    }
+    for constraint in constraints {
+        match constraint {
+            BmpStringCandidateConstraint::Size { min, max } => {
+                if min > max {
+                    return Err("Invalid BMPString candidate SIZE bounds.".into());
+                }
+                if positions.len() < *min || positions.len() > *max {
+                    return Err("BMPString candidate SIZE constraint failed.".into());
+                }
+            }
+            BmpStringCandidateConstraint::PermittedPositions(allowed) => {
+                if allowed.len() > 4096 {
+                    return Err("BMPString candidate position-set limit exceeded.".into());
+                }
+                let mut previous = None;
+                for &position in *allowed {
+                    bmp_string_candidate_position(position)?;
+                    if previous.is_some_and(|last| last >= position) {
+                        return Err("BMPString candidate positions must be sorted and unique.".into());
+                    }
+                    previous = Some(position);
+                }
+                if positions.iter().any(|position| allowed.binary_search(position).is_err()) {
+                    return Err("BMPString candidate position constraint failed.".into());
+                }
+            }
+            BmpStringCandidateConstraint::SingleValue(expected) => {
+                if expected.len() > MAX_VALUE_BYTES / 2 {
+                    return Err("BMPString candidate single-value limit exceeded.".into());
+                }
+                for &position in *expected {
+                    bmp_string_candidate_position(position)?;
+                }
+                if positions != *expected {
+                    return Err("BMPString candidate single-value constraint failed.".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_bmp_string_candidate_constrained(
+    positions: &[u16],
+    constraints: &[BmpStringCandidateConstraint<'_>],
+) -> Result<Vec<u8>, String> {
+    validate_bmp_string_candidate_constraints(positions, constraints)?;
+    encode_bmp_string_candidate(positions)
+}
+
+pub fn decode_bmp_string_candidate_constrained(
+    input: &[u8],
+    constraints: &[BmpStringCandidateConstraint<'_>],
+) -> Result<BmpStringCandidate, String> {
+    let candidate = decode_bmp_string_candidate(input)?;
+    validate_bmp_string_candidate_constraints(&candidate.positions, constraints)?;
+    Ok(candidate)
+}
+
 const REAL_TAG: Tag = Tag { class: TagClass::Universal, constructed: false, number: 9 };
 
 /// Exact finite values admitted by this bounded REAL transfer. The binary and
@@ -8586,6 +8664,56 @@ mod tests {
             assert!(decode_bmp_string_candidate(frame).is_err(),
                     "accepted frame {frame:?}");
         }
+    }
+
+    #[test]
+    fn bmp_string_candidate_constraints_keep_whole_position_order() {
+        let positions = [0x41, 0x20ac, 0x41];
+        let allowed = [0x41, 0x20ac];
+        let constraints = [
+            BmpStringCandidateConstraint::Size { min: 3, max: 3 },
+            BmpStringCandidateConstraint::PermittedPositions(&allowed),
+            BmpStringCandidateConstraint::SingleValue(&positions),
+        ];
+        let frame = encode_bmp_string_candidate_constrained(&positions, &constraints).unwrap();
+        assert_eq!(frame, [0x1e, 6, 0, 0x41, 0x20, 0xac, 0, 0x41]);
+        assert_eq!(decode_bmp_string_candidate_constrained(&frame, &constraints)
+                   .unwrap().positions, positions);
+        assert!(encode_bmp_string_candidate_constrained(
+            &[0x41, 0x41, 0x20ac], &constraints).is_err());
+        assert!(decode_bmp_string_candidate_constrained(
+            &encode_bmp_string_candidate(&[0x41, 0x41, 0x20ac]).unwrap(),
+            &constraints).is_err());
+        let empty = [BmpStringCandidateConstraint::Size { min: 0, max: 0 },
+                     BmpStringCandidateConstraint::PermittedPositions(&[])];
+        assert_eq!(encode_bmp_string_candidate_constrained(&[], &empty).unwrap(), [0x1e, 0]);
+        assert!(decode_bmp_string_candidate_constrained(&[0x1e, 0], &empty).is_ok());
+    }
+
+    #[test]
+    fn bmp_string_candidate_constraints_reject_invalid_profiles_and_frames() {
+        let value = [0x41, 0x20ac];
+        for constraint in [
+            BmpStringCandidateConstraint::Size { min: 3, max: 2 },
+            BmpStringCandidateConstraint::Size { min: 0, max: 1 },
+            BmpStringCandidateConstraint::PermittedPositions(&[0x41]),
+            BmpStringCandidateConstraint::PermittedPositions(&[0x20ac, 0x41]),
+            BmpStringCandidateConstraint::PermittedPositions(&[0x41, 0x41]),
+            BmpStringCandidateConstraint::PermittedPositions(&[0x41, 0xd800]),
+            BmpStringCandidateConstraint::SingleValue(&[0x41, 0xd800]),
+            BmpStringCandidateConstraint::SingleValue(&[0x20ac, 0x41]),
+        ] {
+            assert!(encode_bmp_string_candidate_constrained(&value, &[constraint]).is_err());
+        }
+        let constraints = [BmpStringCandidateConstraint::Size { min: 2, max: 2 }];
+        for frame in [&[0x1e, 0][..], &[0x1c, 0][..], &[0x1e, 2, 0, 0x41, 0][..]] {
+            assert!(decode_bmp_string_candidate_constrained(frame, &constraints).is_err());
+        }
+        let many: Vec<_> = (0..129).map(|_| BmpStringCandidateConstraint::Size { min: 0, max: 2 }).collect();
+        assert!(encode_bmp_string_candidate_constrained(&value, &many).is_err());
+        let too_many = vec![0x41; 4097];
+        assert!(encode_bmp_string_candidate_constrained(
+            &value, &[BmpStringCandidateConstraint::PermittedPositions(&too_many)]).is_err());
     }
 
     #[test]
