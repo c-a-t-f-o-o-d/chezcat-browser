@@ -97,3 +97,6 @@ fn arguments_are_converted_before_the_element_is_measured() {
         point(r.getPointAtLength({valueOf:function(){r.setAttribute('x','0');return 5}}),5,10);
         if(!r.isPointInFill({get x(){r.remove();return 15},y:15}))throw 'outside of the drawing';box(r.getBBox(),0,0,0,0)");
 }
+
+#[path = "script_svg_path_data_tests.rs"]
+mod path_data;

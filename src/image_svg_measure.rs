@@ -5,6 +5,9 @@ use super::hit::{DrawnSource, View};
 use super::text_path::Line;
 use super::*;
 
+#[path = "image_svg_path_data.rs"]
+mod path_data;
+
 /// Curves are followed as if the drawing or shape had this size in pixels.
 const FINE: f64 = 4096.;
 

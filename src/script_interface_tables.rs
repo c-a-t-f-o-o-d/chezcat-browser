@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 static INTERFACES: &[&Interface<Handles>] = &[&script_document_write::INTERFACE, &script_element_attribute_methods::ELEMENT,
     &script_svg_time::ANIMATION, &script_svg_time::ROOT, &script_svg_time::TIME_EVENT, &script_svg_text::CONTENT,
-    &script_svg_shape::GRAPHICS, &script_svg_shape::GEOMETRY, &script_font_set::INTERFACE, &script_font_set::EVENT, &script_window_size::EVENT, &script_media_query_list::INTERFACE,
+    &script_svg_shape::GRAPHICS, &script_svg_shape::GEOMETRY, &script_svg_shape::PATH, &script_font_set::INTERFACE, &script_font_set::EVENT, &script_window_size::EVENT, &script_media_query_list::INTERFACE,
     &script_foreign_element::HTML, &script_image_decode::INTERFACE, &script_foreign_element::SVG, &script_foreign_element::MATHML];
 
 /// Interfaces whose objects are handles to nodes and other native objects.

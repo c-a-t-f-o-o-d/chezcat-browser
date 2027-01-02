@@ -5,7 +5,7 @@
 use super::script_interface_tables::{Act, Behavior, ChildDocuments, Handles};
 use super::*;
 use crate::image::{SvgBoxParts, SvgOutline, SvgPlace};
-use crate::interface_description::{Argument, DefaultValue, Exposure, Interface, LiveProperties, Member, Parent, Signature, Type};
+use crate::interface_description::{Argument, DefaultValue, Dictionary, Exposure, Field, Interface, LiveProperties, Member, Parent, Signature, Type};
 use crate::javascript::{ScriptedOperation, BOX_OPTIONS, GIVEN_POINT};
 use std::sync::Arc;
 
@@ -70,6 +70,40 @@ pub(super) static GEOMETRY: Interface<Handles> = Interface {
         Member::operation("isPointInStroke", TOUCHES, scripted(ScriptedOperation::POINT_IN_STROKE)),
         Member::operation("getTotalLength", &[Signature::new(&[], FLOAT)], scripted(ScriptedOperation::PATH_LENGTH)),
         Member::operation("getPointAtLength", &[Signature::new(&[Argument::new("distance", FLOAT)], POINT)], scripted(ScriptedOperation::PATH_POINT)),
+    ],
+    live: LiveProperties::NONE,
+};
+
+static PATH_DATA_SETTINGS: Dictionary = Dictionary {
+    name: "SVGPathDataSettings",
+    parent: None,
+    fields: &[Field::or("normalize", Type::Boolean, DefaultValue::Boolean(false))],
+};
+
+/// What scripts get is a plain object with these two properties.
+static PATH_SEGMENT: Dictionary = Dictionary {
+    name: "SVGPathSegment",
+    parent: None,
+    fields: &[Field::required("type", Type::DomString), Field::required("values", Type::Sequence(&FLOAT))],
+};
+const SEGMENT: Type = Type::Dictionary(&PATH_SEGMENT);
+const SEGMENTS: Type = Type::Sequence(&SEGMENT);
+
+/// https://svgwg.org/specs/paths/#InterfaceSVGPathElement
+pub(super) static PATH: Interface<Handles> = Interface {
+    name: "SVGPathElement",
+    parent: Parent::Described(&GEOMETRY),
+    exposed: Exposure::WINDOW,
+    secure_context: false,
+    is: |bridge, object| bridge.svg_element(object).is_some_and(|node| tag(bridge.doc, node) == "path"),
+    constructor: None,
+    mixins: &[],
+    members: &[
+        Member::operation("getPathSegmentAtLength", &[Signature::new(&[Argument::new("distance", FLOAT)], Type::Nullable(&Type::Object))], scripted(ScriptedOperation::PATH_SEGMENT_AT)),
+        Member::operation("getPathData",
+            &[Signature::new(&[Argument::or("settings", Type::Dictionary(&PATH_DATA_SETTINGS), DefaultValue::EmptyDictionary).converts_itself()], SEGMENTS)],
+            scripted(ScriptedOperation::PATH_DATA)),
+        Member::operation("setPathData", &[Signature::new(&[Argument::new("pathData", SEGMENTS).converts_itself()], Type::Undefined)], scripted(ScriptedOperation::SET_PATH_DATA)),
     ],
     live: LiveProperties::NONE,
 };
