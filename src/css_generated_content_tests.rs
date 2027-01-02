@@ -6,7 +6,7 @@ fn boxes(sheet: &str, body: &str) -> String {
     let output = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
     output.computed_properties.generated().iter().map(|made| {
         let name = doc.attr(made.element, "id").unwrap_or_else(|| match &doc.nodes[made.element].kind { NodeKind::Element { tag, .. } => tag, _ => "?" });
-        format!("{name}{}{}", if made.after { "<" } else { ">" }, made.text)
+        format!("{name}{}{}", if made.after { "<" } else { ">" }, made.text())
     }).collect::<Vec<_>>().join(" ")
 }
 
@@ -45,6 +45,36 @@ fn boxes_need_content() {
     ] { assert_eq!(boxes(sheet, body), wanted, "{sheet}"); }
 }
 
+/// Pictures stand between the texts, in the order of the value.
+#[test]
+fn pictures_are_parts_of_the_content() {
+    let body = "<p id=a>x</p>";
+    for (value, wanted) in [
+        ("url(a.png)", "a>[a.png]"), ("url('a b.png')", "a>[a b.png]"), ("URL( \"a.png\" )", "a>[a.png]"), ("url(a/b.png)", "a>[a/b.png]"),
+        ("'A' url(a.png) 'B' 'C' url(b.png)", "a>A[a.png]BC[b.png]"), ("'A'url(a.png)'B'", "a>A[a.png]B"), ("url(a.png)open-quote", "a>[a.png]\u{201c}"),
+        ("url(a.png) / 'word'", "a>[a.png]"), ("url(a.png)/'word'", "a>[a.png]"), ("url(a/b.png)/'word'attr(id)", "a>[a/b.png]"), ("url('a)/(b.png')", "a>[a)/(b.png]"),
+        ("url(data:image/gif;base64,AA//==)", "a>[data:image/gif;base64,AA//==]"),
+        // There is nothing at an empty address, but the box stays.
+        ("url()", "a>"), ("'A' url('')", "a>A"),
+        ("url(a b.png)", ""), ("url(a.png) 1", ""), ("url(a.png),url(b.png)", ""), ("url(a.png) /", ""), ("'A' / url(a.png)", ""), ("/ 'A'", ""),
+    ] { assert_eq!(boxes(&format!("p::before{{content:{value}}}"), body), wanted, "{value}"); }
+    assert_eq!(boxes("p{--i:url(Ab.png)}p::before{content:var(--i) 'x'}", body), "a>[Ab.png]x");
+    // An address is relative to the sheet that names it.
+    let doc = crate::html::parse("<!doctype html><link id=l rel=stylesheet href=x><style>q::before{content:url(c)}</style><p>x</p><q></q>");
+    let link = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("l")).unwrap();
+    let output = compute_with_environment_and_properties(&doc, &HashMap::from([(link, "p::before{--a:url(b);content:url(a) var(--a)}p::after{content:var(--a)}p{--a:url(d)}".to_string())]), None, None);
+    let owners: Vec<_> = output.computed_properties.generated().iter().flat_map(|made| made.pictures()).map(|(_, image)| (image.url.as_str(), image.stylesheet == Some(link), image.stylesheet.is_some())).collect();
+    assert_eq!(owners, [("a", true, true), ("b", true, true), ("d", true, true), ("c", false, true)]);
+}
+
+/// Files inside of a sheet can be long.
+#[test]
+fn long_pictures_inside_of_a_sheet() {
+    let data = format!("data:image/gif;base64,{}", "A".repeat(300_000));
+    assert_eq!(boxes(&format!("p::before{{content:'x' url({data})}}"), "<p id=a>y</p>").len(), data.len() + 5);
+    assert_eq!(boxes(&format!("p::before{{content:url({}) 'x'}}", "a".repeat(3_000)), "<p id=a>y</p>"), "");
+}
+
 #[test]
 fn rules_for_a_box_follow_the_cascade() {
     let body = "<p id=a class=k>x</p>";
@@ -69,7 +99,7 @@ fn attributes_give_their_text() {
     // Names in documents that are no HTML keep their case.
     let (doc, _) = crate::html::xml::parse_page("<html xmlns='http://www.w3.org/1999/xhtml'><head><style>p::before{content:attr(Aa)}p::after{content:attr(aa)}</style></head><body><p Aa='1'/></body></html>", None, false, &|| Ok(())).unwrap();
     let output = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
-    assert_eq!(output.computed_properties.generated().iter().map(|made| made.text.clone()).collect::<Vec<_>>(), ["1", ""]);
+    assert_eq!(output.computed_properties.generated().iter().map(|made| made.text()).collect::<Vec<_>>(), ["1", ""]);
 }
 
 #[test]
@@ -150,13 +180,13 @@ fn equal_elements_share_the_styles_of_their_boxes() {
     let made = output.computed_properties.generated();
     assert_eq!(made.len(), 100);
     assert!(made.iter().all(|one| Arc::ptr_eq(&one.style, &made[0].style)));
-    assert_eq!((made[0].text.as_str(), made[1].text.as_str()), ("a", "b"));
+    assert_eq!((made[0].text().as_str(), made[1].text().as_str()), ("a", "b"));
 }
 
 #[test]
 fn values_read_back_in_one_form() {
-    for (source, wanted) in [("normal", "normal"), ("NONE", "none"), ("'a'  \"b\"", "\"a\" \"b\""), ("attr( x )", "attr(x)"), ("attr(x raw-string,'y')", "attr(x, \"y\")"), ("open-quote'x'NO-close-quote/'z'", "open-quote \"x\" no-close-quote / \"z\"")] {
-        assert_eq!(content_text(read_content(source).unwrap().as_deref()), wanted, "{source}");
+    for (source, wanted) in [("normal", "normal"), ("NONE", "none"), ("'a'  \"b\"", "\"a\" \"b\""), ("attr( x )", "attr(x)"), ("URL( a/B.png )'x'/'y'", "url(\"a/B.png\") \"x\" / \"y\""), ("attr(x raw-string,'y')", "attr(x, \"y\")"), ("open-quote'x'NO-close-quote/'z'", "open-quote \"x\" no-close-quote / \"z\"")] {
+        assert_eq!(content_text(read_content(source, None).unwrap().as_deref()), wanted, "{source}");
     }
     for (source, wanted) in [("Auto", "auto"), ("none", "none"), ("match-parent", "match-parent"), ("'a''b'", "\"a\" \"b\"")] { assert_eq!(quotes_text(&read_quotes(source).unwrap()), wanted, "{source}"); }
 }

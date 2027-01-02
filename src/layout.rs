@@ -782,10 +782,10 @@ pub struct ViewportLayout {
     target_nodes: Vec<usize>,
     hits: Vec<HitRegion>,
     raw_hits: Vec<HitRegion>,
-    /// The elements of the generated boxes and their texts. These have the
-    /// numbers behind all nodes of the document, which texts and paint name
-    /// too. The flag is for those behind the content.
-    made: Vec<(usize, bool)>,
+    /// The elements of the generated boxes and of what is in them, with the
+    /// numbers of their pictures. These nodes have the numbers behind all nodes
+    /// of the document, which texts and paint name too.
+    made: Vec<(usize, usize)>,
     /// Pointer targets inside each painted inline SVG.
     pub(crate) drawings: HashMap<usize, std::sync::Arc<crate::image::Drawing>>,
     /// The HTML inside each inline SVG.
@@ -1253,9 +1253,9 @@ impl ViewportLayout {
             descendants[child] = true;
             stack.extend_from_slice(&doc.nodes[child].children);
         }
-        // Background pictures of generated boxes have numbers of their own.
+        // Pictures of generated boxes have numbers of their own.
         let mut pictures = HashMap::new();
-        for (at, &(element, after)) in self.made.iter().enumerate() { pictures.entry(css::generated_content::Generated::picture(element, after)).or_insert(doc.nodes.len() + at); }
+        for (at, &(_, number)) in self.made.iter().enumerate() { pictures.insert(number, doc.nodes.len() + at); }
         let owner_of = |node: usize| pictures.get(&node).copied().unwrap_or(node);
         // A generated box is inside of its element, whatever number it has.
         for made in doc.nodes.len()..count {
@@ -2097,6 +2097,9 @@ fn format_from(
     // The cache stays on the thread of the caller.
     let css::CascadeOutput { styles, computed_properties, stylesheet_cache, has_hover } = cascade;
     let mut budget = budget;
+    let mut image_sizes = std::borrow::Cow::Borrowed(image_sizes);
+    let made = pseudo_tree::PseudoTree::new(doc, &styles, &computed_properties, start, &mut image_sizes, budget.as_deref_mut())?;
+    let image_sizes = &*image_sizes;
     let lay_out = |doc: &Document, styles: Vec<std::sync::Arc<Style>>, computed_properties: css::ComputedProperties, budget: Option<&mut css::CssBudget<'_>>, lines: &mut first_line::Lines| {
         depth::with_room(doc, (styles, computed_properties, budget, lines), |(styles, computed_properties, mut budget, lines), room| {
             let mut again = None;
@@ -2109,7 +2112,6 @@ fn format_from(
             Ok::<_, String>(page)
         })
     };
-    let made = pseudo_tree::PseudoTree::new(doc, &styles, &computed_properties, start, budget.as_deref_mut())?;
     let viewport = match made {
         None => lay_out(doc, styles, computed_properties, budget, &mut first_line::Lines::default())?,
         Some(mut made) => {
@@ -2119,6 +2121,9 @@ fn format_from(
                 let mut page = lay_out(&tree, styles, computed_properties, budget.as_deref_mut(), &mut lines)?;
                 if !lines.done() { continue; }
                 homes.give_back(&mut page);
+                // Whoever loads the pictures asks the page for them.
+                let pictures = page.computed_properties.generated().iter().filter(|_| start.is_none()).flat_map(|made| made.pictures()).map(|(number, image)| (number, image.clone())).collect::<Vec<_>>();
+                page.unpainted_backgrounds.extend(pictures);
                 break page;
             }
         }
@@ -3026,6 +3031,7 @@ impl<'a> Engine<'a> {
         if self.pending.is_empty() && !self.item_order.active() {
             return Ok(());
         }
+        self.item_order.rank(self.doc, &self.parents, &self.contents, self.start)?;
         if self.item_order.active() {
             let count = self.layout.runs.len().saturating_add(self.layout.controls.len())
                 .saturating_add(self.layout.anchors.len());

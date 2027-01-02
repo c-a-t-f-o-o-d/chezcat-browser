@@ -53,7 +53,107 @@ fn background_pictures_of_a_box_and_of_its_element_are_different_ones() {
     });
 }
 
-/// Text from style sheets can be found and copied like that of the document.
+fn drawing(width: i32, height: i32, color: &str, more: &str) -> String {
+    format!("url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}'><rect width='100%25' height='100%25' fill='{color}'>{more}</rect></svg>\")")
+}
+
+/// What a page shows at some places once everything has come.
+fn shows(app: &mut App, places: &[(usize, usize)], wanted: &[u32]) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        app.poll_native_page();
+        app.poll_dynamic_images();
+        let (canvas, top) = (app.draw(), app.content_top() as usize);
+        let colors: Vec<u32> = places.iter().map(|(x, y)| canvas.pixels[(top + y) * canvas.width + x]).collect();
+        if colors == wanted { return; }
+        assert!(std::time::Instant::now() < end, "{colors:x?} {} {:?}", app.backgrounds.len(), app.events);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The picture makes room for itself when it comes, and scripts measure that.
+#[test]
+fn a_picture_in_a_box_loads_and_takes_its_room() {
+    let (red, blue) = (drawing(40, 30, "red", ""), drawing(60, 20, "blue", ""));
+    window(&format!("<style>body{{margin:0}}#p{{display:inline-block;vertical-align:top;line-height:0;background:#00ff00}}#p::before{{content:{red}}}#p::after{{content:url(missing:x)}}#p.on::before{{content:{blue} {red}}}#p.off::before{{content:none}}</style><div id=p><b style='display:inline-block;width:10px;height:5px'></b></div>"), "
+        var p=by('p');
+        document.addEventListener('keydown',function(e){p.className=e.key==='a'?'on':e.key==='b'?'off':p.className;document.title=e.key+' '+p.offsetWidth+' '+p.offsetHeight});", |app| {
+        let key = |app: &mut App, key: &str, wanted: &str| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                app.key_event(crate::scripting::KeyboardInput { down: true, key: key.into(), code: key.into(), key_code: key.to_ascii_uppercase().as_bytes()[0].into(), ..Default::default() });
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+                while std::time::Instant::now() < until { app.poll_native_page(); app.poll_dynamic_images(); std::thread::sleep(std::time::Duration::from_millis(2)); }
+                let title = app.native_input_frame().map(|frame| frame.title.clone()).unwrap_or_default();
+                if title == wanted { return; }
+                assert!(std::time::Instant::now() < end, "{title} {wanted}");
+            }
+        };
+        shows(app, &[(5, 5), (35, 25), (45, 5)], &[0xff0000, 0xff0000, 0x00ff00]);
+        key(app, "x", "x 50 30");
+        key(app, "a", "a 110 30");
+        shows(app, &[(5, 15), (55, 25), (65, 5), (105, 5)], &[0x0000ff, 0x0000ff, 0xff0000, 0x00ff00]);
+        key(app, "b", "b 10 5");
+        shows(app, &[(5, 2), (15, 2)], &[0x00ff00, 0xffffff]);
+    });
+}
+
+/// A page waits with its `load` event for these pictures.
+#[test]
+fn the_load_event_comes_after_the_picture() {
+    let red = drawing(40, 30, "red", "");
+    window(&format!("<style>#p{{display:inline-block;line-height:0}}#p::before{{content:{red}}}</style><div id=p></div>"), "addEventListener('load',function(){document.title='loaded '+by('p').offsetWidth})", |app| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app.native_input_frame().is_some_and(|frame| frame.title.starts_with("loaded")) {
+            assert!(std::time::Instant::now() < end, "{:?}", app.events);
+            app.poll_native_page(); app.poll_dynamic_images(); app.poll_page_timer();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(app.native_input_frame().unwrap().title, "loaded 40");
+    });
+}
+
+#[test]
+fn a_moving_picture_in_a_box_moves() {
+    let moving = drawing(40, 30, "red", "<animate attributeName='fill' begin='0.2s' dur='0.1s' from='blue' to='blue' fill='freeze'/>");
+    window(&format!("<style>body{{margin:0}}#p{{line-height:0}}#p::before{{content:{moving}}}</style><div id=p></div>"), "", |app| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            app.poll_native_page(); app.poll_dynamic_images(); app.poll_page_timer();
+            let (canvas, top) = (app.draw(), app.content_top() as usize);
+            if canvas.pixels[(top + 5) * canvas.width + 5] == 0x0000ff { break; }
+            assert!(std::time::Instant::now() < end, "{:x}", canvas.pixels[(top + 5) * canvas.width + 5]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    });
+}
+
+/// Boxes that show the same file wait for one answer, and others for theirs.
+#[test]
+fn one_file_serves_all_boxes_that_wait_for_it() {
+    let (red, other) = (drawing(4, 4, "red", ""), drawing(4, 4, "blue", ""));
+    let mut app = app(&format!("i::before{{content:{red}}}i{{background:{red}}}b::after{{content:{other}}}i,b{{display:block}}"), &"<i>x</i><b>y</b>".repeat(20));
+    assert_eq!((app.pending_backgrounds.len(), app.backgrounds.len()), (60, 0));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut answers = Vec::new();
+    while !app.pending_backgrounds.is_empty() {
+        assert!(std::time::Instant::now() < end, "{:?}", app.events);
+        if app.poll_dynamic_images() { answers.push(app.backgrounds.len()); }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(answers == [40, 60] || answers == [20, 60], "{answers:?}");
+    assert!(!app.poll_dynamic_images());
+}
+
+/// The same where the window lays the page out itself.
+#[test]
+fn a_page_without_a_thread_shows_the_picture_too() {
+    let mut app = app(&format!("#p{{line-height:0}}#p::before{{content:{} {}}}", drawing(40, 30, "red", ""), format!("url({BLUE})")), "<p id=p></p><p>next</p>");
+    shows(&mut app, &[(5, 5), (40, 29)], &[0xff0000, 0x0000ff]);
+    assert!(app.page.runs.iter().all(|run| run.y > 30), "{:?}", app.page.runs.iter().map(|run| run.y).collect::<Vec<_>>());
+}
+
+/// Text from style sheets can be selected and copied like that of the document.
 #[test]
 fn generated_text_is_selected_and_copied() {
     let mut app = app("b::before{content:'['}b::after{content:']'}", "<p>a <b>c</b> d</p><p><q>e</q></p>");

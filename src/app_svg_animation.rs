@@ -14,6 +14,12 @@ type Images = HashMap<usize, Arc<Bitmap>>;
 /// Where a page shows a picture of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum Layer { Image, Background }
+
+impl Layer {
+    /// Where the picture of a box is kept. Those that style sheets name are
+    /// loaded like backgrounds.
+    pub(super) fn of_image(node: usize) -> Self { if crate::css::generated_content::shown(node) { Self::Background } else { Self::Image } }
+}
 pub(super) type Key = (usize, Layer);
 
 /// Moving picture files and when they began.
@@ -211,7 +217,7 @@ pub(super) fn visible_pictures(page: &dyn ShownContent, window: ClipRect, wanted
     let mut nodes: HashMap<Key, ClipRect> = HashMap::new();
     for part in page.parts() {
         let keys = match part.kind {
-            PartKind::Image(node) => [Some((node, Layer::Image)), None],
+            PartKind::Image(node) => [Some((node, Layer::of_image(node))), None],
             PartKind::Background(node) => [Some((node, Layer::Background)), None],
             PartKind::Control(node, icon) => {
                 let icon = icon.map(|icon| (icon, Layer::Image));

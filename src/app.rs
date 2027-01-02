@@ -2519,7 +2519,7 @@ impl App {
         } else if let Some(viewport) = prepared {
             layout::Layout::from_parts(viewport, self.stylesheet_cache.clone())
         } else {
-            let sizes = inline_svg::page_sizes(&self.images,&self.image_densities,&self.inline_svg_sources,&self.animations);
+            let sizes = self.picture_sizes(&self.inline_svg_sources);
             let checked = self.live_controls();
             layout::build_viewport_with_fonts_cached(
                 &self.document,
@@ -2566,12 +2566,13 @@ impl App {
         self.rebuild_link_colors();
         if self.alternate.is_none() {
             let viewport_height = self.viewport_height();
-            if let Some(scripting) = &mut self.scripting {
+            let sizes = self.scripting.as_ref().map(|_| self.picture_sizes(&self.inline_svg_sources));
+            if let (Some(scripting), Some(sizes)) = (&mut self.scripting, sizes) {
                 scripting.sync_geometry(
                     self.width - 12,
                     viewport_height,
                     self.zoom,
-                    inline_svg::page_sizes(&self.images,&self.image_densities,&self.inline_svg_sources,&self.animations),
+                    sizes,
                     &self.page,
                 );
             }
@@ -3499,12 +3500,13 @@ impl App {
     }
     fn update_script_geometry(&mut self) {
         let height = self.viewport_height();
-        if let Some(page) = &mut self.scripting {
+        let sizes = self.scripting.as_ref().map(|_| self.picture_sizes(&self.inline_svg_sources));
+        if let (Some(page), Some(sizes)) = (&mut self.scripting, sizes) {
             page.update_geometry(
                 self.width - 12,
                 height,
                 self.zoom,
-                inline_svg::page_sizes(&self.images,&self.image_densities,&self.inline_svg_sources,&self.animations),
+                sizes,
             );
         }
     }

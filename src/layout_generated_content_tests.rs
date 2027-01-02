@@ -44,6 +44,16 @@ fn boxes_take_part_like_elements() {
 }
 
 /// An element as wide as its content has room for the generated part.
+/// Positioned content anywhere on the page leaves texts in the order of the
+/// document, which selections and searches follow.
+#[test]
+fn texts_keep_their_order_beside_positioned_content() {
+    let texts = |sheet: &str| page(sheet, "<p>x <u>u</u></p><p>y</p><i style='position:absolute'>z</i>").1.runs.iter().map(|run| run.text.clone()).collect::<Vec<_>>().join(" ");
+    assert_eq!(texts("p::before{content:'a'}p::after{content:'b'}"), "a x u b a y b z");
+    assert_eq!(texts("p::before{content:'a';position:absolute}"), "a x u a y z");
+    assert_eq!(texts("p::before{content:'ab'}p::first-letter{color:red}"), "a b x u a b y z");
+}
+
 #[test]
 fn generated_text_counts_for_widths() {
     assert_eq!(seen("#p{display:inline-block}#p::before{content:'aa'}#p::after{content:'bbb'}", "<div id=p>x</div>"), "p:0,0 72x20 aa@0,0 x@24,0 bbb@36,0");
@@ -111,6 +121,71 @@ fn lines_and_letters_scroll_with_their_element() {
     assert!(page.set_nested_scroll(&doc, node("s"), 25).unwrap());
     assert!(page.runs.iter().all(|run| run.y == -24), "{:?}", page.runs.iter().map(|run| (&run.text, run.y)).collect::<Vec<_>>());
     assert_eq!(page.nested_scrollports_at(&doc, 5, 10, false), [node("s")]);
+}
+
+/// A page whose pictures have come: the size of each in the order of the boxes.
+fn with_pictures(sheet: &str, body: &str, sizes: &[(usize, usize)]) -> (Document, Layout) {
+    let doc = crate::html::parse(&format!("<!doctype html><style>body,p{{margin:0}}{sheet}</style><body>{body}"));
+    let asked = crate::layout::build_viewport(&doc, 400, 300, 1.0, &HashMap::new(), &HashMap::new());
+    let numbers: Vec<usize> = asked.background_sources().map(|(number, _)| number).collect();
+    assert_eq!(numbers.len(), sizes.len());
+    let sizes = numbers.into_iter().zip(sizes.iter().copied()).collect();
+    let page = crate::layout::build_viewport(&doc, 400, 300, 1.0, &HashMap::new(), &sizes);
+    (doc, page)
+}
+
+fn with_places(page: &Layout) -> String {
+    let pictures = page.items.iter().filter_map(|item| match item { PaintItem::Image { x, y, width, height, .. } => Some(format!("[{x},{y} {width}x{height}]")), _ => None });
+    pictures.chain(page.runs.iter().map(|run| format!("{}@{},{}", run.text, run.x, run.y - 1))).collect::<Vec<_>>().join(" ")
+}
+
+/// A picture stands on the line like an `img` element there.
+#[test]
+fn pictures_stand_in_the_lines() {
+    for (content, parts) in [("url(a)", "<img src=a>"), ("'x' url(a) 'y'", "x<img src=a>y")] {
+        for style in ["", "display:block;padding:5px;text-align:center", "float:right", "display:inline-block;width:200px;height:9px", "display:flex", "position:absolute;right:0;bottom:0", "vertical-align:top;font-size:32px", "white-space:nowrap;line-height:3"] {
+            let (_, own) = with_pictures(&format!("#p::before{{content:{content};{style}}}"), "<p id=p>text</p>", &[(30, 50)]);
+            let doc = crate::html::parse(&format!("<!doctype html><style>body,p{{margin:0}}s{{text-decoration:none;{style}}}</style><body><p id=p><s>{parts}</s>text</p>"));
+            let image = (0..doc.nodes.len()).find(|&node| doc.attr(node, "src").is_some()).unwrap();
+            let like = crate::layout::build_viewport(&doc, 400, 300, 1.0, &HashMap::new(), &HashMap::from([(image, (30, 50))]));
+            assert_eq!(with_places(&own), with_places(&like), "{content} {style}");
+            assert!(with_places(&own).contains("30x50"), "{}", with_places(&own));
+        }
+    }
+    // The box does not give the picture its size or its decoration.
+    let (_, page) = with_pictures("p::before{content:url(a)url(b);display:block;width:100px;height:60px;border:1px solid}", "<p>x</p>", &[(30, 50), (20, 20)]);
+    assert_eq!(with_places(&page), "[1,1 30x50] [31,31 20x20] x@0,62");
+}
+
+/// Nothing of a picture is there until it has come, and it is asked for even
+/// where nobody sees it.
+#[test]
+fn a_picture_that_is_missing_leaves_nothing() {
+    let sheet = "p::before{content:'a' url(x) 'b'}b{visibility:hidden}b::after{content:url(y)}i{display:none}i::after{content:url(z)}";
+    let (_, page) = page(sheet, "<p>c</p><b>d</b><i>e</i>");
+    assert_eq!(with_places(&page), "a@0,0 b@12,0 c@24,0");
+    assert_eq!(page.background_sources().map(|(_, image)| image.url.as_str()).collect::<Vec<_>>(), ["x", "y"]);
+    // The numbers stay the same when nodes come behind them.
+    let numbers = |body: &str| super::generated_content_tests::page(sheet, body).1.background_sources().map(|(number, _)| number).collect::<Vec<_>>();
+    assert_eq!(numbers("<p>c</p><b>d</b>"), numbers("<p>c</p><b>d</b><p>more</p>")[..2]);
+}
+
+#[test]
+fn a_picture_belongs_to_its_box() {
+    let (doc, mut page) = with_pictures("#s{overflow:auto;height:40px}a::before{content:url(x);background:url(y)}#s::after{content:'';display:block;height:200px}a{display:inline-block}a::before{display:inline-block}", "<div id=s><a href=z>t</a></div>", &[(30, 20), (30, 20)]);
+    let node = |id: &str| (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some(id)).unwrap();
+    assert_eq!((page.link_at(10, 10), page.link_at(36, 10)), (Some("z"), Some("z")));
+    let places = |page: &Layout| page.items.iter().filter_map(|item| match item { PaintItem::Image { y, .. } | PaintItem::Background { y, .. } => Some(*y), _ => None }).collect::<Vec<_>>();
+    let before = places(&page);
+    assert_eq!(before.len(), 2);
+    assert!(page.set_nested_scroll(&doc, node("s"), 9).unwrap());
+    assert_eq!(places(&page), before.iter().map(|y| y - 9).collect::<Vec<_>>());
+    // A first letter does not stand behind a picture.
+    let (_, page) = with_pictures("p::before{content:url(x) 'ab'}p::first-letter{color:red}", "<p>cd</p>", &[(30, 20)]);
+    assert!(page.runs.iter().all(|run| run.color != 0xff0000));
+    // Behind its text the numbers of the texts stay right.
+    let (_, page) = with_pictures("p::before{content:'ab' url(x) 'c'}p::first-letter{color:red}", "<p>d</p>", &[(30, 20)]);
+    assert_eq!(page.runs.iter().map(|run| (run.text.as_str(), run.color == 0xff0000)).collect::<Vec<_>>(), [("a", true), ("b", false), ("c", false), ("d", false)]);
 }
 
 /// A picture of a box moves with the box, and keeps its number when the

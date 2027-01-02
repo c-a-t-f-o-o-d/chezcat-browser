@@ -1,5 +1,6 @@
 //! Document-owned CSS image bindings using the existing image worker.
 //! Background pixels do not participate in replaced-element natural dimensions.
+//! Pictures in generated boxes come this way too, and these have a size there.
 use super::*;
 use crate::scripting::DynamicImage;
 
@@ -13,6 +14,10 @@ pub(super) struct NativeBackground {
     basis: Option<page_worker::Ticket>,
     seen_pending: Option<bool>,
     submitted: Option<bool>,
+    /// The first view that knows the size of the last picture in a box. The
+    /// page hears that its pictures are there only after that, since its
+    /// scripts may measure then.
+    sized: Option<u64>,
     pub(super) inline_nodes: std::collections::HashSet<usize>,
 }
 
@@ -129,8 +134,9 @@ impl App {
     pub(super) fn pending_native_background_acknowledgement(&self) -> Option<(page_worker::Ticket, bool)> {
         // An acknowledgement can run the document load callback.
         if self.script_jobs_paused() || self.native_page_stopped() { return None; }
-        self.native_page_frame()?;
+        let frame = self.native_page_frame()?;
         let state = &self.native_page.background;
+        if state.sized.is_some_and(|revision| frame.revision < revision) { return None; }
         let basis = state.basis?;
         let seen = state.seen_pending?;
         let pending = self.page_images_pending();
@@ -243,6 +249,31 @@ impl App {
         }
     }
 
+    fn keep_background(&mut self, node: usize, result: Result<crate::image::DecodedImage, String>) {
+        self.pending_backgrounds.remove(&node);
+        let result = result.and_then(|mut asset| {
+            self.fit_document_background(node, &mut asset)?;
+            if let Some(notice) = asset.notice.take() { self.events.push(format!("BACKGROUND IMAGE node {}: {notice}", node)); }
+            self.backgrounds.try_reserve(1).map_err(|_| "Cannot retain decoded CSS image.")?;
+            Ok(asset)
+        });
+        match result {
+            Ok(asset) => {
+                self.backgrounds.insert(node, asset.bitmap);
+                self.background_animations.remove(&node);
+                if let Some(animation) = asset.animation {
+                    let started = self.animation_start(&animation, std::time::Instant::now());
+                    self.background_animations.insert(node, (animation, started));
+                }
+            }
+            Err(error) => {
+                self.backgrounds.remove(&node);
+                self.events
+                    .push(format!("BACKGROUND IMAGE node {}: {error}", node));
+            }
+        }
+    }
+
     pub(super) fn finish_background_image(
         &mut self,
         request: &DynamicImage,
@@ -256,29 +287,21 @@ impl App {
         {
             return;
         }
-        self.pending_backgrounds.remove(&request.node);
-        let result = result.and_then(|mut asset| {
-            self.fit_document_background(request.node, &mut asset)?;
-            if let Some(notice) = asset.notice.take() { self.events.push(format!("BACKGROUND IMAGE node {}: {notice}", request.node)); }
-            self.backgrounds.try_reserve(1).map_err(|_| "Cannot retain decoded CSS image.")?;
-            Ok(asset)
-        });
-        match result {
-            Ok(asset) => {
-                self.backgrounds.insert(request.node, asset.bitmap);
-                self.background_animations.remove(&request.node);
-                if let Some(animation) = asset.animation {
-                    let started = self.animation_start(&animation, std::time::Instant::now());
-                    self.background_animations.insert(request.node, (animation, started));
-                }
-                self.sync_svg_motions();
+        // One file is for all boxes that wait for it.
+        let others: Vec<usize> = match &result {
+            Ok(_) => {
+                let key = &self.background_requests[&request.node].key;
+                self.pending_backgrounds.keys().copied().filter(|node| *node != request.node && self.background_requests.get(node).is_some_and(|other| other.key == *key)).collect()
             }
-            Err(error) => {
-                self.backgrounds.remove(&request.node);
-                self.events
-                    .push(format!("BACKGROUND IMAGE node {}: {error}", request.node));
-            }
+            Err(_) => Vec::new(),
+        };
+        if let (Ok(asset), false) = (&result, others.is_empty()) {
+            self.cancel_background_images(&others.iter().copied().collect());
+            for &node in &others { self.keep_background(node, Ok(crate::image::DecodedImage { bitmap: asset.bitmap.clone(), animation: asset.animation.clone(), notice: None })); }
         }
+        self.keep_background(request.node, result);
+        self.sync_svg_motions();
+        let sized = std::iter::once(&request.node).chain(&others).any(|node| crate::css::generated_content::shown(*node) && self.backgrounds.contains_key(node));
         let pending = self.page_images_pending();
         if let Some(page) = &mut self.scripting {
             page.set_background_pending(pending);
@@ -287,8 +310,15 @@ impl App {
             self.refresh_resource_view();
         }
         if self.native_page_active() {
+            if sized {
+                if self.request_native_presentation() { self.native_page.background.sized = self.pending_input_revision(); }
+                return;
+            }
             self.acknowledge_native_backgrounds();
             self.request_native_presentation();
+        } else if sized && self.alternate.is_none() {
+            // The box has a place for the picture now.
+            self.reflow_preserving_drag();
         } else if self.page.foreign.values().flatten().any(|content| content.page.background_sources().any(|(node, _)| node == request.node)) {
             // A drawing keeps the pixels of the HTML inside it.
             self.sync_inline_svg_viewports(std::time::Instant::now());
