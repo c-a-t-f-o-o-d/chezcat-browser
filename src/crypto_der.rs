@@ -2836,9 +2836,10 @@ fn ir165_row8_cell(byte: u8) -> bool {
     (0x21..=0x40).contains(&byte) || (0x45..=0x69).contains(&byte)
 }
 
-/// ISO-IR 165 code-table pages 3-4: row 9 columns 1-18 and 20-37 have line graphics.
+/// ISO-IR 165 code-table pages 3-5: row 9 columns 1-18, 20-37 and 39-57 have line graphics.
 fn ir165_row9_cell(byte: u8) -> bool {
-    (0x21..=0x32).contains(&byte) || (0x34..=0x45).contains(&byte)
+    (0x21..=0x32).contains(&byte) || (0x34..=0x45).contains(&byte) ||
+        (0x47..=0x59).contains(&byte)
 }
 
 /// JIS X 0208-1983 / ISO-IR 87: row 6 has 24 uppercase and 24 lowercase Greek cells.
@@ -6110,6 +6111,49 @@ mod tests {
             frame.extend_from_slice(body);
             assert!(decode_teletex_initial_candidate(&frame).is_err(),
                     "admitted invalid ISO-IR 165 row-9 transfer {body:?}");
+        }
+    }
+
+    #[test]
+    fn teletex_initial_candidate_roundtrips_ir165_row9_columns_39_to_57() {
+        // ISO-IR 165 code-table page 5 assigns row 9 columns 39 through 57.
+        for cell in 0x47..=0x59 {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir165Row9(cell),
+            ] };
+            let frame = [0x14, 6, 0x1b, 0x24, 0x28, 0x45, 0x29, cell];
+            assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+            assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+        }
+        let value = TeletexInitialCandidate { characters: vec![
+            TeletexInitialCharacter::Ir165Row9(0x45),
+            TeletexInitialCharacter::Ir165Row9(0x47),
+            TeletexInitialCharacter::Ir165Row9(0x59),
+        ] };
+        let frame = [0x14, 10, 0x1b, 0x24, 0x28, 0x45,
+                     0x29, 0x45, 0x29, 0x47, 0x29, 0x59];
+        assert_eq!(encode_teletex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_teletex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn teletex_initial_candidate_refuses_invalid_ir165_row9_columns_39_to_57_transfer() {
+        for body in [
+            &[0x1b, 0x24, 0x28, 0x45, 0x29][..],
+            &[0x1b, 0x24, 0x28, 0x45, 0x29, 0x46][..],
+            &[0x1b, 0x24, 0x28, 0x45, 0x29, 0x47,
+              0x1b, 0x24, 0x28, 0x45, 0x29, 0x59][..],
+        ] {
+            let mut frame = vec![0x14, body.len() as u8];
+            frame.extend_from_slice(body);
+            assert!(decode_teletex_initial_candidate(&frame).is_err(),
+                    "admitted invalid ISO-IR 165 row-9 transfer {body:?}");
+        }
+        for cell in [0x46, 0x5a] {
+            let value = TeletexInitialCandidate { characters: vec![
+                TeletexInitialCharacter::Ir165Row9(cell),
+            ] };
+            assert!(encode_teletex_initial_candidate(&value).is_err());
         }
     }
 
