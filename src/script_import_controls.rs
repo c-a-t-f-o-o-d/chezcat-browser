@@ -16,7 +16,7 @@ impl Bridge<'_> {
     ) -> Result<Option<forms::SelectFormPlan>, String> {
         // An OPTGROUP has no private native control state. OPTION descendants
         // still require the existing complete SELECT-context planner.
-        if !staged.iter().any(|copy|matches!(&copy.node.kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"button"))){return Ok(None);}
+        if !staged.iter().any(|copy|matches!(crate::html::html_name(&copy.node),"input"|"textarea"|"select"|"option"|"button")){return Ok(None);}
         let base = self.doc.nodes.len();
         let count = staged.len();
         self.state.rebuild(self.doc)?;

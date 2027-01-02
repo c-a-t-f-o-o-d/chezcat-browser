@@ -305,8 +305,7 @@ impl Document {
 
     /// Whether the child list is outside the active document tree.
     pub(crate) fn inert_children(&self, node: usize) -> bool {
-        matches!(self.nodes.get(node).map(|entry| &entry.kind), Some(NodeKind::Element { tag, .. })
-            if inert_dom_tag(tag, self.scripting_enabled)) && !self.ordinary_templates.contains(&node)
+        self.nodes.get(node).is_some_and(|entry| inert_dom_tag(resource_name(entry), self.scripting_enabled)) && !self.ordinary_templates.contains(&node)
     }
 
     /// HTML's body element is the first HTML body or frameset directly below
@@ -542,6 +541,10 @@ impl Namespace {
         }
     }
 
+    /// Whether the name of an element with this record is whole.
+    pub(crate) fn is_known(self) -> bool { matches!(self, Self::Html | Self::Svg | Self::Other) }
+
+    #[cfg(test)]
     pub(crate) fn is_foreign(self) -> bool {
         matches!(self, Self::Svg | Self::UnknownForeign | Self::Other)
     }
@@ -764,7 +767,7 @@ pub(crate) fn svg_dom_name(name:&str)->bool{svg_namespace::dom_name(name)}
 pub(crate) fn svg_dom_attribute(tag:&str,name:&AttributeName,value:&str)->bool{svg_namespace::dom_attribute(tag,name,value)}
 pub(crate) fn svg_dom_transfer(node:&Node)->bool{node.namespace==Namespace::Svg&&match &node.kind{NodeKind::Element{tag,attrs,..}=>svg_dom_name(tag)&&attrs.iter().all(|attr|svg_dom_attribute(tag,&attr.name,&attr.value)),_=>false}}
 
-pub(crate) use foreign_content::{html_name, foreign_data, is_mathml, resource_name};
+pub(crate) use foreign_content::{html_name, foreign_data, is_mathml, known_name, resource_name};
 pub(crate) use crate::custom_element_name::valid as valid_custom_element_name;
 
 

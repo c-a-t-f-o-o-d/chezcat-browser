@@ -106,6 +106,26 @@ impl RequestMarkup {
     }
 }
 
+/// The name of an element in HTML markup.
+#[derive(Clone, Copy)]
+pub(in crate::scripting) struct TagName<'a> { prefix: Option<DomStringRef<'a>>, local: DomStringRef<'a> }
+
+impl<'a> TagName<'a> {
+    pub(in crate::scripting) const TEMPLATE: Self = Self { prefix: None, local: DomStringRef::Scalar("template") };
+
+    /// The local name for HTML, SVG and MathML, and the qualified name for
+    /// other namespaces.
+    /// https://html.spec.whatwg.org/multipage/dynamic-markup-insertion.html#serialising-html-fragments
+    pub(in crate::scripting) fn of(namespace: crate::html::Namespace, tag: &'a str, names: &'a [crate::html::ExpandedElementName]) -> Result<Self, String> {
+        use crate::html::element_names;
+        let local = element_names::local(namespace, tag, names)?;
+        let by_local = namespace != crate::html::Namespace::Other
+            || matches!(names.first().map(|name| &name.namespace), Some(element_names::ElementNamespaceValue::Other(uri)) if *uri == "http://www.w3.org/1998/Math/MathML");
+        let prefix = if by_local { None } else { element_names::prefix(namespace, names)?.map(|prefix| prefix.view()) };
+        Ok(Self { prefix, local })
+    }
+}
+
 impl Markup {
     pub(in crate::scripting) fn new() -> Self { Self::Scalar(String::new()) }
 
@@ -242,9 +262,9 @@ impl Markup {
         self.wrapped(state, " ", data, "?>")
     }
 
-    pub(in crate::scripting) fn open_tag(&mut self, state: &mut State, local: DomStringRef<'_>, attrs: &[crate::html::Attribute]) -> Result<(), String> {
+    pub(in crate::scripting) fn open_tag(&mut self, state: &mut State, name: TagName<'_>, attrs: &[crate::html::Attribute]) -> Result<(), String> {
         self.push(state, "<")?;
-        self.append(state, local)?;
+        self.tag_name(state, name)?;
         state.work(attrs.len())?;
         for attr in attrs {
             self.push(state, " ")?;
@@ -268,9 +288,17 @@ impl Markup {
         self.push(state, ">")
     }
 
-    pub(in crate::scripting) fn close_tag(&mut self, state: &mut State, local: DomStringRef<'_>) -> Result<(), String> {
+    pub(in crate::scripting) fn close_tag(&mut self, state: &mut State, name: TagName<'_>) -> Result<(), String> {
         self.push(state, "</")?;
-        self.append(state, local)?;
+        self.tag_name(state, name)?;
         self.push(state, ">")
+    }
+
+    fn tag_name(&mut self, state: &mut State, name: TagName<'_>) -> Result<(), String> {
+        if let Some(prefix) = name.prefix {
+            self.append(state, prefix)?;
+            self.push(state, ":")?;
+        }
+        self.append(state, name.local)
     }
 }

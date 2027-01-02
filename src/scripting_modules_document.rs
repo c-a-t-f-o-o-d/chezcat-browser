@@ -11,6 +11,9 @@ mod script_inert_documents;
 #[path = "script_document_properties.rs"]
 mod script_document_properties;
 #[cfg(test)]
+#[path = "script_expanded_name_tests.rs"]
+mod expanded_name_tests;
+#[cfg(test)]
 #[path = "script_dom_implementation_feature_tests.rs"]
 mod dom_implementation_feature_tests;
 #[cfg(test)]

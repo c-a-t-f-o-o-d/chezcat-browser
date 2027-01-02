@@ -37,6 +37,24 @@ fn common_property(name: &str) -> bool {
     ) || script_interface_tables::describes("Element", name)
 }
 
+/// Common names that belong to `HTMLElement`, so that elements of other
+/// namespaces do not have them.
+/// https://html.spec.whatwg.org/multipage/dom.html#htmlelement
+fn html_member(name: &str) -> bool {
+    matches!(name,
+        "offsetParent" | "offsetTop" | "offsetLeft" | "offsetWidth" | "offsetHeight" | "title" | "lang" | "translate" | "dir"
+        | "hidden" | "inert" | "accessKey" | "accessKeyLabel" | "autocapitalize" | "autocorrect" | "contentEditable"
+        | "isContentEditable" | "enterKeyHint" | "inputMode" | "draggable" | "spellcheck" | "writingSuggestions" | "click"
+        | "popover" | "showPopover" | "hidePopover" | "togglePopover" | "headingOffset" | "headingReset"
+    )
+}
+
+/// Common names that HTML, SVG and MathML elements have and others do not.
+/// https://html.spec.whatwg.org/multipage/dom.html#htmlorsvgelement
+fn drawn_member(name: &str) -> bool {
+    matches!(name, "style" | "attributeStyleMap" | "dataset" | "nonce" | "autofocus" | "tabIndex" | "focus" | "blur") || handlers_property(name)
+}
+
 fn handlers_property(name: &str) -> bool {
     matches!(name,
         "onabort" | "onauxclick" | "onbeforeinput" | "onbeforematch" | "onbeforetoggle" | "onblur"
@@ -148,7 +166,7 @@ impl Bridge<'_> {
     pub(super) fn element_expando_receiver(&self, object: u32) -> bool {
         self.html_element_expando_receiver(object)
             || self.attr_element_receiver(object) && node_index(object).is_some_and(|node|
-                self.doc.nodes[node].namespace == crate::html::Namespace::Svg || crate::html::is_mathml(&self.doc.nodes[node]))
+                matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Svg | crate::html::Namespace::Other))
     }
 
     pub(super) fn html_element_expando_receiver(&self, object: u32) -> bool {
@@ -168,7 +186,17 @@ impl Bridge<'_> {
             || self.frame_concrete_html_interface(object).is_some() || self.frame_node_interface(object)==Some("HTMLElement")
     }
 
+    /// Whether an element lacks a member because of its namespace.
+    pub(super) fn foreign_to_element(&self, object: u32, name: &str) -> bool {
+        node_index(object).filter(|&node| self.attr_element_receiver(object) && self.doc.nodes[node].namespace.is_known()).is_some_and(|node| {
+            let node = &self.doc.nodes[node];
+            node.namespace != crate::html::Namespace::Html && (html_member(name)
+                || node.namespace == crate::html::Namespace::Other && !crate::html::is_mathml(node) && drawn_member(name))
+        })
+    }
+
     pub(super) fn element_native_property(&self, object: u32, name: &str) -> bool {
+        if self.foreign_to_element(object, name) { return false; }
         if common_property(name) || handlers_property(name) || aria_property(name)
             || dom_tree::node_constant(name).is_some()
             || self.method(object, name).is_some()
@@ -177,7 +205,7 @@ impl Bridge<'_> {
         }
         node_index(object).is_some_and(|node| {
             let tag = tag(self.doc, node);
-            contains(specific(tag), name)
+            contains(specific(crate::html::html_name(&self.doc.nodes[node])), name)
                 || matches!(name, "value" | "form" | "disabled") && self.forms.controls.contains_key(&node)
                 || tag == "select" && (name == "selectedIndex" || collection_index(name).is_some())
                 || matches!(tag, "option" | "optgroup" | "fieldset") && name == "disabled"

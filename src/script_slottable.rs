@@ -77,7 +77,7 @@ impl Bridge<'_> {
         }
         if self.inert_node_type(object).is_some(){
             if let Some(parent)=self.inert_observation_parent(object){
-                if matches!(self.inert_import_source(parent),Some(script_inert_documents::ImportSource::Parsed{node,..}) if node.namespace.is_foreign()){return Err("Slottable parent namespace is unavailable.".into());}
+                if matches!(self.inert_import_source(parent),Some(script_inert_documents::ImportSource::Parsed{node,..}) if node.namespace==crate::html::Namespace::UnknownForeign){return Err("Slottable parent namespace is unavailable.".into());}
             }
             return Ok(Value::Null);
         }
@@ -97,7 +97,7 @@ impl Bridge<'_> {
                     .nodes
                     .get(*parent)
                     .ok_or("Invalid slottable parent.")?;
-                if parent.namespace.is_foreign() {
+                if parent.namespace == crate::html::Namespace::UnknownForeign {
                     return Err("Slottable parent namespace is unavailable.".into());
                 }
             }

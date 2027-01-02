@@ -612,7 +612,7 @@ impl Bridge<'_> {
         {
             return Ok(None);
         }
-        if self.doc.attr(node, "src").is_none() && !loader::has_script_text(self.doc, node) {
+        if loader::script_address(self.doc, node).is_none() && !loader::has_script_text(self.doc, node) {
             return Ok(None); // An empty script can acquire src/text later.
         }
         let kind = loader::script_kind(self.doc, node);
@@ -628,7 +628,7 @@ impl Bridge<'_> {
             self.commit_dynamic_script_start(start);
             return Ok(None);
         }
-        if can_execute_inline && kind == ScriptKind::Classic && self.doc.attr(node, "src").is_none() {
+        if can_execute_inline && kind == ScriptKind::Classic && loader::script_address(self.doc, node).is_none() {
             if self.state.writing.take_ended(node) && (self.state.interrupted() || self.state.sheet_holds_scripts(self.doc)) {
                 self.keep_written_inline(node);
                 return Ok(None);
@@ -638,7 +638,7 @@ impl Bridge<'_> {
         let ordered = kind == ScriptKind::Classic && self.doc.attr(node, "async").is_none()
             && !self.state.dom.force_async.contains(&node);
         // An empty address only reports an error. The parser goes on.
-        let parsed = self.state.writing.take_ended(node) && ordered && self.doc.attr(node, "src").is_some_and(|source| !source.trim().is_empty());
+        let parsed = self.state.writing.take_ended(node) && ordered && loader::script_address(self.doc, node).is_some_and(|source| !source.trim().is_empty());
         self.queue_external_script(node, kind, ordered && !parsed, false, false)?;
         if parsed {
             if self.doc.attr(node, "defer").is_some() { self.state.writing.defer(node); } else { self.state.writing.wait_for(node); }
@@ -744,7 +744,7 @@ impl Bridge<'_> {
         } else {
             node
         };
-        let source = self.doc.attr(node, "src").map(str::to_owned);
+        let source = crate::loader::script_address(self.doc, node).map(str::to_owned);
         #[cfg(test)]
         if self.state.limits.test_entry_arenas&&self.state.dynamic.script_count>=self.state.limits.capacity.programs {
             self.state.error(

@@ -567,7 +567,7 @@ impl Bridge<'_> {
             if let Played::New(node) = change {
                 self.state.dom.created.insert(node);
                 self.state.retained = self.state.retained.saturating_add(node_bytes(&self.doc.nodes[node]));
-                if html_script_element(self.doc, node) { self.state.writing.scripts.insert(node); }
+                if script_element(self.doc, node) { self.state.writing.scripts.insert(node); }
                 if matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { self.state.writing.open.push(node); }
                 continue;
             }

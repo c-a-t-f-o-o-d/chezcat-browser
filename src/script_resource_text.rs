@@ -16,8 +16,8 @@ impl Bridge<'_> {
 
     /// A parent whose texts can be joined, split and added to.
     pub(super) fn keeps_text(&self, node: usize) -> bool {
-        matches!(self.doc.nodes[node].kind, NodeKind::DocumentFragment) || crate::html::is_mathml(&self.doc.nodes[node])
-            || matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg)
+        matches!(self.doc.nodes[node].kind, NodeKind::DocumentFragment)
+            || self.doc.nodes[node].namespace.is_known()
     }
 
     /// Whether markup for the inside of this element is only text.

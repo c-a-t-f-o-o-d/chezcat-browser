@@ -91,8 +91,8 @@ impl Document {
                 check_cancel()?;
             }
             let entry = &self.nodes[node];
-            let NodeKind::Element { tag, .. } = &entry.kind else { continue };
-            if inert_dom_tag(tag, scripting) && !self.ordinary_templates.contains(&node) {
+            if !matches!(entry.kind, NodeKind::Element { .. }) { continue; }
+            if inert_dom_tag(resource_name(entry), scripting) && !self.ordinary_templates.contains(&node) {
                 continue;
             }
             if self.is_details(node) && matches(node)? {

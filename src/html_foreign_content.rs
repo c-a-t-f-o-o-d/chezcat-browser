@@ -29,21 +29,29 @@ pub(crate) fn is_mathml(node: &Node) -> bool {
         && matches!(expanded_name.first().map(|name| &name.namespace), Some(element_names::ElementNamespaceValue::Other(uri)) if *uri == MATHML))
 }
 
-/// Whether an SVG or MathML element is plain data, so that a script can insert
-/// it. The page parser keeps every such element, with or without drawing
-/// support. Names that the script layer treats as
-/// scripts, controls, frames or page resources are left out, and so are
-/// elements of other namespaces.
+/// Whether an element of another namespace than HTML is plain data, so that a
+/// script can insert it. Every such element is, also when its name is one of
+/// HTML.
 pub(crate) fn foreign_data(node: &Node) -> bool {
-    let NodeKind::Element { tag, .. } = &node.kind else { return false };
-    (node.namespace == Namespace::Svg || is_mathml(node))
-        && foreign_name(tag)
+    matches!(node.namespace, Namespace::Svg | Namespace::Other) && matches!(node.kind, NodeKind::Element { .. })
 }
 
-fn foreign_name(tag: &str) -> bool {
-    !matches!(tag, "script" | "style" | "iframe" | "frame" | "object" | "embed" | "link" | "base" | "meta" | "source" | "audio" | "video"
-            | "img" | "input" | "select" | "option" | "optgroup" | "textarea" | "button" | "form" | "fieldset" | "legend" | "template" | "noscript"
-            | "html" | "head" | "body" | "frameset")
+/// The name that decides what an element does in a page. An element of another
+/// namespace has none when its name belongs to an HTML element: it is no frame,
+/// control or picture. https://dom.spec.whatwg.org/#concept-element-local-name
+pub(crate) fn known_name(node: &Node) -> &str {
+    match &node.kind {
+        NodeKind::Element { tag, .. } if node.namespace == Namespace::Svg && !html_only(tag) => tag,
+        _ => resource_name(node),
+    }
+}
+
+/// Names of HTML elements with behavior that no SVG element has.
+fn html_only(tag: &str) -> bool {
+    matches!(tag, "iframe" | "frame" | "frameset" | "object" | "embed" | "link" | "base" | "meta" | "source" | "track" | "audio" | "video" | "canvas"
+        | "img" | "picture" | "map" | "area" | "param" | "input" | "select" | "option" | "optgroup" | "datalist" | "textarea" | "button" | "form"
+        | "fieldset" | "legend" | "label" | "output" | "meter" | "progress" | "details" | "summary" | "dialog" | "template" | "slot" | "noscript"
+        | "html" | "head" | "body")
 }
 
 pub(super) fn local(doc: &Document, node: usize) -> &str {

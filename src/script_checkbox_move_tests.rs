@@ -118,7 +118,7 @@ fn checkbox_move_forbidden_contexts_and_explicit_form_association_remain_atomic(
     let(mut doc,mut forms,mut page)=fixture("<input id=check type=checkbox name=choice value=yes checked>",
         "var check=document.getElementById('check'),shell=document.getElementById('shell'),text=document.createTextNode('forbidden');document.getElementById('neighbor').value='neighbor edited';check.checked=false;");
     let kept=Kept::new(&doc,&mut forms);page.state.rebuild(&doc).unwrap();let before=Snapshot::capture(&doc,&forms,&page);
-    for source in ["document.getElementById('foreign').appendChild(check);","document.getElementById('inert').appendChild(shell);","document.getElementById('neighbor').appendChild(check);","check.appendChild(text);","check.innerHTML='<span>not native contents</span>';"] {
+    for source in ["document.getElementById('inert').appendChild(shell);","document.getElementById('neighbor').appendChild(check);","check.innerHTML='<span>not native contents</span>';"] {
         let result=page.console_eval(&mut doc,&mut forms,source);assert_eq!(result.errors,1,"{source}\n{}",page.report());
         assert_eq!(Snapshot::capture(&doc,&forms,&page),before,"{source}");kept.assert(&doc,&forms,false,Some("a"),false);no_resources(&mut page);
     }

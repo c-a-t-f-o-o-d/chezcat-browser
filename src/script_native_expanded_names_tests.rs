@@ -43,7 +43,7 @@ fn native_expanded_names_foreign_html_lookalikes_have_no_html_interface_or_reque
     let(mut doc,mut forms,mut page)=fixture();run(&mut doc,&mut forms,&mut page,r#"
 for(var name of ['script','img','input','iframe','video','a','style','link','canvas']){
  var node=document.createElementNS('urn:unrelated',name);if(node.namespaceURI!=='urn:unrelated'||node.localName!==name||node.tagName!==name||node.ownerDocument!==document||node instanceof HTMLElement||node instanceof SVGElement||Object.getPrototypeOf(node)!==Element.prototype||node.src!==undefined||node.href!==undefined||node.value!==undefined||node.contentWindow!==undefined)throw 'foreign names do not grant HTML interfaces';
- var caught=false;try{document.getElementById('mount').appendChild(node);}catch(e){caught=true;}if(!caught||node.parentNode!==null||document.getElementById('mount').childNodes.length)throw 'unsupported activation is atomic';
+ var mount=document.getElementById('mount');mount.appendChild(node);if(node.parentNode!==mount||node.contentWindow!==undefined||node.src!==undefined||document.images.length)throw 'foreign names stay data in the page';mount.removeChild(node);
 }
 for(var name of ['SCRIPT','IMG','INPUT','IFRAME','VIDEO']){var unknown=document.createElementNS('http://www.w3.org/1999/xhtml',name),copy=unknown.cloneNode();if(copy.localName!==name||copy.src!==undefined||copy.value!==undefined||copy.contentWindow!==undefined||copy.parentNode!==null)throw 'case preserved unknown data has no built-in state';}
 

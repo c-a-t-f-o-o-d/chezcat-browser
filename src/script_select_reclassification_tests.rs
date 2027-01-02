@@ -33,7 +33,7 @@ fn reclassification_budget_refusal_is_atomic_and_funded_retry_recovers(){
 }
 #[test]
 fn reclassification_foreign_options_stay_out_and_other_moves_follow(){
- let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','option');");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("h.appendChild(x);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','option');");let native=snapshot(&f);p.begin_job();run(&mut d,&mut f,&mut p,"var count=options.length;h.appendChild(x);if(x.parentNode!==h||options.length!==count)throw 'foreign element is no part of the list';");assert_eq!(snapshot(&f),native);
  for (markup,operation)in [
   (format!("{SELECT}<select id=other multiple><optgroup id=foreign><option>X</option></optgroup></select>"),"document.getElementById('foreign').appendChild(b);if(!b.selected||s.value!=='a'||options.length!==2)throw 'into a list box';"),
   (SELECT.to_string(),"document.getElementById('f').appendChild(b);if(!b.selected||s.value!=='a'||options.length!==2||b.index!==0)throw 'into the form';"),

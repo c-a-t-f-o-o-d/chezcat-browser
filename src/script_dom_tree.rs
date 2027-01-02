@@ -369,7 +369,12 @@ impl Bridge<'_> {
     }
 
     pub(super) fn dom_script(&self, node: usize) -> bool {
-        html_script_element(self.doc, node) && self.state.dom.created.contains(&node)
+        script_element(self.doc, node) && self.state.dom.created.contains(&node)
+    }
+
+    /// The attribute behind a property that only scripts of HTML have.
+    fn script_reflection(&self, node: usize, property: &str) -> Option<&'static str> {
+        script_attribute(property).filter(|_| self.doc.nodes[node].namespace == crate::html::Namespace::Html)
     }
 
     pub(super) fn supports_script_preparation(&self, node: usize) -> bool {
@@ -618,7 +623,7 @@ impl Bridge<'_> {
         }
         if property == "attributes" {
             if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return Ok(Some(false)); }
-            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg|crate::html::Namespace::Other) { return Err("Attribute map requires known namespace provenance.".into()); }
+            if !self.doc.nodes[node].namespace.is_known() { return Err("Attribute map requires known namespace provenance.".into()); }
             return Ok(Some(true));
         }
         if matches!(property,"localName"|"prefix"|"namespaceURI") {
@@ -634,10 +639,7 @@ impl Bridge<'_> {
         }
         if node_constant(property).is_some() { return Ok(Some(true)); }
         if matches!(property, "tabIndex" | "offsetLeft" | "offsetTop" | "offsetWidth" | "offsetHeight" | "scrollWidth" | "scrollHeight") && matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) {
-            if self.doc.nodes[node].namespace != crate::html::Namespace::Html {
-                return Err("tabIndex for unsupported foreign parser contexts is unavailable.".into());
-            }
-            return Ok(Some(true));
+            return Ok(Some(self.doc.nodes[node].namespace == crate::html::Namespace::Html));
         }
         if self.frame_content(node, property).is_some() { return Ok(Some(true)); }
         if self.dom_stylesheet(node)
@@ -678,7 +680,7 @@ impl Bridge<'_> {
             return Ok(Some(true));
         }
         if self.supports_script_preparation(node)
-            && (script_attribute(property).is_some()
+            && (self.script_reflection(node, property).is_some()
                 || matches!(property, "text" | "textContent" | "onload" | "onerror"))
         {
             return Ok(Some(true));
@@ -798,7 +800,7 @@ impl Bridge<'_> {
         }
         if property == "attributes" {
             if !matches!(self.doc.nodes[node].kind, NodeKind::Element { .. }) { return Ok(Some(Value::Undefined)); }
-            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg|crate::html::Namespace::Other) { return Err("Attribute map requires known namespace provenance.".into()); }
+            if !self.doc.nodes[node].namespace.is_known() { return Err("Attribute map requires known namespace provenance.".into()); }
             return Ok(Some(Value::Host(script_named_map::handle(object))));
         }
         if matches!(property,"localName"|"prefix"|"namespaceURI") {
@@ -808,7 +810,7 @@ impl Bridge<'_> {
                 "prefix"=>Ok(Some(Value::Null)),
                 "namespaceURI"=>self.string(uri).map(Some),
                 _=>{
-                    let name=tag(self.doc,node);
+                    let name=local_name(self.doc,node);
                     if name.len()>self.state.limits.host.string_bytes {return Err("Element local name exceeds the host string bound.".into());}
                     self.state.copies(name.len())?;
                     Ok(Some(Value::String(name.to_owned())))
@@ -834,7 +836,7 @@ impl Bridge<'_> {
         }
         if property == "classList" {
             if !matches!(self.doc.nodes[node].kind,NodeKind::Element {..}) { return Ok(Some(Value::Undefined)); }
-            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) { return Err("Class token list requires known namespace provenance.".into()); }
+            if !self.doc.nodes[node].namespace.is_known() { return Err("Class token list requires known namespace provenance.".into()); }
             return Ok(Some(Value::Host(script_class_list::handle(object))));
         }
         if matches!(property, "vspace" | "hspace") {
@@ -846,6 +848,7 @@ impl Bridge<'_> {
             return Ok(Some(Value::Number(f64::from(number))));
         }
         if property == "tabIndex" { return self.html_tab_index(node).map(|value| Some(Value::Number(f64::from(value)))); }
+        if self.foreign_to_element(object, property) { return Ok(Some(Value::Undefined)); }
         if matches!(property, "offsetLeft" | "offsetTop") && !self.form_named_control(object, property) {
             let axis = if property == "offsetLeft" {crate::script_geometry::Axis::X} else {crate::script_geometry::Axis::Y};
             return self.html_offset(object, Offset::Coordinate(axis)).map(Some);
@@ -868,7 +871,7 @@ impl Bridge<'_> {
         }
         // Legacy script loaders inspect readyState from a load listener.
         // This interface has no such property. Keep Document.readyState separate.
-        if property == "readyState" && html_script_element(self.doc, node) {
+        if property == "readyState" && script_element(self.doc, node) && self.doc.nodes[node].namespace == crate::html::Namespace::Html {
             return Ok(Some(Value::Undefined));
         }
         if tag(self.doc, node) == "script" && property == "nonce" {
@@ -880,7 +883,7 @@ impl Bridge<'_> {
             return self.script_child_text(node).map(|text| Some(Self::dom_string_owned(text)));
         }
         if self.supports_script_preparation(node) {
-            if let Some(name) = script_attribute(property) {
+            if let Some(name) = self.script_reflection(node, property) {
                 return Ok(Some(if boolean_script_attribute(name) {
                     Value::Bool(
                         self.doc.attr(node, name).is_some()
@@ -944,7 +947,7 @@ impl Bridge<'_> {
         if textarea.is_some() { script_text_content::deadline(self.state)?; }
         self.state.replace_storage(0, bytes.checked_add(node_bytes).ok_or("DOM node/payload storage overflow.")?, work)?;
         self.commit_main_nodes(node_growth);
-        if namespace==crate::html::Namespace::Html&&matches!(&kind, NodeKind::Element { tag, .. } if tag == "script") {
+        if matches!(namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg)&&matches!(&kind, NodeKind::Element { tag, .. } if tag == "script") {
             self.state.dom.force_async.insert(node);
         }
         self.add_main_node(kind, namespace);
@@ -983,11 +986,11 @@ impl Bridge<'_> {
     }
 
     pub(super) fn checked_replacement_ancestors(&mut self, node: usize, passive_text: bool, caption_owner: Option<usize>) -> Result<(), String> {
-        // CharacterData edits to existing button Text do not replace control
-        // children. A nested NOSCRIPT fallback still retains its inert guard.
+        // Text alone matters only to a button around it, whose label it is. Text
+        // in a noscript element, an input, a frame or a player shows nowhere.
         self.own_template_children(node)?;
         let button_text_data = passive_text && matches!(self.doc.nodes[node].kind, NodeKind::Text(_));
-        let mut crossed_noscript = false;
+        let mut hidden = false;
         // What shows an option is no caption of the button around it.
         let shows_option = forms::shows_option(self.doc, node);
         let mut current = Some(node);
@@ -995,16 +998,17 @@ impl Bridge<'_> {
             self.state.work(1)?;
             // Lists and text areas follow their content.
             if self.forms.controls.contains_key(&index) && !matches!(tag(self.doc, index), "select" | "textarea") && caption_owner != Some(index)
-                && !((button_text_data && !crossed_noscript || shows_option)
-                    && tag(self.doc, index) == "button")
-                || tag(self.doc, index) == "input"
-                || matches!(svg_dom::change_name(self.doc, index), "iframe" | "video" | "audio" | "source")
-                || tag(self.doc, index) == "noscript" && self.doc.scripting_enabled
-                    && (!passive_text || !self.movable_noscript_host(index)?)
+                && !(tag(self.doc, index) == "button" && (button_text_data || shows_option || passive_text && hidden))
+                && !(passive_text && tag(self.doc, index) == "input")
+                || !passive_text && (matches!(tag(self.doc, index), "input" | "iframe" | "video" | "audio" | "source")
+                    || tag(self.doc, index) == "noscript" && self.doc.scripting_enabled)
             {
                 return Err("Changing native control contents or inert resource subtrees is not implemented.".into());
             }
-            crossed_noscript |= tag(self.doc, index) == "noscript";
+            hidden |= match tag(self.doc, index) {
+                "noscript" => self.doc.scripting_enabled,
+                name => matches!(name, "iframe" | "video" | "audio"),
+            };
             current = self.doc.nodes.parent(index);
         }
         Ok(())
@@ -1073,7 +1077,6 @@ impl Bridge<'_> {
                 || name == "meta" && !allow_referrer
                 || name == "style" && !direct_style
                 || blocked_noscript
-                || name == "script" && !html_script_element(self.doc, node)
                 || name == "link" && !self.dom_stylesheet(node)
                     && !(bare_links && script_stylesheets::bare_fragment_link(self.doc, node))
             {
@@ -1205,13 +1208,13 @@ impl Bridge<'_> {
             };
             source_guard.map_err(|error| format!("{error} (replacement source)"))?;
         }
-        self.validate_svg_edge(node_handle(parent),node_handle(child))?;
+        self.state.work(1)?;
         let (incoming_nodes, referrer_policy) = self.mutation_subtree_with_styles(child)?;
         self.validate_button_children(parent,&incoming_nodes)?;
         self.validate_resource_children(parent,&incoming_nodes)?;
         self.validate_native_control_resource_batch(&incoming_nodes)?;
         let outgoing_nodes = self.leaving_subtree(old)?;
-        if parent != 0 && !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !self.fragment_receiver(node_handle(parent))
+        if parent != 0 && !self.doc.nodes[parent].namespace.is_known() && !self.fragment_receiver(node_handle(parent))
             || matches!(tag(self.doc, parent), "link" | "iframe")
             || incoming_nodes.iter().any(|&node|
                 self.doc.nodes[node].namespace==crate::html::Namespace::UnknownForeign
@@ -1453,7 +1456,7 @@ impl Bridge<'_> {
             }
             return Ok(Value::Host(node_handle(child)));
         }
-        if method!="removeChild"{self.validate_svg_edge(node_handle(parent),node_handle(child))?;}
+        if method!="removeChild"{self.state.work(1)?;}
         let old_parent = self.doc.nodes.parent(child);
         if caption_owner.is_some() {
             self.checked_replacement_ancestors(parent, self.is_native_leaf_text(child), caption_owner)?;
@@ -1615,7 +1618,7 @@ impl Bridge<'_> {
             self.state.prepare_pi_invalidation()?;
             let renders_text = matches!(self.doc.nodes[node].kind, NodeKind::Text(_) | NodeKind::Cdata(_));
             self.checked_replacement_ancestors(node, true, None)?;
-            let text = if matches!(value, Value::Null) && property != "data" {
+            let text = if matches!(value, Value::Null) {
                 DomString::new()
             } else {
                 self.dom_text(value)?
@@ -1680,13 +1683,13 @@ impl Bridge<'_> {
         if self.stylesheet_set(node, property, value)? {
             return Ok(true);
         }
-        if html_script_element(self.doc, node) && matches!(property, "text" | "textContent") {
+        if script_element(self.doc, node) && matches!(property, "text" | "textContent") {
             let text = if matches!(value, Value::Null) { DomString::new() } else { self.dom_text(value)? };
             self.set_text_content(node, text)?;
             return Ok(true);
         }
         if self.supports_script_preparation(node) {
-            if let Some(name) = script_attribute(property) {
+            if let Some(name) = self.script_reflection(node, property) {
                 let text = if boolean_script_attribute(name) {
                     value.truthy().then(String::new)
                 } else {
@@ -2026,11 +2029,11 @@ document.title='conversions-ok';
     fn namespaced_creation_unsupported_slices_do_not_allocate_or_queue_resources() {
         let(mut doc,mut forms,mut page,result)=start("var ns='http://www.w3.org/1999/xhtml';");assert_eq!(result.errors,0);
         let nodes=doc.nodes.len();let created=page.state.dom.created.clone();
-        for operation in ["document.createElementNS(null,'p:div');","document.createElementNS('','p:div');","document.createElementNS('urn:original','xml:img');","document.createElementNS(ns,'xmlns:div');","document.createElementNS(ns,'div',{});","document.createElementNS(ns,'div',{is:'original-custom'});"] {
+        for operation in ["document.createElementNS(null,'p:div');","document.createElementNS('','p:div');","document.createElementNS('urn:original','xml:img');","document.createElementNS(ns,'xmlns:div');","document.createElementNS(ns,'a b',{});"] {
             let result=page.console_eval(&mut doc,&mut forms,operation);assert_eq!(result.errors,1,"{operation}: {}",page.report());assert_eq!(doc.nodes.len(),nodes);assert_eq!(page.state.dom.created,created);assert!(!page.has_host_tasks());
         }
-        let out=page.console_eval(&mut doc,&mut forms,"var inertScript=document.createElementNS('http://www.w3.org/2000/svg','script');if(!(inertScript instanceof SVGElement)||inertScript.localName!=='script'||inertScript.namespaceURI!=='http://www.w3.org/2000/svg'||inertScript.parentNode!==null||inertScript.isConnected)throw 'actual inert SVG data';var refused=false;try{document.body.appendChild(inertScript);}catch(e){refused=e instanceof DOMException&&e.name==='NotSupportedError';}if(!refused||inertScript.parentNode!==null||inertScript.ownerDocument!==document)throw 'SVG script data cannot activate';");
-        assert_eq!(out.errors,0,"{}",page.report());assert_eq!(doc.nodes.len(),nodes);assert_eq!(page.state.dom.created,created);assert!(!page.has_host_tasks());
+        let out=page.console_eval(&mut doc,&mut forms,"var inertScript=document.createElementNS('http://www.w3.org/2000/svg','script');if(!(inertScript instanceof SVGElement)||inertScript.localName!=='script'||inertScript.namespaceURI!=='http://www.w3.org/2000/svg'||inertScript.parentNode!==null||inertScript.isConnected)throw 'actual inert SVG data';document.body.appendChild(inertScript);if(inertScript.parentNode!==document.body||inertScript.ownerDocument!==document||inertScript.src!==undefined)throw 'a script of a drawing without text waits';");
+        assert_eq!(out.errors,0,"{}",page.report());assert_eq!(doc.nodes.len(),nodes+1);assert!(!page.has_host_tasks());
         // Names valid under the current element rule now have real native data.
         // Namespace/registry/activation refusals above still publish no native nodes.
         let out=page.console_eval(&mut doc,&mut forms,"var first=document.createElementNS(ns,'div=valid'),second=document.createElementNS(ns,'élement');if(first.localName!=='div=valid'||second.localName!=='élement'||first.namespaceURI!==ns||second.cloneNode().localName!=='élement')throw 'actual valid names';");

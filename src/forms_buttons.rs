@@ -85,6 +85,7 @@ fn passive_node(doc: &Document, node: usize) -> bool {
                     // payload associations out of this caption path.
                     || tag == "button" && !attrs.iter().any(|a| matches!(a.name.qualified.as_str(),
                         "name" | "value" | "form" | "command" | "commandfor" | "popovertarget" | "popovertargetaction"))
+                    || tag == "noscript" && doc.scripting_enabled
                     || crate::html::valid_custom_element_name(tag),
                 Namespace::Svg | Namespace::Other => crate::html::foreign_data(entry),
                 _ => false,
@@ -142,7 +143,8 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
         }
         // An SVG label describes the graphic. It is not a visible caption.
         let visible = visible && !(doc.nodes[node].namespace == crate::html::Namespace::Svg
-            && matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "title"));
+            && matches!(&doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "title"))
+            && !hidden_fallback(doc, node);
         if let (true, NodeKind::Text(text) | NodeKind::Cdata(text)) = (visible, &doc.nodes[node].kind) {
             for ch in text.chars().take(256 - raw_chars) {
                 raw_chars += 1;
@@ -167,6 +169,11 @@ fn projected_caption(doc: &Document, root: usize, destination: Option<(usize, &[
         }
     }
     Ok(caption)
+}
+
+/// Whether this is a noscript element whose text shows nowhere.
+fn hidden_fallback(doc: &Document, node: usize) -> bool {
+    doc.scripting_enabled && crate::html::html_name(&doc.nodes[node]) == "noscript"
 }
 
 /// Whether this element shows the choice of the list around it.

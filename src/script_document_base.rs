@@ -152,7 +152,7 @@ impl Bridge<'_> {
             // The request starts from the base of its place.
             let now = self.state.dynamic.base.clone();
             if let Some(before) = before(node, false) { self.state.dynamic.base = Some(before.clone()); }
-            let asked = if html_script_element(self.doc, node) || tag(self.doc, node) == "script" {
+            let asked = if script_element(self.doc, node) {
                 self.ask_for_moved_script(node);
                 Ok(())
             } else {
