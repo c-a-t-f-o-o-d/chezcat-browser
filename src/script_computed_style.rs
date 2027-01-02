@@ -377,6 +377,8 @@ enum ComputedProperty {
     Overflow,
     OverflowX,
     OverflowY,
+    /// A geometry property of drawings, by its CSS name.
+    Geometry(&'static str),
     /// A property whose computed value is a word or two, by its CSS name.
     Text(&'static str),
 }
@@ -451,6 +453,12 @@ const TEXT_PROPERTIES: [(&str, &str, &str); 68] = [
     ("baselineShift", "baseline-shift", "baseline-shift"),
     ("dominantBaseline", "dominant-baseline", "dominant-baseline"),
 ];
+
+/// The geometry of drawings. The size of other elements is a used value,
+/// which these do not tell.
+const GEOMETRY: [&str; 7] = ["x", "y", "cx", "cy", "r", "rx", "ry"];
+const SIZES: [&str; 2] = ["width", "height"];
+
 impl ComputedProperty {
     fn attribute(name: &str) -> Option<Self> {
         match name {
@@ -489,6 +497,7 @@ impl ComputedProperty {
             "overflow" => Some(Self::Overflow),
             "overflowX" | "overflow-x" => Some(Self::OverflowX),
             "overflowY" | "overflow-y" => Some(Self::OverflowY),
+            name if GEOMETRY.contains(&name) => GEOMETRY.iter().find(|&&known| known == name).map(|known| Self::Geometry(known)),
             _ => TEXT_PROPERTIES.iter().find(|known| known.0 == name || known.1 == name).map(|known| Self::Text(known.2)),
         }
     }
@@ -530,6 +539,7 @@ impl ComputedProperty {
         } else if name.eq_ignore_ascii_case("overflow-y") {
             Some(Self::OverflowY)
         } else {
+            if let Some(known) = GEOMETRY.iter().find(|known| known.eq_ignore_ascii_case(name)) { return Some(Self::Geometry(known)); }
             TEXT_PROPERTIES.iter().find(|known| known.1.eq_ignore_ascii_case(name)).map(|known| Self::Text(known.2))
         }
     }
@@ -666,7 +676,7 @@ impl Bridge<'_> {
         if name.is_empty() {
             return Ok(Value::String(String::new()));
         }
-        if let Some(property) = ComputedProperty::css_name(name) {
+        if let Some(property) = ComputedProperty::css_name(name).or_else(|| self.drawn_size(node, &name.to_ascii_lowercase())) {
             self.state.work(name.len() + 1)?;
             return self.computed_value(node, property);
         }
@@ -741,12 +751,21 @@ impl Bridge<'_> {
             self.state.work(1)?;
             return Ok(if name == "parentRule" { Value::Null } else { Value::String(String::new()) });
         }
-        let Some(property) = ComputedProperty::attribute(name) else {
+        let Some(property) = ComputedProperty::attribute(name).or_else(|| self.drawn_size(node, name)) else {
             // Missing JS members differ from getPropertyValue's empty CSS string.
             self.state.work(name.len().checked_add(1).ok_or("Computed name work overflow.")?)?;
             return Ok(Value::Undefined);
         };
         self.computed_value(node, property)
+    }
+
+    /// The width or height of an element for a drawing. It has no box, so the
+    /// computed value is the resolved one.
+    /// https://drafts.csswg.org/cssom/#resolved-values
+    fn drawn_size(&self, node: usize, name: &str) -> Option<ComputedProperty> {
+        let size = SIZES.iter().find(|&&known| known == name)?;
+        let inside = self.doc.nodes[node].namespace == crate::html::Namespace::Svg && self.doc.drawing_root(node) != Some(node);
+        inside.then_some(ComputedProperty::Geometry(size))
     }
 
     fn computed_value(
@@ -763,6 +782,13 @@ impl Bridge<'_> {
         }
         let geometry=self.state.geometry.as_mut().ok_or("Computed style requires the actual document renderer.")?;
         let snapshot=if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){geometry.presentation_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?}else{geometry.computed_snapshot(self.doc,self.forms,&mut self.state.host_work,&mut self.state.copy_work)?};
+        if let ComputedProperty::Geometry(name) = property {
+            let own = snapshot.read_svg_geometry(node).map_err(|_| "Computed geometry unavailable within CSS cascade limits.")?;
+            let text = crate::image::SvgStyle::geometry_text(own, name)?;
+            self.state.work(64)?;
+            self.state.copies(text.len())?;
+            return Ok(Value::String(text));
+        }
         if matches!(property,ComputedProperty::Text(_)|ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode){
             let Some(presentation)=snapshot.read_presentation(node).map_err(|_|"Computed presentation unavailable within CSS cascade limits.")?else{return Ok(Value::String(String::new()));};
             if let ComputedProperty::Text(name)=property {
@@ -858,7 +884,7 @@ impl Bridge<'_> {
         }
         let (first, second) = match property {
             ComputedProperty::FontWeight|ComputedProperty::ImageRendering|ComputedProperty::TextIndent|ComputedProperty::LineHeight|ComputedProperty::ObjectPosition|ComputedProperty::ObjectFit|ComputedProperty::Display|ComputedProperty::Color|ComputedProperty::Visibility|ComputedProperty::ContentVisibility|ComputedProperty::PointerEvents|ComputedProperty::Float|ComputedProperty::Clear|ComputedProperty::ZIndex|ComputedProperty::Order|ComputedProperty::JustifyItems|ComputedProperty::JustifySelf|ComputedProperty::TabSize|ComputedProperty::WordSpacing|ComputedProperty::LetterSpacing|ComputedProperty::OverflowWrap|ComputedProperty::WordBreak|ComputedProperty::Hyphens|ComputedProperty::LineBreak|ComputedProperty::WhiteSpaceCollapse|ComputedProperty::TextWrapMode=>unreachable!("presentation has dedicated native serialization"),
-            ComputedProperty::Text(_) => unreachable!("these values were given above"),
+            ComputedProperty::Text(_) | ComputedProperty::Geometry(_) => unreachable!("these values were given above"),
             ComputedProperty::FontSize => unreachable!("font-size uses actual native pixel serialization"),
             ComputedProperty::TouchAction => {
                 let value=snapshot.read_touch_action(node).map_err(|_|"Computed touch-action unavailable within CSS cascade limits.")?;

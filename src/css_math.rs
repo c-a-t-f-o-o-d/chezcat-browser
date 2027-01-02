@@ -690,7 +690,7 @@ impl Calculation {
 
     /// The calculation as text, with a function around it.
     /// https://www.w3.org/TR/css-values-4/#serialize-a-math-function
-    pub(super) fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let number = |value: f64, unit: &str| match value {
             _ if unit == "none" => unit.to_owned(),
             value if value.is_finite() => format!("{}{unit}", if value == 0. { 0. } else { value }),

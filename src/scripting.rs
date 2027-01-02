@@ -5480,7 +5480,7 @@ impl Host for Bridge<'_> {
         if self.class_list_receiver(object){return Some(WINDOW);}
         if self.attr_receiver(object){return Some(WINDOW);}
         if self.character_data_author_receiver(object) {return Some(WINDOW);}
-        if matches!(self.inert_node_type(object),Some(1|9|11)) {return Some(WINDOW);}
+        if matches!(self.inert_node_type(object),Some(1|9|11)) || self.doctype_receiver(object) {return Some(WINDOW);}
         if self.named_map_receiver(object){return Some(WINDOW);}
         if let Some(window)=self.collection_owner_window(object){return Some(window);}
         if self.inert_adopted_node(object) && self.inert_interface(object)
@@ -5970,6 +5970,10 @@ impl Host for Bridge<'_> {
             return matches!(property, "data" | "length" | "nodeValue" | "ownerDocument" | "isConnected" | "baseURI")
                 || matches!(property, "normalize" | "isDefaultNamespace" | "compareDocumentPosition")
                 || dom_tree::node_constant(property).is_some();
+        }
+        if self.doctype_receiver(object) {
+            return matches!(property, "name" | "publicId" | "systemId" | "nodeValue" | "textContent" | "ownerDocument" | "isConnected" | "baseURI")
+                || self.dom_method(object, property).is_some() || dom_tree::node_constant(property).is_some();
         }
         if self.constructed_event_receiver(object) { return self.event_native_member(object,property); }
         if object == CRYPTO { return property == "getRandomValues" || matches!(property, "randomUUID" | "subtle") && script_crypto_random::secure_context(self.state.location.as_ref().map(|view| &view.source)); }
