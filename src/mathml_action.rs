@@ -60,6 +60,65 @@ pub(crate) fn toggle_at(doc: &Document, node: usize) -> Option<usize> {
     None
 }
 
+/// Whether the person can type into the element.
+pub(crate) fn takes_text(doc: &Document, node: usize) -> bool {
+    is_action(doc, node) && doc.attr(node, "actiontype").is_some_and(|kind| kind.trim() == "input")
+}
+
+/// Where the text of such an element stands: in its first child, if that is
+/// one sign, name or number, and otherwise in the element itself.
+pub(crate) fn text_place(doc: &Document, node: usize) -> usize {
+    elements(doc, node).next().filter(|&child| elements(doc, child).next().is_none()
+        && matches!(crate::mathml::element(doc, child), Some("mi" | "mn" | "mo" | "mtext" | "ms"))).unwrap_or(node)
+}
+
+/// A key that changes the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edit { Insert(char), Back, Clear }
+
+/// The place and its text after a key. At first everything counts as chosen,
+/// so that the first key replaces it. None means that nothing changes.
+pub(crate) fn edited(doc: &Document, node: usize, edit: Edit, first: bool) -> Option<(usize, String)> {
+    let place = text_place(doc, node);
+    // What is more than one sign can only be replaced.
+    let all = first || place == node && elements(doc, node).next().is_some();
+    let old = written(doc, place);
+    let mut text = if all { String::new() } else { old.clone() };
+    match edit {
+        Edit::Insert(letter) => {
+            if text.chars().count() >= MESSAGE_LENGTH { return None; }
+            text.push(letter);
+        }
+        Edit::Back => {
+            let letters: Vec<char> = text.chars().collect();
+            let last = crate::text_graphemes::starts(&letters).last().unwrap_or(0);
+            text = letters[..last].iter().collect();
+        }
+        Edit::Clear => text.clear(),
+    }
+    (text != old).then_some((place, text))
+}
+
+/// The text inside of an element as it stands in the document.
+fn written(doc: &Document, node: usize) -> String {
+    let (mut text, mut stack) = (String::new(), vec![node]);
+    while let Some(node) = stack.pop() {
+        if let NodeKind::Text(data) | NodeKind::Cdata(data) = &doc.nodes[node].kind { text.push_str(data.render_projection()); }
+        stack.extend(doc.nodes[node].children.iter().rev());
+    }
+    text
+}
+
+/// Write a text in a page without scripts.
+pub(crate) fn write(doc: &mut Document, place: usize, text: String) -> Result<(), String> {
+    if let [only] = doc.nodes[place].children[..] {
+        if matches!(doc.nodes[only].kind, NodeKind::Text(_)) { doc.nodes.set_text(only, text.into()); return Ok(()); }
+    }
+    let node = doc.nodes.create(NodeKind::Text(text.into()), Namespace::None)?;
+    doc.nodes.replace_children(place, vec![node]);
+    Ok(())
+}
+
 /// The value of `selection` after a click: the next child, or the first one
 /// after the last.
 pub(crate) fn following(doc: &Document, node: usize) -> String {
@@ -117,7 +176,7 @@ impl Hints {
 }
 
 /// The text of a message on one line.
-fn message_text(doc: &Document, node: usize) -> String {
+pub(super) fn message_text(doc: &Document, node: usize) -> String {
     let (mut text, mut length, mut space) = (String::new(), 0, false);
     let mut stack = vec![node];
     while let Some(node) = stack.pop() {

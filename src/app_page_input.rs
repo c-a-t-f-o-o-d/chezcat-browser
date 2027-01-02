@@ -523,6 +523,8 @@ pub(crate) struct InputState {
     /// The control or summary that the space key holds down.
     space: Option<usize>,
     summary_press: Option<usize>,
+    /// The part of a formula whose text goes on with the next letter.
+    typed: Option<usize>,
     label_focus: bool,
     text: VecDeque<(InputId, VecDeque<char>, bool)>,
     /// The control that the last press or drag names, from the last frame.
@@ -665,6 +667,14 @@ fn click_toggle(doc: &mut PageDocument, toggle: Option<usize>, click: Option<(us
 fn press_toggle(doc: &mut PageDocument, toggle: usize, shift: bool, out: &mut Outcome) {
     let mouse = NativeMouseEvent { input: AnchorMouseInput { shift, ..Default::default() }, detail: 0 };
     click_toggle(doc, Some(toggle), Some((toggle, mouse)), out);
+}
+
+/// A key or a letter for a part of a formula that takes text.
+fn type_formula(doc: &mut PageDocument, node: usize, edit: crate::mathml::action::Edit, first: bool, out: &mut Outcome) {
+    let Some(changed) = super::formula_action::type_text(doc, node, edit, first) else { return };
+    let told = changed.layout_changed;
+    merge(out, changed);
+    if let Some(page) = doc.scripting.as_mut().filter(|_| told) { merge(out, page.formula_input(&mut doc.document, &mut doc.forms, node)); }
 }
 
 fn edited(
@@ -936,6 +946,7 @@ impl InputState {
         if request.id.page_key != ticket.page_key || request.pending_control.is_some() {
             return InputResult::default();
         }
+        if self.typed != doc.document.native_focus.get() { self.typed = None; }
         // The end of a press counts even if the page cannot use the release.
         if matches!(request.action, PageInput::Press { .. } | PageInput::Release { .. } | PageInput::Anchor { .. } | PageInput::Lift) {
             self.space = None;
@@ -1068,6 +1079,21 @@ impl InputState {
                             }
                             _ => {}
                         }
+                    }
+                    return result;
+                }
+                if let Some(node) = focused.filter(|&node| crate::mathml::action::takes_text(&doc.document, node)
+                    && matches!(key, 0x08 | 0x0d | 0x20..=0x28 | 0x2e) && !ctrl && !alt) {
+                    use crate::mathml::action::Edit;
+                    if down && !result.outcome.prevented && doc.document.native_focus.get() == Some(node) {
+                        let first = self.typed != Some(node);
+                        match key {
+                            0x08 => type_formula(doc, node, Edit::Back, first, &mut result.outcome),
+                            0x2e => type_formula(doc, node, Edit::Clear, first, &mut result.outcome),
+                            _ => {}
+                        }
+                        // The arrows and End go behind the text, so that more can follow.
+                        if matches!(key, 0x08 | 0x23..=0x28 | 0x2e) { self.typed = Some(node); }
                     }
                     return result;
                 }
@@ -1266,6 +1292,11 @@ impl InputState {
                     }
                 }
                 if let Some(node) = doc.document.native_focus.get() {
+                    if crate::mathml::action::takes_text(&doc.document, node) {
+                        let first = self.typed.replace(node) != Some(node);
+                        type_formula(doc, node, crate::mathml::action::Edit::Insert(ch), first, &mut result.outcome);
+                        return result;
+                    }
                     let mut bytes = [0; 4];
                     result.outcome = edited(doc, node, |c| c.insert(ch.encode_utf8(&mut bytes)));
                 }

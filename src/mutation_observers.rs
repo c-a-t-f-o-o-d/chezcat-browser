@@ -621,6 +621,14 @@ impl Runtime {
             .map_err(Fault::display)
     }
 
+    /// The record of a text that the browser itself writes as the whole
+    /// content of an element.
+    pub(crate) fn prepare_native_text_observation(
+        &mut self, target: u32, text: &str, host: &mut dyn Host,
+    ) -> Result<Option<PreparedChange>, String> {
+        self.prepare_setter_observation(target, "textContent", &Value::String(text.into()), None, host).map(|pending| pending.0).map_err(Fault::display)
+    }
+
     /// The record of an attribute that the browser itself writes.
     pub(crate) fn prepare_native_attribute_observation(
         &mut self, target: u32, name: &str, host: &mut dyn Host,

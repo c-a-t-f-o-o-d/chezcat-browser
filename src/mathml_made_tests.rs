@@ -74,3 +74,12 @@ fn signs_of_mfenced_have_its_color_and_no_box() {
     // Hidden children count as little as they do in a row.
     same("", &format!("<mfenced>{A}<mn style='display:none'>1</mn>{A}</mfenced>"), &format!("<mfenced>{A}{A}</mfenced>"));
 }
+
+#[test]
+fn an_empty_place_for_text_shows_a_square() {
+    for content in ["", "<mi></mi>", "<mn> </mn>"] {
+        same("", &format!("<maction actiontype=input>{content}</maction>"), "<mrow><mtext>\u{25a1}</mtext></mrow>");
+    }
+    same("", "<maction actiontype=input>ab</maction>", "<mrow><mtext>ab</mtext></mrow>");
+    same("", &format!("<maction actiontype=input>{A}</maction>"), &row(A));
+}

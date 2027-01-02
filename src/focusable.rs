@@ -17,7 +17,7 @@ pub(crate) fn tab_index(document: &Document, node: usize) -> Option<i32> {
     // Only the summary that opens its details element takes the focus.
     let summary = || document.is_summary(node)
         && matches!(document.disclosure_activation_target(node, || Ok(())), Ok(Some((summary, _))) if summary == node);
-    (link || summary() || crate::mathml::action::toggles(document, node)).then_some(0)
+    (link || summary() || crate::mathml::action::toggles(document, node) || crate::mathml::action::takes_text(document, node)).then_some(0)
 }
 
 pub(crate) fn is_inert(document: &Document, node: usize) -> bool {

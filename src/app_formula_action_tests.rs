@@ -105,8 +105,87 @@ fn tab_reaches_a_toggle_and_enter_and_space_work_on_it() {
     });
 }
 
+fn text(app: &mut App, id: &'static str) -> String {
+    app.test_page_read(move |doc, _, _| {
+        let mut stack: Vec<usize> = (0..doc.nodes.len()).filter(|&node| doc.attr(node, "id") == Some(id)).collect();
+        let mut text = String::new();
+        while let Some(node) = stack.pop() {
+            if let crate::html::NodeKind::Text(data) = &doc.nodes[node].kind { text.push_str(data.render_projection()); }
+            stack.extend(doc.nodes[node].children.iter().rev());
+        }
+        text
+    })
+}
+
+fn letters(app: &mut App, text: &str) {
+    for letter in text.chars() {
+        let code = letter.to_ascii_uppercase() as u32;
+        app.key_event(KeyboardInput { down: true, key: letter.to_string(), key_code: code, ..Default::default() });
+        if let Some(translation) = app.take_native_translation() {
+            for &unit in &translation.units { app.native_key_unit(translation.key, unit); }
+        }
+        app.key_event(KeyboardInput { down: false, key: letter.to_string(), key_code: code, ..Default::default() });
+    }
+}
+
+fn settle(app: &mut App) { until(app, "the input", |app| !app.native_input_pending()); }
+
+const ENTRY: &str = "<math style='position:absolute;left:0;top:0'><maction id=t actiontype=input><mn>12</mn></maction><mspace width=40px height=40px style='background:#ff0000' /></math><p style='height:3000px'></p>";
+
 #[test]
-fn a_toggle_works_without_scripts() {
+fn a_person_can_type_into_a_part_of_a_formula() {
+    let script = "var t=document.getElementById('t');new MutationObserver(function(list){note('m'+list.length)}).observe(t,{childList:true,characterData:true,subtree:true});\
+        t.addEventListener('input',function(){note('input='+t.textContent)});t.addEventListener('keydown',function(e){if(e.key=='9')e.preventDefault()});";
+    window(ENTRY, script, |app| {
+        let wide = |app: &App| (0..400).find(|&x| color(app, x, 20) == 0xff0000).unwrap();
+        let before = wide(app);
+        key(app, "Tab", 9);
+        // A prevented key types nothing.
+        letters(app, "3945");
+        settle(app);
+        assert_eq!(text(app, "t"), "345");
+        until(app, "the wider formula", |app| wide(app) > before);
+        key(app, "Backspace", 8);
+        letters(app, " ");
+        settle(app);
+        assert_eq!((text(app, "t").as_str(), app.scroll), ("34 ", 0));
+        key(app, "Delete", 46);
+        settle(app);
+        assert_eq!(text(app, "t"), "");
+        // An empty part keeps a place and the focus.
+        letters(app, "7");
+        settle(app);
+        assert_eq!(text(app, "t"), "7");
+        until(app, "the events", |app| app.title().contains("input=7"));
+        let title = app.title().to_owned();
+        for part in ["input=3 ", "input=34 ", "input=345 ", "m1"] { assert!(title.contains(part), "{part}: {title}"); }
+    });
+}
+
+#[test]
+fn a_part_that_is_more_than_one_sign_is_replaced_as_a_whole() {
+    window("<math><maction id=t actiontype=input><mfrac><mn>1</mn><mn>2</mn></mfrac><mtext>gone</mtext></maction></math><a id=link href=/a>A</a>", "", |app| {
+        key(app, "Tab", 9);
+        settle(app);
+        // The arrows leave the page where it is, and do not change the part.
+        key(app, "ArrowRight", 39);
+        letters(app, "ab");
+        settle(app);
+        assert_eq!(text(app, "t"), "ab");
+        key(app, "Tab", 9);
+        letters(app, "c");
+        settle(app);
+        app.key_event(KeyboardInput { down: true, key: "Tab".into(), key_code: 9, shift: true, ..Default::default() });
+        settle(app);
+        assert_eq!(text(app, "t"), "ab");
+        letters(app, "d");
+        settle(app);
+        assert_eq!(text(app, "t"), "d", "a new visit starts again");
+    });
+}
+
+#[test]
+fn a_toggle_and_a_part_for_text_work_without_scripts() {
     use crate::app::session::{Limits, Session};
     let mut session = Session::adopt(Box::new(App::new()), Limits::default()).map_err(|(_, error)| error).unwrap();
     let id = session.window_ids().next().unwrap();
@@ -114,7 +193,7 @@ fn a_toggle_works_without_scripts() {
         app.resize(400, 300);
         app.scripts_enabled = false;
         let mut loaded = crate::loader::local_with_scripts(&crate::navigation::Location::home(), false).unwrap();
-        let html = format!("<!DOCTYPE html><title>ready</title><script>document.title='ran'</script>{}", toggle("selection=2"));
+        let html = format!("<!DOCTYPE html><title>ready</title><script>document.title='ran'</script>{}<math style='position:absolute;top:100px'><maction id=entry actiontype=input><mi>x</mi></maction></math>", toggle("selection=2"));
         loaded.document = crate::html::parse_loaded_document_with_scripting(&html, false, &|| Ok(())).unwrap();
         loaded.raw = html.into();
         loaded.initial_viewport = None;
@@ -124,6 +203,11 @@ fn a_toggle_works_without_scripts() {
         click(app, 20, 20);
         until(app, "the third child", |app| color(app, 20, 20) == COLORS[2]);
         assert!(app.test_page_read(|_, _, page| page.is_none()) && selection(app).as_deref() == Some("3"));
+        // The click gave the focus to the toggle.
+        key(app, "Tab", 9);
+        letters(app, "56");
+        settle(app);
+        assert_eq!(text(app, "entry"), "56");
     }).unwrap();
 }
 

@@ -1,9 +1,13 @@
 //! Parts of formulas that stand for markup without being in the document: the
-//! fences and separators of mfenced. Scripts do not see them.
+//! fences and separators of mfenced, and the text that someone typed into a
+//! formula. Scripts do not see them.
 //! https://w3c.github.io/mathml/#presm_mfenced
 use super::{element, Formula};
 use crate::html::Document;
 use std::collections::HashMap;
+
+/// What a place for text shows while it is empty.
+const EMPTY: &str = "\u{25a1}";
 
 /// A row or a sign, in the style of the element that it is made for.
 struct Made { owner: usize, tag: &'static str, text: String, children: Vec<usize> }
@@ -65,6 +69,20 @@ impl Formula<'_> {
             if element(self.doc, node) == Some("mfenced") {
                 let content = self.children(node);
                 self.parts.fence(self.doc, node, content);
+            }
+            if super::action::takes_text(self.doc, node) {
+                let content = self.children(node);
+                // Text that replaced the parts stands in the element itself.
+                let text = match content[..] {
+                    [] => Some(node),
+                    [only] => Some(only).filter(|_| super::action::text_place(self.doc, node) == only),
+                    _ => None,
+                }.map(|place| super::action::message_text(self.doc, place));
+                if let Some(text) = text.filter(|text| text.is_empty() || content.is_empty()) {
+                    let text = if text.is_empty() { EMPTY.into() } else { text };
+                    let part = self.parts.add(node, "mtext", text, Vec::new());
+                    self.parts.children.insert(node, vec![part]);
+                }
             }
             stack.extend(&self.doc.nodes[node].children);
         }

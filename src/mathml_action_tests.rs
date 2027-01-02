@@ -103,3 +103,38 @@ fn large_actions_take_time_in_proportion_to_their_size() {
     let _ = crate::css::compute(&doc, &HashMap::new());
     assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
 }
+
+#[test]
+fn keys_change_the_text_of_a_part_that_takes_some() {
+    let after = |content: &str, keys: &[Edit], chosen: bool| {
+        let mut doc = page(&format!("<math><maction id=t actiontype=input>{content}</maction></math>"));
+        let node = id(&doc, "t");
+        for (at, &key) in keys.iter().enumerate() {
+            if let Some((place, text)) = edited(&doc, node, key, chosen && at == 0) { write(&mut doc, place, text).unwrap(); }
+        }
+        let place = text_place(&doc, node);
+        (crate::mathml::element(&doc, place).unwrap().to_owned(), written(&doc, place))
+    };
+    use Edit::{Back, Clear, Insert};
+    for (content, keys, chosen, place, text) in [
+        // The first key replaces what is there, and the next ones follow it.
+        ("<mi>x</mi>", &[Insert('4'), Insert('2')][..], true, "mi", "42"),
+        ("<mn>12</mn>", &[Insert('3')], false, "mn", "123"),
+        ("<mn>12</mn>", &[Back], false, "mn", "1"),
+        ("<mn>12</mn>", &[Back], true, "mn", ""),
+        ("<mn>12</mn>", &[Clear, Insert('7')], false, "mn", "7"),
+        ("<mi></mi>", &[Insert('a')], true, "mi", "a"),
+        // A sign with its mark goes at once.
+        ("<mi>ae\u{301}</mi>", &[Back], false, "mi", "a"),
+        // More than one sign can only be replaced, as a whole.
+        ("<mfrac><mn>1</mn><mn>2</mn></mfrac>", &[Insert('5'), Insert('6')], false, "maction", "56"),
+        ("<mfrac><mn>1</mn><mn>2</mn></mfrac>", &[Back, Insert('6')], false, "maction", "6"),
+        ("", &[Insert('5')], false, "maction", "5"),
+        ("<mi>x</mi>", &[], true, "mi", "x"),
+    ] {
+        assert_eq!(after(content, keys, chosen), (place.to_owned(), text.to_owned()), "{content} {keys:?}");
+    }
+    let doc = page(&format!("<math><maction id=t actiontype=input><mi>{}</mi></maction><maction id=u actiontype=toggle><mi>a</mi></maction></math>", "a".repeat(MESSAGE_LENGTH)));
+    assert_eq!(edited(&doc, id(&doc, "t"), Insert('b'), false), None);
+    assert!(takes_text(&doc, id(&doc, "t")) && !takes_text(&doc, id(&doc, "u")));
+}
