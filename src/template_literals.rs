@@ -32,7 +32,8 @@ struct TaggedChunk {
 pub(super) struct TaggedTemplateSite {
     chunks: Vec<TaggedChunk>,
     // Each parsed site has one array per realm. Both arrays contain only
-    // strings and the raw link, and their runtime object IDs are append-only.
+    // strings and the raw link. They live as long as the page holds them: once
+    // they are freed, no script can tell new ones from them.
     objects: RefCell<HashMap<Option<usize>, usize>>,
 }
 
@@ -218,7 +219,7 @@ impl Runtime {
     ) -> Result<Value, Fault> {
         let realm = self.active_realm;
         let mut objects = site.objects.borrow_mut();
-        if let Some(&id) = objects.get(&realm) {
+        if let Some(&id) = objects.get(&realm).filter(|&&id| self.objects.get(id).is_some()) {
             return Ok(Value::Object(id));
         }
         objects.try_reserve(1).map_err(|_| Fault::new("Template site allocation failed."))?;

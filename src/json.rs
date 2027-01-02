@@ -591,6 +591,7 @@ enum Entries {
 
 struct WriteFrame {
     id: usize,
+    root: super::transient_roots::RootMarker,
     entries: Entries,
     wrote: bool,
     scratch_bytes: usize,
@@ -1108,6 +1109,7 @@ impl Runtime {
         value: Value,
         writer: &mut Writer,
         listed: bool,
+        replaced: bool,
         host: &mut dyn Host,
     ) -> Result<(), Fault> {
         self.step()?;
@@ -1161,8 +1163,12 @@ impl Runtime {
                 self.json_scratch_bytes += frames.capacity() * size_of::<WriteFrame>() - previous_frame_bytes;
                 output.append_scalar(self, if length.is_some() { "[" } else { "{" })?;
                 ancestors.insert(id);
+                let root = self.root_marker();
+                // A replacer can take the object out of the tree.
+                if replaced { self.push_transient_value(&Value::Object(id))?; }
                 frames.push(WriteFrame {
                     id,
+                    root,
                     entries,
                     wrote: false,
                     scratch_bytes,
@@ -1195,7 +1201,10 @@ impl Runtime {
             }
         }
         if let Some(replacer) = replacer {
-            value = self.call_value(
+            // The objects that are being written are the only other ones that
+            // the writer holds, and their frames have published them.
+            value = self.call_from_loop(
+                0,
                 replacer.clone(),
                 &[key.clone().into_value(), value],
                 holder.clone(),
@@ -1299,7 +1308,9 @@ impl Runtime {
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
         let outer_scratch = self.json_scratch_bytes;
+        let marker = self.root_marker();
         let result = self.json_stringify_value(args, host);
+        self.restore_root_marker(marker);
         self.json_scratch_bytes = outer_scratch;
         result
     }
@@ -1350,7 +1361,7 @@ impl Runtime {
             return Ok(Value::Undefined);
         }
         let mut writer = Writer::default();
-        self.json_write_value(value, &mut writer, property_list.is_some(), host)?;
+        self.json_write_value(value, &mut writer, property_list.is_some(), replacer.is_some(), host)?;
         while let Some(mut frame) = writer.frames.pop() {
             let output = &mut writer.output;
             self.step()?;
@@ -1399,13 +1410,14 @@ impl Runtime {
                     output.append_scalar(self, if gap.is_empty() { ":" } else { ": " })?;
                 }
                 writer.frames.push(frame);
-                self.json_write_value(value, &mut writer, property_list.is_some(), host)?;
+                self.json_write_value(value, &mut writer, property_list.is_some(), replacer.is_some(), host)?;
             } else {
                 if frame.wrote {
                     self.json_indent(output, &gap, writer.frames.len())?;
                 }
                 output.append_scalar(self, if array { "]" } else { "}" })?;
                 writer.ancestors.remove(&frame.id);
+                self.restore_root_marker(frame.root);
                 self.json_scratch_bytes -= frame.scratch_bytes;
             }
         }

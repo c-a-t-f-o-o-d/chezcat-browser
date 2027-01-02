@@ -803,6 +803,11 @@ impl Edge {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ObjectShape { Retired, Ordinary, Arguments, Iterator, Geometry, Native }
 
+impl ObjectShape {
+    /// Whether all references of this kind are followed.
+    fn can_be_freed(self) -> bool { matches!(self, Self::Ordinary | Self::Arguments | Self::Iterator | Self::Geometry) }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RetirementCandidates { Default, ScopeFunctions, ObjectSlots }
 
@@ -815,6 +820,9 @@ struct Graph {
     pending: Vec<Edge>,
     // IDs only, reserved before tracing. Weak payloads never become seed roots.
     weak_collections: Vec<usize>,
+    /// With a floor: whether the object in a slot is older. Native code can hold
+    /// it, and any function, so none of them is gone for a weak collection.
+    older: Vec<bool>,
     invalid: bool,
     origin: &'static str,
     source: Option<Edge>,
@@ -870,19 +878,22 @@ impl Graph {
             else { ObjectShape::Native }
         }));
         Ok(Self { objects: Marks::of_objects(&runtime.objects).map_err(scratch)?, object_shapes, functions: Marks::new(&runtime.functions).map_err(scratch)?, occupied_functions,
-            environments: Marks::new(&runtime.environments).map_err(scratch)?, pending, weak_collections, invalid: false, origin: "seed", source: None })
+            environments: Marks::new(&runtime.environments).map_err(scratch)?, pending, weak_collections, older: Vec::new(), invalid: false, origin: "seed", source: None })
     }
 
     /// Whether a collection may free this object: it was not reached, and it is
     /// of a kind whose references are all followed.
     fn object_is_dead(&self, id: usize) -> bool {
-        !self.objects[id] && matches!(self.object_shapes[slot(id)], ObjectShape::Ordinary | ObjectShape::Arguments | ObjectShape::Iterator | ObjectShape::Geometry)
+        !self.objects[id] && self.object_shapes[slot(id)].can_be_freed()
     }
+
+    /// Whether the code of the page or native code around it can use the object.
+    fn can_be_held(&self, id: usize) -> bool { self.objects[id] || self.older.get(slot(id)) == Some(&true) }
 
     fn weak_key_live(&self, key: collections::WeakKey) -> bool {
         match key {
-            collections::WeakKey::Object(id) => self.objects[id],
-            collections::WeakKey::Function(id) => self.functions[id],
+            collections::WeakKey::Object(id) => self.can_be_held(id),
+            collections::WeakKey::Function(id) => !self.older.is_empty() || self.functions[id],
             // Native and Symbol identities are not reclaimed by this collector.
             // A missing ES expando is not proof that a native key is dead.
             collections::WeakKey::Host(_) | collections::WeakKey::Symbol(_) => true,
@@ -958,7 +969,7 @@ impl Runtime {
         for &id in &graph.weak_collections {
             let data = self.objects[id].collection.as_ref().unwrap();
             meter.charge(data.weak_slot_count().saturating_mul(4)).map_err(Fault::new)?;
-            let (removed, refund) = data.weak_removal_totals(&|key| !graph.objects[id] || !graph.weak_key_live(key));
+            let (removed, refund) = data.weak_removal_totals(&|key| !graph.can_be_held(id) || !graph.weak_key_live(key));
             entries = entries.checked_add(removed).ok_or_else(|| Fault::new("Invalid weak collection retirement accounting."))?;
             bytes = bytes.checked_add(refund).ok_or_else(|| Fault::new("Invalid weak collection retirement accounting."))?;
         }
@@ -973,7 +984,7 @@ impl Runtime {
         // been checked. Removing entries neither calls authors nor allocates.
         for &id in &graph.weak_collections {
             self.objects[id].collection.as_mut().unwrap()
-                .remove_weak_entries(&|key| !graph.objects[id] || !graph.weak_key_live(key));
+                .remove_weak_entries(&|key| !graph.can_be_held(id) || !graph.weak_key_live(key));
         }
         self.collection_entries -= refund.0;
         self.value_bytes -= refund.1;
@@ -997,8 +1008,16 @@ impl Runtime {
         if self.recursive_evaluation_oracle { return false; }
         state.inhibited == 0 && self.call_depth == state.owned_call_depth && self.eval_depth == state.owned_eval_depth
             && self.evaluation_frames == state.evaluation_frames && self.evaluation_frame_slots == state.frame_slots
-            && self.evaluation_argument_slots == state.argument_slots && self.active_array_joins.is_empty()
-            && self.promises.reachability_job_is_registered(state.active_job_registrations)
+            && self.evaluation_argument_slots == state.argument_slots && self.active_array_joins.len() == state.outer_joins
+            && (state.floor.is_some() || self.promises.reachability_job_is_registered(state.active_job_registrations))
+    }
+
+    /// Whether code of the page that starts now needs a floor, because native
+    /// code around it can hold values without a root.
+    pub(super) fn needs_floor(&self) -> bool {
+        #[cfg(test)]
+        if self.recursive_evaluation_oracle { return false; }
+        !self.active_roots_are_audited()
     }
 
     #[inline(never)]
@@ -1018,6 +1037,8 @@ impl Runtime {
 
     #[inline(never)]
     fn collect_plain_object_candidates_at_entry_with_window(&mut self, guarded_window: bool, required: usize) -> Result<(), Fault> {
+        #[cfg(test)]
+        if required != usize::MAX && super::transient_roots::COLLECT_FOR_EVERY_OBJECT.get() { return self.collect_in_test(); }
         let occupied = self.objects.len() - self.free_objects.len();
         let identity_limit = self.limits.heap.objects;
         let identity_reserve = identity_limit / 8;
@@ -1117,6 +1138,20 @@ impl Runtime {
     #[inline(never)]
     fn collect_function_candidates(&mut self, allocation_demand: bool) -> Result<(), Fault> {
         #[cfg(test)]
+        if super::transient_roots::COLLECT_FOR_EVERY_OBJECT.get() {
+            let steps = std::mem::replace(&mut self.steps, usize::MAX / 4);
+            let result = self.collect_function_candidates_if(true, allocation_demand);
+            self.steps = steps;
+            return result;
+        }
+        self.collect_function_candidates_if(false, allocation_demand)
+    }
+
+    /// `always` is for tests that collect at every point where it can happen.
+    fn collect_function_candidates_if(&mut self, always: bool, allocation_demand: bool) -> Result<(), Fault> {
+        // Native code around the code of the page can hold any function.
+        if self.transient_roots.floor.is_some() { return Ok(()); }
+        #[cfg(test)]
         if self.function_arena.disable_collection { return Ok(()); }
         let include_scope = self.scope_retirement_enabled();
         let threshold = self.functions.capacity().saturating_mul(3) / 4;
@@ -1130,9 +1165,8 @@ impl Runtime {
             self.function_arena.next_collection_at.max(self.function_arena.low_yield_retry_at)
         };
         if self.object_assigned_closures.is_empty() && (!include_scope || self.scope_assigned_closures.is_empty())
-            || (self.function_arena.occupied < threshold && !pressure)
-            || self.function_arena.allocations < next_collection_at
-                && !(allocation_demand && demand)
+            || !always && (self.function_arena.occupied < threshold && !pressure
+                || self.function_arena.allocations < next_collection_at && !(allocation_demand && demand))
             || !self.active_roots_are_audited() {
             return Ok(());
         }
@@ -1418,6 +1452,12 @@ impl Runtime {
         graph.add(Edge::Environment(0));
         graph.add(Edge::Environment(self.global_environment));
         for realm in &self.intrinsic_realms { graph.add(Edge::Environment(realm.global_environment)); }
+        let floor = self.transient_roots.floor.unwrap_or(0);
+        let held_from = self.transient_roots.held_from.unwrap_or(u64::MAX);
+        if floor != 0 {
+            graph.older.try_reserve_exact(self.objects.len()).map_err(|_| "Unable to allocate bounded reachability scratch.")?;
+            graph.older.extend(self.objects.iter().map(|object| object.serial < floor));
+        }
         graph.origin = "function seeds";
         for (id, function) in self.functions.handles() {
             meter.charge(1)?;
@@ -1447,6 +1487,12 @@ impl Runtime {
         graph.origin = "conservative objects";
         for (id, object) in self.objects.handles() {
             meter.charge(1)?;
+            // An older object that can be freed was alive at the last sweep, so
+            // all that it names is there. Others, like a proxy, can name an
+            // object that is gone. They stay, and so does what they name if
+            // native code can still use them, since that is older too.
+            if object.serial < floor && graph.object_shapes[slot(id)].can_be_freed()
+                || object.serial >= held_from && graph.object_shapes[slot(id)] != ObjectShape::Retired { graph.add(Edge::Object(id)); }
             match graph.object_shapes[slot(id)] {
                 ObjectShape::Retired => continue,
                 ObjectShape::Ordinary => {
@@ -1623,7 +1669,7 @@ impl Runtime {
         meter.charge(graph.weak_collections.len())?;
         for index in 0..graph.weak_collections.len() {
             let id = graph.weak_collections[index];
-            if !graph.objects[id] { continue; }
+            if !graph.can_be_held(id) { continue; }
             let data = self.objects[id].collection.as_ref().unwrap();
             // WeakSet membership has no value edge to trace.
             if !data.is_weak_map() { continue; }
@@ -1702,8 +1748,9 @@ fn audited_script_constructor_bodies_keep_receiver_prototype_arguments_and_resul
     fn observe(runtime: &Runtime, function: usize, args: &[Value], this: &Value) {
         let StoredValue::Value(Value::String(name)) = &runtime.objects[runtime.function_properties[function]].properties["name"].value else { panic!("fixture data name") };
         if name == "nativeExecutor" {
-            assert!(runtime.transient_roots.inhibited > 0);
-            assert!(runtime.mark_audited_active_roots(false).is_err());
+            // The constructor of promises around it can hold any older value.
+            assert!(runtime.transient_roots.floor.is_some());
+            assert!(runtime.mark_audited_active_roots(false).unwrap().functions[function]);
             NATIVE_EXECUTORS.fetch_add(1, Ordering::Relaxed);
         }
         if !matches!(name.as_str(), "Item" | "Returns" | "Thrower") { return; }
