@@ -8356,6 +8356,34 @@ mod tests {
     }
 
     #[test]
+    fn visible_string_keeps_ir6_identity_through_selected_tagging() {
+        fn checked(tlv: Tlv<'_>) -> Result<(), String> {
+            visible_string_value(tlv).map(|_| ())
+        }
+        let text = "\\^`~";
+        let own = encode_visible_string(text).unwrap();
+        assert_eq!(own, [0x1a, 4, 0x5c, 0x5e, 0x60, 0x7e]);
+        let implicit = Tag { class: TagClass::ContextSpecific, constructed: false, number: 0 };
+        let explicit = Tag { class: TagClass::ContextSpecific, constructed: true, number: 1 };
+        let replaced = encode_implicit(implicit, VISIBLE_STRING_TAG, checked, &own).unwrap();
+        assert_eq!(replaced, [0x80, 4, 0x5c, 0x5e, 0x60, 0x7e]);
+        let restored = decode_implicit(&replaced, implicit, VISIBLE_STRING_TAG, checked).unwrap();
+        assert_eq!(decode_visible_string(&restored).unwrap(), text);
+        let wrapped = encode_explicit(explicit, VISIBLE_STRING_TAG, checked, &own).unwrap();
+        assert_eq!(wrapped, [0xa1, 6, 0x1a, 4, 0x5c, 0x5e, 0x60, 0x7e]);
+        assert_eq!(visible_string_value(decode_explicit(&wrapped, explicit,
+            VISIBLE_STRING_TAG, checked).unwrap()).unwrap(), text);
+        assert!(decode_visible_string(&replaced).is_err());
+        assert!(decode_visible_string(&wrapped).is_err());
+        assert!(decode_implicit(&[0x80, 1, 0x7f], implicit, VISIBLE_STRING_TAG, checked).is_err());
+        assert!(decode_explicit(&[0xa1, 3, 0x1a, 1, 0], explicit,
+            VISIBLE_STRING_TAG, checked).is_err());
+        for invalid in ["\n", "\u{7f}", "\u{80}"] {
+            assert!(encode_visible_string(invalid).is_err());
+        }
+    }
+
+    #[test]
     fn universal_string_candidate_preserves_fixed_four_octet_order() {
         assert_eq!(encode_universal_string_candidate(&[]).unwrap(), [0x1c, 0]);
         assert_eq!(encode_universal_string_candidate(&[0x41]).unwrap(),
