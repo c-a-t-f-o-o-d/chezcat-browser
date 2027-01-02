@@ -190,3 +190,18 @@ fn values_read_back_in_one_form() {
     }
     for (source, wanted) in [("Auto", "auto"), ("none", "none"), ("match-parent", "match-parent"), ("'a''b'", "\"a\" \"b\"")] { assert_eq!(quotes_text(&read_quotes(source).unwrap()), wanted, "{source}"); }
 }
+
+/// The styles of `counter()` are those of lists, without what stands around a
+/// number in a marker.
+#[test]
+fn counters_in_content_have_every_style() {
+    let text = |value: &str| {
+        let doc = crate::html::parse(&format!("<!doctype html><style>@counter-style Own{{system:cyclic;symbols:'<' '>';prefix:'(';suffix:')'}}p{{counter-set:n 12}}p::before{{content:'-';content:{value}}}</style><p>a</p>"));
+        let page = crate::layout::layout(&doc, 400);
+        page.runs.iter().filter(|run| run.text != "a").map(|run| run.text.as_str()).collect::<String>()
+    };
+    for (value, wanted) in [("counter(n,hebrew)", "\u{5d9}\u{5d1}"), ("counter(n,Own)", ">"), ("counter(n,own)", "12"), ("counter(n,symbols(cyclic 'a' 'b' 'c' 'd' 'e'))", "b"), ("counters(n,'.',lower-armenian)", "\u{56a}\u{562}"),
+        ("counter(n,none)", ""), ("counter(n,'x')", "-"), ("counter(n,symbols())", "-"), ("counter(n,a b)", "-")] {
+        assert_eq!(text(value), wanted, "{value}");
+    }
+}

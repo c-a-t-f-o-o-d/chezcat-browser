@@ -18,7 +18,7 @@ pub(crate) enum Item {
     Attribute { name: Arc<str>, other: Option<Arc<str>> },
     /// The innermost counter with a name, or all of them with a text between
     /// their values.
-    Counter { name: Arc<str>, between: Option<Arc<str>>, style: Arc<str> },
+    Counter { name: Arc<str>, between: Option<Arc<str>>, style: ListStyle },
     OpenQuote,
     CloseQuote,
     NoOpenQuote,
@@ -91,15 +91,7 @@ fn counter(inside: &str, all: bool) -> Option<Item> {
     let mut parts = parts.into_iter().map(syntax::trim);
     let name = counters::name(parts.next()?)?;
     let between = if all { Some(string(parts.next()?)?) } else { None };
-    let style = match parts.next() {
-        None => "decimal".into(),
-        Some(style) => {
-            let (style, end) = syntax::name_at(style, 0).filter(|(_, end)| *end == style.len())?;
-            let lower = style.to_ascii_lowercase();
-            if matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default") || end == 0 { return None; }
-            if list_style_type_value(&lower).is_some() { lower.into() } else { style.into() }
-        }
-    };
+    let style = match parts.next() { None => ListStyle::Decimal, Some(style) => list_style::of_counter(style)? };
     parts.next().is_none().then_some(Item::Counter { name, between, style })
 }
 
@@ -133,7 +125,7 @@ fn parts(text: &str) -> Option<Vec<&str>> {
             while !rest.is_empty() {
                 let end = if rest.starts_with(['"', '\'']) { syntax::string_at(rest, 0)?.1 } else {
                     let end = rest.find(['"', '\'', '(']).unwrap_or(rest.len());
-                    if rest[end..].starts_with('(') { rest.len() - css_function(rest)?.2.len() } else { end }
+                    if rest[end..].starts_with('(') { syntax::block(rest, end).1 } else { end }
                 };
                 parts.push(&rest[..end]);
                 rest = &rest[end..];
@@ -213,7 +205,7 @@ pub(super) fn content_text(own: Option<&Content>) -> String {
         Item::Counter { name, between, style } => {
             let mut text = format!("counter{}({}", if between.is_some() { "s" } else { "" }, syntax::written_name(name));
             if let Some(between) = between { text += &format!(", {}", text_emphasis::written(between)); }
-            if &**style != "decimal" { text += &format!(", {}", syntax::written_name(style)); }
+            if *style != ListStyle::Decimal { text += &format!(", {}", style.text()); }
             text + ")"
         }
         Item::OpenQuote => "open-quote".into(),
@@ -362,7 +354,7 @@ pub(super) fn default(doc: &Document, node: usize, after: bool) -> Own {
 
 /// Whether an item of a list shows its number.
 pub(super) fn numbered(styles: &[Arc<Style>]) -> bool { styles.iter().any(|style| shows_number(style)) }
-fn shows_number(style: &Style) -> bool { style.list_item() && !matches!(style.list_style, ListStyle::None | ListStyle::Disc | ListStyle::Circle | ListStyle::Square) }
+fn shows_number(style: &Style) -> bool { style.list_item() && !style.list_style.is_fixed() }
 
 impl Sources<'_, '_> {
     fn language_around(&self, element: usize) -> Option<crate::text_language::Tag> {
@@ -373,7 +365,7 @@ impl Sources<'_, '_> {
     /// numbers of list items that show one. What is in the boxes can depend on
     /// all elements and boxes before them.
     #[inline(never)]
-    pub(super) fn generated(&self, asked: &[AskedBoxes], budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<(Vec<Generated>, HashMap<usize, i32>), String> {
+    pub(super) fn generated(&self, asked: &[AskedBoxes], styles: &CounterStyles, budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<(Vec<Generated>, HashMap<usize, i32>), String> {
         let asked: HashMap<usize, &[Rules; 2]> = asked.iter().filter(|(node, _)| {
             let NodeKind::Element { tag, .. } = &self.doc.nodes[*node].kind else { return false };
             self.styles[*node].display != Display::None && !stands_alone(self.doc, *node, tag)
@@ -416,7 +408,7 @@ impl Sources<'_, '_> {
                                 style
                             }
                         };
-                        found.extend(self.filled(node, after, style, &mut depth, &mut walk, &mut charge)?);
+                        found.extend(self.filled(node, after, style, (&mut depth, &mut walk), styles, &mut charge)?);
                     }
                 }
                 if after {
@@ -429,7 +421,7 @@ impl Sources<'_, '_> {
     }
 
     /// A box with what its style puts into it, or nothing if there is none.
-    fn filled(&self, node: usize, after: bool, style: Arc<Style>, depth: &mut usize, walk: &mut counters::Walk, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Option<Generated>, String> {
+    fn filled(&self, node: usize, after: bool, style: Arc<Style>, (depth, walk): (&mut usize, &mut counters::Walk), styles: &CounterStyles, charge: &mut impl FnMut(usize) -> Result<(), String>) -> Result<Option<Generated>, String> {
         let content = style.content.clone();
         let Some(Content::List { items, .. }) = content.as_deref() else { return Ok(None) };
         if style.display == Display::None || items.iter().all(|item| *item == Item::Contents) { return Ok(None); }
@@ -450,15 +442,13 @@ impl Sources<'_, '_> {
                     None => text.push_str(other.as_deref().unwrap_or_default()),
                 },
                 Item::Counter { name, between, style } => {
-                    // A name that nobody has defined stands for plain numbers.
-                    let style = list_style_type_value(style).unwrap_or(ListStyle::Decimal);
                     let start = text.len();
                     let mut values = walk.values(node, name);
                     match between {
-                        None => text.extend(values.next_back().map(|value| representation(style, value))),
+                        None => text.extend(values.next_back().map(|value| styles.representation(style, value))),
                         Some(between) => for (at, value) in values.enumerate() {
                             if at > 0 { text.push_str(between); }
-                            text.push_str(&representation(style, value));
+                            text.push_str(&styles.representation(style, value));
                         },
                     }
                     charge((text.len() - start) / 16 + 1)?;

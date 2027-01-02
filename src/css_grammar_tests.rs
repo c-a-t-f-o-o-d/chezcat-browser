@@ -73,7 +73,7 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("transform", &["translate(1px)", "translate(1px, 2%) translateX(3px)"], &["translate()", "translate(1px,2px,3px)", "rotate(3)", "none none", "scale(1px)", "matrix(1,2,3)", "translate(1px 2px)", "rotate(1deg,2deg)", "translate(1px),rotate(3deg)"]),
     ("translate", &["1px", "1px 2px"], &["1px,2px", "none 1px", "1"]),
     ("list-style", &["square", "none", "square inside url(a.png)", "inside square", "none inside"], &["inside outside", "square circle", "none none none", "none square circle"]),
-    ("list-style-type", &["decimal", "none", "upper-roman"], &["disc circle"]),
+    ("list-style-type", &["decimal", "none", "upper-roman", "\"x\"", "armenian", "Own", "symbols('a')"], &["disc circle", "\"x\" \"y\"", "symbols()", "symbols('a' 1)"]),
     ("object-fit", &["cover", "contain", "scale-down"], &["cover contain"]),
     ("object-position", &["left", "1px 2px", "right 3px top 1px"], &["left left", "1px 2px 3px"]),
     ("width", &["1px", "5%", "calc(1px + 2%)"], &["none", "-1px", "1", "1px 2px"]),
@@ -136,8 +136,8 @@ fn no_property_takes_a_part_of_a_value() {
                 format!("{value} 1zz"), format!("{value} junk(1)"), format!("({value})"), format!("{value} inherit"), format!("initial {value}"), format!("{value} unset"), format!("revert {value}")] {
                 refused(property, first, &wrong);
             }
-            // Any word is a name of a font, of a grid line or of a counter.
-            if matches!(property, "font" | "font-family" | "grid-column" | "counter-reset" | "counter-increment" | "counter-set") { continue; }
+            // Any word is a name of a font, of a grid line, of a counter or of its style.
+            if matches!(property, "list-style" | "font" | "font-family" | "grid-column" | "counter-reset" | "counter-increment" | "counter-set") { continue; }
             for wrong in [format!("{value} junk"), format!("junk {value}"), format!("{value},junk")] { refused(property, first, &wrong); }
         }
     }
@@ -150,7 +150,7 @@ fn values_that_are_not_drawn_yet_leave_the_earlier_one() {
         ("background-image", "url(a.png)", &["linear-gradient(red, blue)", "url(b.png), none"]), ("background-repeat", "repeat-x", &["space round", "repeat, no-repeat"]),
         ("background-size", "cover", &["50% 50%, cover"]), ("background-position", "center", &["left, 1px 2px"]), ("border", "1px solid red", &["2px dotted blue"]),
         ("border-style", "solid", &["none dashed", "double"]), ("display", "inline", &["run-in", "ruby flow"]), ("width", "3px", &["fit-content(2px)", "contain"]),
-        ("grid-template-columns", "1fr 2fr", &["subgrid", "[a] 1px"]), ("list-style", "square", &["\"x\"", "armenian", "linear-gradient(red, blue)"]), ("list-style-type", "square", &["\"x\""]),
+        ("grid-template-columns", "1fr 2fr", &["subgrid", "[a] 1px"]), ("list-style", "square", &["linear-gradient(red, blue)", "square linear-gradient(red, blue)"]),
         ("text-align", "center", &["'.' center"]), ("text-justify", "none", &["ruby auto", "inter-character no-compress"]), ("font", "12px a", &["caption"]),
     ] {
         for value in values { refused(property, first, value); }
@@ -230,15 +230,15 @@ fn lists_have_the_marker_of_the_whole_value() {
     let marker = |declarations: &str| {
         let doc = crate::html::parse(&format!("<html><head><style>ul{{list-style-type:circle}}#a{{{declarations}}}</style></head><body><ul><li id=a>x</li></ul></body></html>"));
         let node = (0..doc.nodes.len()).find(|&node| doc.attr(node, "id") == Some("a")).unwrap();
-        compute(&doc, &HashMap::new())[node].list_style
+        compute(&doc, &HashMap::new())[node].list_style.clone()
     };
     use ListStyle::{Circle, Disc, Square, UpperRoman};
     for (value, expected) in [("square", Square), ("SQUARE Inside", Square), ("outside upper-roman", UpperRoman), ("inside", Disc), ("url(a.png)", Disc), ("url(a.png) square", Square),
-        ("none", ListStyle::None), ("none none", ListStyle::None), ("none inside", ListStyle::None), ("url(a.png) none", ListStyle::None), ("none square", Square), ("square outside none", Square),
+        ("none", ListStyle::None), ("none none", ListStyle::None), ("none inside", ListStyle::None), ("url(a.png) none", ListStyle::None), ("none square", Square), ("Own inside", ListStyle::Named("Own".into())), ("'A' outside", ListStyle::Text("A".into())), ("square outside none", Square),
         ("inherit", Circle), ("unset", Circle), ("initial", Disc), ("var(--kind)", Square), ("var(--no, none inside)", ListStyle::None), ("var(--wrong)", Circle), ("var(--no)", Circle)] {
         assert_eq!(marker(&format!("--kind:inside square;--wrong:square circle;list-style:upper-roman;list-style:{value}")), expected, "{value}");
     }
-    for value in ["square circle", "inside outside", "none none none", "none none square", "none square url(a.png)", "none none url(a.png)", "url(a.png) url(b.png)", "square junk", "junk", "square, circle",
+    for value in ["square circle", "inside outside", "none none none", "none none square", "none square url(a.png)", "none none url(a.png)", "url(a.png) url(b.png)", "square junk", "square 'x'", "square, circle",
         "square / inside", "inherit square", "1px", ""] {
         assert_eq!(marker(&format!("list-style:upper-roman;list-style:{value}")), UpperRoman, "{value}");
     }

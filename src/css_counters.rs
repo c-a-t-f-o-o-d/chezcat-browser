@@ -40,7 +40,7 @@ pub(super) fn name(text: &str) -> Option<Arc<str>> {
 /// A whole number at the beginning of a text, and what is behind it. The
 /// outer part is missing if there is another thing there, the inner one if it
 /// is a number that is none for a counter.
-fn integer(text: &str) -> Option<Option<(i32, &str)>> {
+pub(super) fn integer(text: &str) -> Option<Option<(i32, &str)>> {
     if math::starts(text) {
         let open = text.find('(')?;
         let (_, behind) = syntax::block(text, open);

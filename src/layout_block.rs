@@ -254,8 +254,7 @@ impl Engine<'_> {
         self.flow.waiting = if previous.top.is_none() { previous.waiting } else { self.waiting.len() };
         if let Some(id) = self.anchor_label(index) { self.anchor(index, id, y); }
         let marker = if style.list_item() {
-            let count = self.layout.computed_properties.ordinal(index);
-            let text = counter_style::marker(style.list_style, count);
+            let text = counter_style::marker(&self.layout.computed_properties, index, style);
             text.map(|text| self.marker_runs(text, [left, left + width.max(1)], top, style))
         } else {
             None

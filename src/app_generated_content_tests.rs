@@ -253,3 +253,33 @@ fn a_box_can_come_with_the_pointer() {
         until(app, "no tip", |app| count(app) == 0);
     });
 }
+
+/// Scripts change the style of a list and the sheet that defines one, and read
+/// the value back.
+#[test]
+fn the_markers_of_a_list_follow_the_changes_of_scripts() {
+    window("<style id=s>@counter-style Own{symbols:a;suffix:')'}</style><ol id=l style='list-style-type:Own'><li>x</li><li id=b>x</li></ol>", "
+        var l=by('l'),steps=[
+            function(){},
+            function(){by('s').textContent=\"@counter-style Own{system:extends upper-roman;suffix:'/'}\"},
+            function(){l.style.listStyleType='hebrew'},
+            function(){l.style.listStyleType='1px';l.style.listStyleType='Ab'},
+            function(){l.style.listStyleType='';l.setAttribute('type','a')},
+            function(){by('s').textContent=\"ol{list-style:symbols(cyclic '*')}li+li{list-style:'a-b' inside}\"}];
+        document.addEventListener('keydown',function(){steps.shift()();document.title=getComputedStyle(by('b')).listStyleType+'|'+l.style.listStyleType});", |app| {
+        for wanted in ["Own|Own a) aa)", "Own|Own I/ II/", "hebrew|hebrew \u{5d0}. \u{5d1}.", "Ab|Ab 1. 2.", "lower-alpha| a. b.", "\"a-b\"| * a-b"] {
+            app.key_event(crate::scripting::KeyboardInput { down: true, key: "a".into(), code: "KeyA".into(), key_code: 65, ..Default::default() });
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                app.poll_native_page();
+                let Some(frame) = app.native_page_frame() else { std::thread::sleep(std::time::Duration::from_millis(1)); continue };
+                let mut runs: Vec<_> = frame.viewport.runs.iter().filter(|run| run.text != "x").map(|run| (run.y, run.x, run.text.clone())).collect();
+                runs.sort();
+                let found = format!("{} {}", frame.title, runs.into_iter().map(|run| run.2).collect::<Vec<_>>().join(" "));
+                if found == wanted { break; }
+                assert!(std::time::Instant::now() < end, "{found} / {wanted}");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    });
+}

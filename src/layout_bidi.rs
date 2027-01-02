@@ -365,7 +365,9 @@ impl<'a> Engine<'a> {
     /// begin. Numbers and their suffix can have different directions.
     pub(super) fn marker_runs(&mut self, text: String, sides: [i32; 2], y: i32, style: &Style) -> std::ops::Range<usize> {
         let first = self.leaves.runs.len();
-        let gap = (8.0 * self.zoom) as i32;
+        // A space at the end of the text is the room beside the item.
+        let (text, gap) = match text.strip_suffix(' ') { Some(text) => (text.to_string(), (8.0 * self.zoom) as i32), None => (text, 0) };
+        if text.is_empty() { return first..first; }
         if style.spacing_rtl {
             self.paragraph_runs(&text, Some(true), style, None);
             for run in &mut self.leaves.runs[first..] { (run.x, run.y) = (run.x.saturating_add(sides[1]).saturating_add(gap), y); }
