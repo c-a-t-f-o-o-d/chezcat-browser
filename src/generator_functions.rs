@@ -392,8 +392,10 @@ impl Runtime {
     ) -> Result<Progress, Fault> {
         self.step()?;
         self.check_native_call_stack("Function call")?;
-        self.with_intrinsic_realm(frame.realm, |runtime| runtime.run_generator_body(frame, operation, input, host))
-            .map_err(|fault| fault.through_classic_source(frame.classic_visibility))
+        let inside_native = self.page_code_starts();
+        let result = self.with_intrinsic_realm(frame.realm, |runtime| runtime.run_generator_body(frame, operation, input, host));
+        self.page_code_ends(inside_native);
+        result.map_err(|fault| fault.through_classic_source(frame.classic_visibility))
     }
 
     fn with_generator_roots<T>(

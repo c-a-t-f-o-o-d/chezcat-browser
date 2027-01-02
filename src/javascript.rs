@@ -294,6 +294,9 @@ mod script_heap_tests;
 #[path = "script_hold_tests.rs"]
 mod script_hold_tests;
 #[cfg(test)]
+#[path = "script_callback_heap_tests.rs"]
+mod script_callback_heap_tests;
+#[cfg(test)]
 #[path = "function_collection_tests.rs"]
 mod function_collection_tests;
 #[cfg(test)]
@@ -3408,6 +3411,8 @@ enum Declaration {
     Var,
     Let,
     Const,
+    /// The own name of a function expression. Only strict code may not assign to it.
+    OwnName,
 }
 
 #[derive(Clone, Copy)]
@@ -5173,7 +5178,8 @@ fn walk_var_scope<E>(
     mut visit: impl FnMut(VarScopeEvent) -> Result<(), E>,
 ) -> Result<(), E> {
     visit(VarScopeEvent::Charge(std::mem::size_of_val(statements)))?;
-    let mut pending = statements.to_vec();
+    // The last one is next, so every list goes in from its end.
+    let mut pending: Vec<StmtId> = statements.iter().rev().copied().collect();
     while let Some(statement) = pending.pop() {
         // Charge the statements visited and the names actually copied. A tiny
         // function inside a large script must not pay for unrelated source on
@@ -5187,27 +5193,27 @@ fn walk_var_scope<E>(
             }
             StmtKind::Block(body) | StmtKind::Switch { body, .. } => {
                 visit(VarScopeEvent::Charge(std::mem::size_of_val(body.as_slice())))?;
-                pending.extend(body);
+                pending.extend(body.iter().rev());
             }
             StmtKind::If(_, yes, no) => {
-                pending.push(*yes);
                 pending.extend(no);
+                pending.push(*yes);
             }
             StmtKind::Try(body, catch, finally) => {
-                pending.push(*body);
+                pending.extend(finally);
                 if let Some((_, body)) = catch {
                     pending.push(*body);
                 }
-                pending.extend(finally);
+                pending.push(*body);
             }
             StmtKind::While(_, body) | StmtKind::With(_, body) | StmtKind::DoWhile(body, _) => pending.push(*body),
             StmtKind::For(initial, _, _, body) => {
-                pending.extend(initial);
                 pending.push(*body);
+                pending.extend(initial);
             }
             StmtKind::ForIn(initial, _, body) | StmtKind::ForOf(initial, _, body, _) => {
-                pending.push(*initial);
                 pending.push(*body);
+                pending.push(*initial);
             }
             _ => {}
         }
@@ -7976,7 +7982,10 @@ impl Runtime {
                 Ok(())
             };
         }
-        if !initialize && binding.kind == Declaration::Const {
+        if !initialize && binding.kind == Declaration::OwnName && !self.strict {
+            return Ok(());
+        }
+        if !initialize && matches!(binding.kind, Declaration::Const | Declaration::OwnName) {
             return Err(Fault::exception(
                 "TypeError",
                 format!("Cannot assign to const {name}."),
@@ -8067,7 +8076,7 @@ impl Runtime {
                 private,
                 name.clone(),
                 Some(Value::Function(index)),
-                Declaration::Const,
+                Declaration::OwnName,
                 false,
             )?;
             private
@@ -13657,23 +13666,26 @@ impl Runtime {
         } else {
             this
         };
+        let inside_native = self.page_code_starts();
         let marker = self.transient_marker();
         let previous_invocation = self.invocation;
         if let Err(error) = self.register_script_invocation_inputs(index, parent, &this, new_target) {
             self.invocation = previous_invocation;
             self.restore_transient_marker(marker);
+            self.page_code_ends(inside_native);
             return Err(error);
         }
         #[cfg(test)]
         if let Some(observe) = self.transient_roots.script_input_observer { observe(self, index, args, &this); }
         self.transient_roots.script_entries = self.transient_roots.script_entries.saturating_add(1);
-        if self.transient_roots.inhibited == 0 {
+        if self.transient_roots.inhibited == 0 && !inside_native {
             self.transient_roots.uninhibited_script_entries = self.transient_roots.uninhibited_script_entries.saturating_add(1);
         }
         if let Err(error) = self.collect_function_candidates_at_entry() {
             self.release_unentered_invocation(index);
             self.invocation = previous_invocation;
             self.restore_transient_marker(marker);
+            self.page_code_ends(inside_native);
             return Err(error);
         }
         self.call_depth += 1;
@@ -13698,6 +13710,7 @@ impl Runtime {
         self.invocation = previous_invocation;
         self.active_classic_source = previous_source;
         self.restore_transient_marker(marker);
+        self.page_code_ends(inside_native);
         result.map_err(|fault| fault.through_classic_source(program.classic_visibility.get()))
     }
 
@@ -13713,23 +13726,26 @@ impl Runtime {
             else { unreachable!() };
         let (program, template, parent) = (program.clone(), *template, *environment);
         debug_assert!(program.templates[template].derived_constructor && program.templates[template].strict);
+        let inside_native = self.page_code_starts();
         let marker = self.transient_marker();
         let previous_invocation = self.invocation;
         if let Err(error) = self.register_script_invocation_inputs(index, parent, &this, new_target) {
             self.invocation = previous_invocation;
             self.restore_transient_marker(marker);
+            self.page_code_ends(inside_native);
             return Err(error);
         }
         #[cfg(test)]
         if let Some(observe) = self.transient_roots.script_input_observer { observe(self, index, args, &this); }
         self.transient_roots.script_entries = self.transient_roots.script_entries.saturating_add(1);
-        if self.transient_roots.inhibited == 0 {
+        if self.transient_roots.inhibited == 0 && !inside_native {
             self.transient_roots.uninhibited_script_entries = self.transient_roots.uninhibited_script_entries.saturating_add(1);
         }
         if let Err(error) = self.collect_function_candidates_at_entry() {
             self.release_unentered_invocation(index);
             self.invocation = previous_invocation;
             self.restore_transient_marker(marker);
+            self.page_code_ends(inside_native);
             return Err(error);
         }
         self.call_depth += 1;
@@ -13744,6 +13760,7 @@ impl Runtime {
         self.invocation = previous_invocation;
         self.active_classic_source = previous_source;
         self.restore_transient_marker(marker);
+        self.page_code_ends(inside_native);
         result.map_err(|fault| fault.through_classic_source(program.classic_visibility.get()))
     }
 
@@ -17097,7 +17114,7 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
                 let result = runtime.invocation_var_names(&program, body, *template);
                 let left = runtime.copy_bytes;
                 if let Ok(names) = &result {
-                    assert_eq!(names, &["tail", "middle", "first"]);
+                    assert_eq!(names, &["first", "middle", "tail"]);
                     // Include the accepted totals and count in the diagnostic
                     // following a successful scope walk as well.
                     assert!(runtime.work_as(left + 1, WorkKind::ScopeNames).is_err());
@@ -17117,7 +17134,32 @@ if(errors!==6)throw 'quantifier syntax';'brace-ok';
         let (_, runtime) = &mut runtimes[1];
         runtime.begin_job();
         assert_eq!(runtime.invocation_var_names(&other, other_body, Some(0)).unwrap(), ["fresh"]);
-        assert_eq!(runtime.invocation_var_names(&program, body, Some(0)).unwrap(), ["tail", "middle", "first"]);
+        assert_eq!(runtime.invocation_var_names(&program, body, Some(0)).unwrap(), ["first", "middle", "tail"]);
+    }
+
+    #[test]
+    fn var_names_follow_the_order_of_the_source() {
+        let source = "function f(){var v1;if(0){var v2;}else{var v3;}try{var v4;}catch(e){var v5;}finally{var v6;}for(var v7;0;){var v8;}for(var v9 in {}){var v10;}
+            while(0){var v11;}do{var v12;}while(0);switch(0){case 1:var v13;default:var v14;}{var v15;var v16;}var v17,v18;}";
+        let program = Parser::parse(source, &mut 100_000).unwrap();
+        let names = collect_var_names(&program, &program.templates[0].body);
+        assert_eq!(names, (1..=18).map(|n| format!("v{n}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_function_expression_keeps_its_own_name() {
+        for source in [
+            "(function f(){f=1;return typeof f;})()", "(function f(){f+=1;f++;delete f;return typeof f;})()",
+            "(function f(){(function(){f=1;})();return typeof f;})()",
+            "(function f(){[f]=[1];({f}={f:1});for(f of [1]);return typeof f;})()",
+        ] { assert_eq!(result(source), "function", "{source}"); }
+        // The value is computed all the same, and strict code may not assign.
+        assert_eq!(result("var n=0;(function f(){return (f=++n)+':'+n;})()"), "1:1");
+        for source in ["(function f(){'use strict';try{f=1;}catch(e){return e instanceof TypeError;}})()",
+            "(function f(){return (function(){'use strict';try{f=1;}catch(e){return e instanceof TypeError;}})();})()",
+            "(function(){const f=1;try{f=2;}catch(e){return e instanceof TypeError;}})()"] { assert_eq!(result(source), "true", "{source}"); }
+        // A name of the body or of a parameter hides it.
+        assert_eq!(result("(function f(){var f=1;f=2;return f;})()+(function f(f){f=3;return f;})()"), "5");
     }
 
     #[test]

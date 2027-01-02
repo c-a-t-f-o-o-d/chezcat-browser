@@ -29,7 +29,14 @@ pub(super) struct State {
     pub(super) disable_function_literal_collection: bool,
     pub(super) roots: Vec<Edge>,
     /// Objects with this creation number or a later one are kept.
-    held_from: Option<u64>,
+    pub(super) held_from: Option<u64>,
+    /// Set while code of the page runs inside of native code that may hold any
+    /// value without a root. Objects with a lower creation number are kept, with
+    /// all that they reach, and no function or scope is freed.
+    pub(super) floor: Option<u64>,
+    /// The joins of arrays that were active at the floor.
+    pub(super) outer_joins: usize,
+    outer: Vec<Outer>,
     pub(super) evaluation_frames: usize,
     pub(super) frame_slots: usize,
     pub(super) argument_slots: usize,
@@ -67,7 +74,86 @@ pub(super) struct RootMarker(usize);
 #[must_use]
 pub(super) struct Hold { outer: Option<u64>, roots: RootMarker }
 
+/// The state of the native code around code of the page.
+struct Outer {
+    held_from: Option<u64>,
+    floor: Option<u64>,
+    joins: usize,
+    evaluation_frames: usize,
+    frame_slots: usize,
+    argument_slots: usize,
+    inhibited: usize,
+    call_depth: usize,
+    eval_depth: usize,
+    helper: &'static str,
+    native: Option<usize>,
+}
+
 impl Runtime {
+    /// Code of the page starts. Inside of native code, what exists now can be in
+    /// a variable of that code, so it is kept until the code of the page ends.
+    /// What the code of the page creates and drops can be freed. The answer is
+    /// for `page_code_ends`.
+    pub(super) fn page_code_starts(&mut self) -> bool {
+        let inside_native = self.needs_floor();
+        if inside_native { self.set_floor(); }
+        inside_native
+    }
+
+    /// The state goes to a list, so that calls that go deep keep small frames.
+    #[inline(never)]
+    fn set_floor(&mut self) {
+        let state = &mut self.transient_roots;
+        state.outer.push(Outer { held_from: state.held_from.take(), floor: state.floor, joins: state.outer_joins,
+            evaluation_frames: state.evaluation_frames, frame_slots: state.frame_slots, argument_slots: state.argument_slots,
+            inhibited: state.inhibited, call_depth: state.owned_call_depth, eval_depth: state.owned_eval_depth,
+            helper: state.outer_helper, native: state.outer_native.take() });
+        state.floor = Some(self.objects.created());
+        state.outer_joins = self.active_array_joins.len();
+        state.evaluation_frames = self.evaluation_frames;
+        state.frame_slots = self.evaluation_frame_slots;
+        state.argument_slots = self.evaluation_argument_slots;
+        state.inhibited = 0;
+        state.owned_call_depth = self.call_depth;
+        state.owned_eval_depth = self.eval_depth;
+        state.outer_helper = "";
+    }
+
+    #[inline(never)]
+    pub(super) fn page_code_ends(&mut self, inside_native: bool) {
+        if !inside_native { return; }
+        let state = &mut self.transient_roots;
+        let outer = state.outer.pop().expect("code of the page inside of native code");
+        state.held_from = outer.held_from;
+        state.floor = outer.floor;
+        state.outer_joins = outer.joins;
+        state.evaluation_frames = outer.evaluation_frames;
+        state.frame_slots = outer.frame_slots;
+        state.argument_slots = outer.argument_slots;
+        state.inhibited = outer.inhibited;
+        state.owned_call_depth = outer.call_depth;
+        state.owned_eval_depth = outer.eval_depth;
+        state.outer_helper = outer.helper;
+        state.outer_native = outer.native;
+    }
+
+    /// A call of the page from the loop of a native function whose own call has
+    /// published its inputs, and that has published everything else that it
+    /// keeps across the call. Then nothing of the loop needs the floor, and
+    /// what earlier calls have dropped can be freed. Other native code around
+    /// it still gets one. `levels` is how many call levels the native function
+    /// has counted for itself.
+    pub(super) fn call_from_loop(&mut self, levels: usize, function: Value, args: &[Value], this: Value,
+        host: &mut dyn super::Host) -> Result<Value, Fault> {
+        let inhibited = self.transient_roots.inhibited;
+        self.transient_roots.inhibited = inhibited.saturating_sub(1);
+        self.transient_roots.owned_call_depth += levels;
+        let result = self.call_value(function, args, this, host);
+        self.transient_roots.owned_call_depth -= levels;
+        self.transient_roots.inhibited = inhibited;
+        result
+    }
+
     fn environment_index_bytes(&self) -> usize {
         self.environment_root_objects.as_ref()
             .map_or(0, |words| words.capacity().saturating_mul(size_of::<usize>()))
@@ -193,11 +279,7 @@ impl Runtime {
     /// Collect because a new object needs a slot.
     #[inline(never)]
     pub(super) fn collect_for_new_object(&mut self, slots: usize) -> Result<(), Fault> {
-        let marker = self.root_marker();
-        let result = self.publish_held_objects()
-            .and_then(|()| self.collect_plain_object_candidates_for_slots(slots));
-        self.restore_root_marker(marker);
-        result
+        self.collect_plain_object_candidates_for_slots(slots)
     }
 
     /// A collection that leaves the budget and the schedule of the job alone.
@@ -208,17 +290,6 @@ impl Runtime {
         let result = self.collect_for_new_object(usize::MAX);
         (self.steps, self.next_object_collection_at_bytes, self.next_object_identity_collection_at) = kept;
         result
-    }
-
-    fn publish_held_objects(&mut self) -> Result<(), Fault> {
-        let Some(from) = self.transient_roots.held_from else { return Ok(()) };
-        for slot in 0..self.objects.len() {
-            let id = self.objects.handle_at(slot);
-            if self.objects.get(id).is_some_and(|object| object.serial >= from) {
-                self.push_transient_root(Edge::Object(id))?;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn transient_marker(&self) -> Marker {
@@ -248,6 +319,12 @@ impl Runtime {
         if state.inhibited == 0 { state.outer_helper = ""; state.outer_native = None; }
         state.calls = marker.calls;
         self.release_unused_root_storage();
+    }
+
+    /// Takes back the newest root of an environment whose scope has ended.
+    pub(super) fn forget_environment_root(&mut self, id: usize) {
+        let roots = &mut self.transient_roots.roots;
+        if let Some(index) = roots.iter().rposition(|root| matches!(root, Edge::Environment(other) if *other == id)) { roots.remove(index); }
     }
 
     fn release_unused_root_storage(&mut self) {
@@ -372,7 +449,7 @@ impl Runtime {
 
     pub(super) fn transient_registration_is_empty(&self) -> bool {
         let state = &self.transient_roots;
-        state.roots.is_empty() && state.held_from.is_none() && state.evaluation_frames == 0 && state.frame_slots == 0
+        state.roots.is_empty() && state.held_from.is_none() && state.floor.is_none() && state.evaluation_frames == 0 && state.frame_slots == 0
             && state.argument_slots == 0 && state.inhibited == 0 && state.calls == 0
             && state.owned_call_depth == 0 && state.owned_eval_depth == 0 && state.active_job_registrations == 0
             && state.outer_helper.is_empty() && state.outer_native.is_none()
@@ -533,7 +610,7 @@ var choice=item(5);switch(choice){case (cleanup(),choice):if(choice.read()!==5)t
             let name = &runtime.objects[runtime.function_properties[function]].properties["name"].value;
             match name {
                 super::super::StoredValue::Value(Value::String(name)) if matches!(name.as_str(), "target" | "mapped") => assert_eq!(runtime.transient_roots.inhibited, 0, "{name}"),
-                super::super::StoredValue::Value(Value::String(name)) if matches!(name.as_str(), "firstGetter" | "secondGetter") => assert!(runtime.transient_roots.inhibited > 0, "{name}"),
+                super::super::StoredValue::Value(Value::String(name)) if matches!(name.as_str(), "firstGetter" | "secondGetter") => assert!(runtime.transient_roots.floor.is_some(), "{name}"),
                 _ => {}
             }
         }

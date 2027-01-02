@@ -146,7 +146,8 @@ impl Runtime {
             return Ok(value);
         }
         let receiver = self.copy_value(receiver)?;
-        self.call_value(
+        self.call_from_loop(
+            1,
             mapper.clone(),
             &[value, Value::Number(index as f64)],
             receiver,
@@ -179,6 +180,18 @@ impl Runtime {
         constructor: Value,
         host: &mut dyn Host,
     ) -> Result<Value, Fault> {
+        let marker = self.root_marker();
+        let result = self.array_from_source(args, constructor, host);
+        self.restore_root_marker(marker);
+        result
+    }
+
+    fn array_from_source(
+        &mut self,
+        args: &[Value],
+        constructor: Value,
+        host: &mut dyn Host,
+    ) -> Result<Value, Fault> {
         let source = args.first().unwrap_or(&Value::Undefined);
         let mapper = args.get(1).unwrap_or(&Value::Undefined);
         let receiver = args.get(2).unwrap_or(&Value::Undefined);
@@ -195,6 +208,11 @@ impl Runtime {
             let target = self.array_from_target(&constructor, None, host)?;
             let source = self.copy_value(source)?;
             let mut iterator = self.iterator_from_method(source, method, host)?;
+            // What the loop holds while the mapper runs.
+            self.push_transient_value(&target)?;
+            let mut rooted = Ok(());
+            iterator.reachability_edges(&mut |edge| if rooted.is_ok() { rooted = self.push_transient_root(edge); });
+            rooted?;
             let mut index = 0;
             loop {
                 self.step()?;
@@ -249,6 +267,8 @@ impl Runtime {
         let target = self.array_from_target(&constructor, Some(length), host)?;
         let ordinary = if matches!(source, Value::Host(_)) { None }
             else { Some(self.ordinary_required(&source)?) };
+        self.push_transient_value(&target)?;
+        self.push_transient_value(&source)?;
         for index in 0..length {
             self.step()?;
             let key = index.to_string();

@@ -167,7 +167,7 @@ impl Runtime {
                     arguments.push(self.regexp_named_groups(&found, input)?);
                 }
                 let value =
-                    self.call_value(replacement.clone(), &arguments, Value::Undefined, host)?;
+                    self.call_from_loop(1, replacement.clone(), &arguments, Value::Undefined, host)?;
                 let replace = self.replacement_value(value, host)?;
                 // Callback execution and return-value conversion precede
                 // concatenation. Its result is literal, not a $ template.

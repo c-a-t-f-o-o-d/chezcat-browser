@@ -780,6 +780,11 @@ impl Runtime {
             self.push_transient_root(super::function_reachability::Edge::Object(promise))?;
             if program.templates[template].resumption_plan.is_empty() {
                 let completion = self.script_parameters_and_body(program, template, callee, parent, args, this, host);
+                // The body has ended and its scope may be gone. What settles
+                // the promise can start a collection, which must not find it.
+                if !program.templates[template].arrow {
+                    if let Some(ended) = self.invocation.take() { self.forget_environment_root(ended.environment); }
+                }
                 self.finish_async_result(promise, completion, host)?;
             } else {
                 self.prepare_await_body(program, template, callee, parent, args, this, promise, host)?;
