@@ -787,6 +787,8 @@ pub struct ViewportLayout {
     /// numbers of their pictures. These nodes have the numbers behind all nodes
     /// of the document, which texts and paint name too.
     made: Vec<(usize, usize)>,
+    /// The elements that are pictures of a style sheet, with their numbers.
+    replaced: Vec<(usize, usize)>,
     /// Pointer targets inside each painted inline SVG.
     pub(crate) drawings: HashMap<usize, std::sync::Arc<crate::image::Drawing>>,
     /// The HTML inside each inline SVG.
@@ -1257,6 +1259,7 @@ impl ViewportLayout {
         // Pictures of generated boxes have numbers of their own.
         let mut pictures = HashMap::new();
         for (at, &(_, number)) in self.made.iter().enumerate() { pictures.insert(number, doc.nodes.len() + at); }
+        pictures.extend(self.replaced.iter().map(|&(element, number)| (number, element)));
         let owner_of = |node: usize| pictures.get(&node).copied().unwrap_or(node);
         // A generated box is inside of its element, whatever number it has.
         for made in doc.nodes.len()..count {
@@ -2123,7 +2126,7 @@ fn format_from(
                 if !lines.done() { continue; }
                 homes.give_back(&mut page);
                 // Whoever loads the pictures asks the page for them.
-                let pictures = page.computed_properties.generated().iter().filter(|_| start.is_none()).flat_map(|made| made.pictures()).map(|(number, image)| (number, image.clone())).collect::<Vec<_>>();
+                let pictures = page.computed_properties.generated().iter().filter(|_| start.is_none()).flat_map(|made| made.pictures()).chain(page.computed_properties.replaced().iter().filter(|_| start.is_none()).filter_map(|own| own.picture())).map(|(number, image)| (number, image.clone())).collect::<Vec<_>>();
                 page.unpainted_backgrounds.extend(pictures);
                 break page;
             }
@@ -2188,6 +2191,7 @@ fn format_in(
         hits: Vec::new(),
         raw_hits: Vec::new(),
         made: Vec::new(),
+        replaced: Vec::new(),
         drawings: HashMap::new(),
         foreign: HashMap::new(),
         hit_clips: Vec::new(),
@@ -3531,7 +3535,7 @@ impl<'a> Engine<'a> {
         self.doc.dom_attr(node, "id").and_then(|value| value.scalar().ok()).or_else(|| {
             let element = &self.doc.nodes[node];
             if element.namespace == crate::html::Namespace::Html
-                && matches!(&element.kind, NodeKind::Element { tag, .. } if tag == "a") {
+                && matches!(&element.kind, NodeKind::Element { tag, .. } if css::generated_content::name(self.doc, node, tag) == "a") {
                 self.doc.dom_attr(node, "name").and_then(|value| value.scalar().ok()).filter(|value| !value.is_empty())
             } else {
                 None
@@ -3579,7 +3583,8 @@ impl<'a> Engine<'a> {
                 {
                     return;
                 }
-                if tag == "a" && node.namespace != crate::html::Namespace::Other {
+                let named = css::generated_content::name(self.doc, index, tag);
+                if named == "a" && node.namespace != crate::html::Namespace::Other {
                     if let Some(href) = self.doc.attr(index, "href") {
                         link = Some(self.link(index, href));
                     }
@@ -3626,7 +3631,10 @@ impl<'a> Engine<'a> {
                     if let Some(id) = self.anchor_label(index) {
                         self.anchor(index, id, self.here());
                     }
+                    let label = self.active_label;
+                    if named == "label" { self.active_label = css::generated_content::labeled(self.doc, index); }
                     self.image(index, &style, link, depth);
+                    self.active_label = label;
                     if let Some(edges) = edges {
                         self.end_block_line(edges);
                         self.separate("\n");

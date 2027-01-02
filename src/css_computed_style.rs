@@ -152,6 +152,7 @@ struct Snapshot {
     sized_by_fonts: bool,
     first_letters: Vec<pseudo_elements::FirstLetter>,
     generated: Vec<generated_content::Generated>,
+    replaced: Vec<generated_content::Replaced>,
     /// The numbers of the list items that show one.
     ordinals: HashMap<usize, i32>,
     /// The styles of the page for these numbers.
@@ -200,6 +201,7 @@ impl ComputedProperties {
             sized_by_fonts: false,
             first_letters: Vec::new(),
             generated: Vec::new(),
+            replaced: Vec::new(),
             ordinals: HashMap::new(),
             counter_styles: Arc::default(),
             first_lines: first_line::FirstLines::default(),
@@ -346,9 +348,11 @@ impl ComputedProperties {
     /// The boxes before and behind the content of elements. A layout that has
     /// them in its tree already finds none.
     pub(crate) fn generated(&self) -> &[generated_content::Generated] { if self.1.is_some() { &[] } else { &self.0.generated } }
-    pub(super) fn with_generated(mut self, generated: Vec<generated_content::Generated>, ordinals: HashMap<usize, i32>, counter_styles: Arc<CounterStyles>) -> Self {
+    /// The elements that are pictures of a style sheet.
+    pub(crate) fn replaced(&self) -> &[generated_content::Replaced] { if self.1.is_some() { &[] } else { &self.0.replaced } }
+    pub(super) fn with_generated(mut self, generated: Vec<generated_content::Generated>, replaced: Vec<generated_content::Replaced>, ordinals: HashMap<usize, i32>, counter_styles: Arc<CounterStyles>) -> Self {
         let own = Arc::get_mut(&mut self.0).expect("new computed snapshot is unique");
-        (own.generated, own.ordinals, own.counter_styles) = (generated, ordinals, counter_styles);
+        (own.generated, own.replaced, own.ordinals, own.counter_styles) = (generated, replaced, ordinals, counter_styles);
         self
     }
     /// The first lines that rules style.

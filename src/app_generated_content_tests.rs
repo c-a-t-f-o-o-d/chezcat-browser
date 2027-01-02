@@ -71,6 +71,27 @@ fn shows(app: &mut App, places: &[(usize, usize)], wanted: &[u32]) {
     }
 }
 
+/// An element shows its picture when it has come, and its own content again
+/// when the value is gone. Its links and its label work all the time.
+#[test]
+fn a_picture_replaces_an_element_in_a_window() {
+    let (red, blue) = (drawing(40, 30, "red", ""), drawing(20, 50, "blue", ""));
+    window(&format!("<style>body{{margin:0;background:white}}p{{margin:0;height:60px}}#l{{content:{red}}}#l.on{{content:{blue}}}#l.off{{content:none}}</style><p><label id=l for=c>text</label></p><input type=checkbox id=c>"), "
+        var l=by('l'),seen=[];
+        by('c').addEventListener('change',function(){seen.push(l.offsetWidth+'x'+l.offsetHeight);l.className=l.className===''?'on':l.className==='on'?'off':'';document.title=seen.join(' ')});", |app| {
+        shows(app, &[(5, 5), (35, 25), (45, 5), (5, 35)], &[0xff0000, 0xff0000, 0xffffff, 0xffffff]);
+        let click = |app: &mut App, title: &str| {
+            press(app, 5, 5);
+            release(app, 5, 5);
+            until(app, title, |app| app.native_input_frame().is_some_and(|frame| frame.title.starts_with(title)));
+        };
+        click(app, "40x30");
+        shows(app, &[(5, 5), (15, 45), (25, 5)], &[0x0000ff, 0x0000ff, 0xffffff]);
+        click(app, "40x30 20x50");
+        until(app, "text", |app| app.native_page_frame().is_some_and(|frame| frame.viewport.runs.iter().any(|run| run.text == "text")));
+    });
+}
+
 /// The picture makes room for itself when it comes, and scripts measure that.
 #[test]
 fn a_picture_in_a_box_loads_and_takes_its_room() {

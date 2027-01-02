@@ -344,9 +344,7 @@ impl Generated {
     }
 
     /// The number of its background picture, or of that in one of its parts.
-    /// Nodes that scripts add to the document change the places of the boxes
-    /// behind them, but not this.
-    pub(crate) fn picture(element: usize, side: Side, part: Option<usize>) -> usize { ((1 + part.map_or(0, |at| at + 1)) << 40) + element * TARGETS.len() + side as usize }
+    pub(crate) fn picture(element: usize, side: Side, part: Option<usize>) -> usize { number(element, side as usize, part) }
 
     pub(crate) fn tag(&self) -> &'static str { match self.side { Side::Before => "::before", Side::After => "::after", _ => MARKER } }
 
@@ -357,12 +355,83 @@ impl Generated {
     }
 }
 
-/// Whether a number is that of a picture in the content of a box, and not that
-/// of an element or a background.
+/// Whether a number is that of a picture that `content` or a marker shows, and
+/// not that of an element or a background.
 pub(crate) fn shown(number: usize) -> bool { number >= 2 << 40 }
 
 /// Whether there can be a picture at an address.
 fn loadable(url: &str) -> bool { !url.is_empty() && (url.len() <= 2048 || crate::image_data::is_data(url)) && !url.chars().any(char::is_control) }
+
+/// The picture that takes the place of an element, as if that were an `img`.
+/// Other values than one picture change nothing for an element. Controls stay
+/// what they are, and the root keeps the page.
+/// https://www.w3.org/TR/css-content-3/#content-property
+pub(super) fn replacement<'s>(doc: &Document, node: usize, style: &'s Style) -> Option<&'s BackgroundImage> {
+    let Content::List { items, .. } = style.content.as_deref()? else { return None };
+    let [Item::Picture(image)] = items.as_slice() else { return None };
+    let NodeKind::Element { tag, .. } = &doc.nodes[node].kind else { return None };
+    (doc.nodes[node].namespace == Namespace::Html && !matches!(tag.as_str(), "html" | "option" | "optgroup") && crate::forms::kind(doc, node).is_none()).then_some(image)
+}
+
+/// The attributes with the name that such an element had, and with the control
+/// of a label. No document can have one with a space.
+const WAS: &str = "was named";
+const LABELS: &str = "labels control";
+
+/// The name that an element has in the document.
+pub(crate) fn name<'d>(doc: &'d Document, node: usize, tag: &'d str) -> &'d str { if tag == "img" { doc.attr(node, WAS).unwrap_or(tag) } else { tag } }
+
+/// The control that a label is for, if the label is a picture.
+pub(crate) fn labeled(doc: &Document, node: usize) -> Option<usize> { doc.attr(node, LABELS)?.parse().ok() }
+
+/// An element that is a picture of a style sheet.
+#[derive(Clone, Debug)]
+pub(crate) struct Replaced { pub(crate) element: usize, image: BackgroundImage }
+
+impl Replaced {
+    /// Its picture with its number, unless there can be none at the address.
+    pub(crate) fn picture(&self) -> Option<(usize, &BackgroundImage)> { loadable(&self.image.url).then(|| (self.number(), &self.image)) }
+
+    pub(crate) fn number(&self) -> usize { number(self.element, TARGETS.len(), Some(0)) }
+
+    /// Make them images in the tree of a layout of this document. Labels lead
+    /// to their controls still, which can be inside of them.
+    pub(crate) fn put_all(all: &[Self], doc: &Document, nodes: &mut [crate::html::Node]) {
+        let mut labels = None;
+        for own in all {
+            let labeled = matches!(&nodes[own.element].kind, NodeKind::Element { tag, .. } if tag == "label")
+                .then(|| labels.get_or_insert_with(|| crate::forms::label_targets(doc)).get(&own.element).copied()).flatten();
+            own.put(nodes);
+            if let (Some(control), NodeKind::Element { attrs, .. }) = (labeled, &mut nodes[own.element].kind) { attrs.push(crate::html::Attribute::unqualified(LABELS.into(), control.to_string())); }
+        }
+    }
+
+    /// Nothing that is in the element has a box.
+    fn put(&self, nodes: &mut [crate::html::Node]) {
+        let node = &mut nodes[self.element];
+        let NodeKind::Element { tag, attrs, .. } = &mut node.kind else { return };
+        // The sizes of other elements are no sizes of an image.
+        let sized = matches!(tag.as_str(), "img" | "video");
+        attrs.retain(|attr| !["alt", "sizes"].iter().any(|name| attr.name.html_is(name)) && (sized || !["width", "height"].iter().any(|name| attr.name.html_is(name))));
+        let was = std::mem::replace(tag, "img".into());
+        attrs.push(crate::html::Attribute::unqualified(WAS.into(), was.as_str().into()));
+        node.children = Vec::new();
+    }
+}
+
+/// All elements that are pictures, but for those without a box.
+pub(super) fn replaced(doc: &Document, styles: &[Arc<Style>]) -> Vec<Replaced> {
+    styles.iter().enumerate().filter(|(_, style)| style.content.is_some() && style.display != Display::None).filter_map(|(node, style)| {
+        let image = replacement(doc, node, style)?;
+        let inside = doc.nodes.ancestors(node).filter(|&outer| outer != node).any(|outer| styles[outer].display == Display::None || replacement(doc, outer, &styles[outer]).is_some());
+        (!inside).then(|| Replaced { element: node, image: image.clone() })
+    }).collect()
+}
+
+/// The number of a picture that belongs to an element, in one of its boxes or
+/// in its own place. Nodes that scripts add to the document change the places
+/// of the boxes behind them, but not this.
+fn number(element: usize, place: usize, part: Option<usize>) -> usize { ((1 + part.map_or(0, |at| at + 1)) << 40) + element * (TARGETS.len() + 1) + place }
 
 /// The rules for the boxes of an element, by their order with the highest
 /// specificity of their selectors.
@@ -418,7 +487,7 @@ impl Sources<'_, '_> {
     pub(super) fn generated(&self, asked: &[AskedBoxes], styles: &CounterStyles, budget: &mut custom_properties::Budget, mut charge: impl FnMut(usize) -> Result<(), String>) -> Result<(Vec<Generated>, HashMap<usize, i32>), String> {
         let asked: HashMap<usize, &[Rules; 5]> = asked.iter().filter(|(node, _)| {
             let NodeKind::Element { tag, .. } = &self.doc.nodes[*node].kind else { return false };
-            self.styles[*node].display != Display::None && !stands_alone(self.doc, *node, tag)
+            self.styles[*node].display != Display::None && !stands_alone(self.doc, *node, tag) && replacement(self.doc, *node, &self.styles[*node]).is_none()
         }).map(|(node, rules)| (*node, rules)).collect();
         let mut making = Making { known: HashMap::new(), walk: counters::Walk::default(), depth: 0, styles };
         loop {
@@ -440,8 +509,8 @@ impl Sources<'_, '_> {
                     // Skipped contents are contained: what they count and the
                     // marks that they open are not seen outside.
                     // https://www.w3.org/TR/css-contain-2/#containment-style
-                    if style.skip_contents { continue; }
                     if counters::boundary(style) { making.walk.bound(node); depths.push(making.depth); }
+                    if style.skip_contents || replacement(self.doc, node, style).is_some() { continue; }
                     steps.extend(self.doc.nodes[node].children.iter().rev().map(|&child| (child, false)));
                     if let NodeKind::Element { tag, .. } = &self.doc.nodes[node].kind {
                         if style.list_item() && !stands_alone(self.doc, node, tag) {
@@ -634,9 +703,10 @@ impl<'a> Sources<'a, '_> {
 
 impl Extended {
     #[inline(never)]
-    pub(super) fn new(doc: &Document, generated: &[Generated], parents: &[Option<usize>], styles: &[Arc<Style>], variables: &[custom_properties::Variables]) -> Result<Self, String> {
+    pub(super) fn new(doc: &Document, generated: &[Generated], replaced: &[Replaced], parents: &[Option<usize>], styles: &[Arc<Style>], variables: &[custom_properties::Variables]) -> Result<Self, String> {
         let mut nodes = doc.nodes.iter().map(crate::scripting::copy_layout_node).collect::<Result<Vec<_>, _>>()?;
         let (mut parents, mut styles, mut variables) = (parents.to_vec(), styles.to_vec(), variables.to_vec());
+        Replaced::put_all(replaced, doc, &mut nodes);
         insert(&mut nodes, generated, |made, holder, part| {
             parents.push(Some(part.map_or(holder, |at| parents.len() - 1 - at)));
             styles.push(made.style_of(part.map(|at| &made.parts[at])));
