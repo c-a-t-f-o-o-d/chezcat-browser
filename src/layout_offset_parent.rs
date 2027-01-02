@@ -147,7 +147,7 @@ impl Engine<'_> {
                         }
                         _ => {}
                     }
-                    if matches!(&entry.kind, NodeKind::Element { tag, .. } if matches!(tag.as_str(), "td" | "th" | "table"))
+                    if matches!(crate::html::html_name(entry), "td" | "th" | "table")
                     {
                         static_target = candidate;
                     }

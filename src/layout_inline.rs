@@ -307,7 +307,7 @@ impl Engine<'_> {
     }
 
     fn line_break(&self, node: usize) -> bool {
-        matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "br")
+        self.html_tag(node) == "br"
     }
 
     /// Keep where an inline element without content stands, for scripts. The

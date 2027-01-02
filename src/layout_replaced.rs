@@ -675,7 +675,7 @@ impl Engine<'_> {
         self.flow.atoms.push(self.atoms.len() - 1);
         if !style.display.block_level() && !style.skip_contents
             && (self.canvas(node) || self.video(node) || self.math(node)
-                || matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img"))
+                || self.html_tag(node) == "img")
         {
             self.retain_inline_strut();
         }
@@ -711,7 +711,7 @@ impl Engine<'_> {
         // These completed local replaced boxes own a newly admitted outer atom.
         // SVG and refused producers cannot export this witness.
         self.last_inline_unforced = (!style.display.block_level() && !style.skip_contents
-            && (matches!(&self.doc.nodes[node].kind, NodeKind::Element { tag, .. } if tag == "img")
+            && (self.html_tag(node) == "img"
                 || self.canvas(node) || self.video(node))
             && !self.finished()).then_some((node, false));
     }

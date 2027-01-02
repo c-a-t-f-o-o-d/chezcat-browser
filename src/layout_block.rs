@@ -223,12 +223,7 @@ impl Engine<'_> {
         let top = y + border[0] + padding[0];
         let left = x + border[3] + padding[3];
         let drawing = self.block_drawing(index, style, link, padding, border);
-        let tag = match &self.doc.nodes[index].kind {
-            NodeKind::Element { tag, .. } => {
-                tag.clone()
-            }
-            _ => String::new(),
-        };
+        let tag = self.html_tag(index);
         let minimum_line_height = self.root_strut(style);
         let indent = self.length(style.text_indent.length.clone(),width,style).unwrap_or(0);
         let previous = std::mem::replace(

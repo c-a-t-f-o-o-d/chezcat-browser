@@ -23,6 +23,9 @@ pub(super) struct Place { pub(super) index: usize, pub(super) prescript: bool }
 
 const MAX_DEPTH: i16 = 1000;
 
+/// The space in a cell. The vertical value is half of the usual x-height.
+pub(crate) const MATH_CELL_PADDING: [Length; 4] = [Length::Em(0.23), Length::Em(0.4), Length::Em(0.23), Length::Em(0.4)];
+
 /// A length attribute that needs a calculation, the window size or a font.
 pub(crate) fn attribute_length(value: &str, environment: Option<MediaEnvironment>, fonts: &crate::fonts::Book, style: &Style, root: Option<&Style>) -> Option<Length> {
     let fonts = glyph_units::Fonts::new(Some(fonts));
@@ -74,9 +77,9 @@ pub(super) fn defaults(style: &mut Style, parent: &Style, doc: &Document, node: 
         "mphantom" => style.visible = false,
         "mtable" => style.math.compact = true,
         "mtd" => {
-            style.align = Align::Center;
-            // The vertical value is half of the usual x-height.
-            style.padding = [Length::Em(0.23), Length::Em(0.4), Length::Em(0.23), Length::Em(0.4)];
+            // The start of a line, which elements around it ask for, ends here.
+            (style.align, style.align_end) = (Align::Center, None);
+            style.padding = MATH_CELL_PADDING;
         }
         "mfrac" => { style.padding[1] = Length::Px(1.0); style.padding[3] = Length::Px(1.0); }
         "msqrt" | "mroot" => style.math.cramped = true,

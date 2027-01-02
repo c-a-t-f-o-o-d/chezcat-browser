@@ -13,7 +13,7 @@ impl Formula<'_> {
 
     fn grouping(tag: &str) -> bool {
         !matches!(tag, "mi" | "mn" | "mo" | "ms" | "mtext" | "mspace" | "mfrac" | "msqrt" | "mroot" | "msub" | "msup" | "msubsup"
-            | "mmultiscripts" | "munder" | "mover" | "munderover" | "mtable" | "mtr" | "mtd")
+            | "mmultiscripts" | "munder" | "mover" | "munderover" | "mtable" | "mtr" | "mtd" | "menclose")
     }
 
     fn blank(&mut self, node: usize) -> bool {

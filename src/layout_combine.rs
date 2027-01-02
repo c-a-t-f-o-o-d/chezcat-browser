@@ -202,7 +202,8 @@ impl Engine<'_> {
                         *before = Some(Before { node, character: last, around: around.len() });
                     }
                 }
-                NodeKind::Element { tag, .. } => {
+                NodeKind::Element { .. } => {
+                    let tag = self.html_tag(node);
                     if style.display == Display::None { continue; }
                     last = None;
                     if style.float != css::FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed) { continue; }

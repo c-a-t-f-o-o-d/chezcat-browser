@@ -26,10 +26,11 @@ impl Engine<'_> {
             | NodeKind::DocumentFragment | NodeKind::DocumentType(_) => true,
             NodeKind::Text(text) | NodeKind::Cdata(text) => text.as_str().bytes()
                 .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)),
-            NodeKind::Element { tag, .. } => {
+            NodeKind::Element { .. } => {
+                let tag = self.html_tag(node);
                 self.styles[node].display == Display::None
                     || forms::kind(self.doc, node) == Some(Kind::Hidden)
-                    || matches!(tag.as_str(), "head" | "title" | "script" | "style" | "link"
+                    || matches!(tag, "head" | "title" | "script" | "style" | "link"
                         | "meta" | "base" | "template" | "iframe" | "object" | "datalist")
                     || self.doc.scripting_enabled && tag == "noscript"
             }

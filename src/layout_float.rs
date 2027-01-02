@@ -435,8 +435,7 @@ impl Engine<'_> {
 
     /// Whether an element is laid out as a picture or control of its own size.
     fn sized_content(&self, index: usize, style: &Style) -> bool {
-        let NodeKind::Element { tag, .. } = &self.doc.nodes[index].kind else { return false };
-        !style.skip_contents && (tag == "img" || self.video(index) || self.canvas(index) || self.vector(index)
+        !style.skip_contents && (self.html_tag(index) == "img" || self.video(index) || self.canvas(index) || self.vector(index)
             || forms::kind(self.doc, index).is_some())
     }
 
