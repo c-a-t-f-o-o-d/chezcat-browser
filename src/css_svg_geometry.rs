@@ -36,8 +36,14 @@ pub(super) fn compute<'u, 'a>(
                 continue;
             }
             budget.work(attr.value.len().checked_add(1)?).ok()?;
+            let substituted;
+            let text = if custom_properties::has_var(&attr.value) {
+                substituted = variables.substitute(&attr.value, budget).ok()?;
+                substituted.as_deref().unwrap_or("initial")
+            } else { &attr.value };
+            letters(&mut value, text);
             value
-                .apply(parent, tag, &attr.name.qualified, &attr.value, false, outer)
+                .apply(parent, tag, &attr.name.qualified, text, false, outer)
                 .ok()?;
         }
     }

@@ -15,6 +15,15 @@ fn svg_geometry_css_root_and_rect_percentage_values_override_presentation_attrib
     assert_eq!(pixel(&img, 10, 10), 0xffff0000);
     assert_eq!(pixel(&img, 30, 10), 0);
 }
+/// The elements of a file count their siblings like those of a page.
+#[test]
+fn svg_geometry_of_files_counts_siblings() {
+    let img = image(
+        r#"<svg width="40" height="40"><style>rect{x:calc(10px * (sibling-index() - 2));height:calc(5px * var(--n));--n:sibling-count();fill:red}</style><rect width="10"/><rect width="10" height="calc(1px * sibling-count(2))"/><rect y="calc(5 * sibling-index())" width="10"/></svg>"#,
+    );
+    // The sheet is the first child, so the last rectangle is the fourth of four.
+    assert_eq!([(5, 5), (15, 5), (25, 5), (25, 20), (25, 39), (15, 20)].map(|(x, y)| pixel(&img, x, y)), [0xffff0000, 0xffff0000, 0, 0xffff0000, 0xffff0000, 0]);
+}
 #[test]
 fn svg_geometry_noninherited_fields_and_explicit_inherit_have_element_specific_effects() {
     let img = image(

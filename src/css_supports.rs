@@ -412,6 +412,8 @@ pub(crate) fn holds(text: &str, ask: &mut dyn FnMut(Feature<'_>) -> Result<bool,
 pub(crate) fn declaration(name: &str, value: &str) -> bool {
     if !syntax::whole(value) || has(value, b';') || has(value, b'!') { return false; }
     if super::custom_property_name(name) { return super::inline_custom_value(value); }
+    // A number of siblings is valid where any other whole number is.
+    if super::tree_counting::contains(value) && !syntax::replaced(value) { return super::tree_counting::valid(name, value); }
     let name = name.to_ascii_lowercase();
     let name = name.as_str();
     if DRAWING.binary_search(&name).is_ok() {

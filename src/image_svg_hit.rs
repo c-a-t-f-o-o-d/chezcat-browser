@@ -349,19 +349,14 @@ impl Collector<'_, '_> {
                 Ok(())
             }
             "image" => {
-                // A picture has no fill or stroke. Only visibility matters.
-                let hidden = !style.visible && !matches!(context.events,
-                    PointerEvents::Painted | PointerEvents::Fill | PointerEvents::Stroke | PointerEvents::All);
-                if hidden || matches!(context.events, PointerEvents::None | PointerEvents::BoundingBox) {
-                    return Ok(());
-                }
+                if !boxed(context.events, style) { return Ok(()); }
                 match self.renderer.picture_area(index, style)? {
                     Some(area) => self.area(index, area, matrix, context),
                     None => Ok(()),
                 }
             }
             "foreignObject" => {
-                if style.visible && !matches!(context.events, PointerEvents::None | PointerEvents::BoundingBox) {
+                if boxed(context.events, style) {
                     let area = self.renderer.foreign_area(style)?;
                     self.area(index, area, matrix, context)?;
                 }
@@ -403,6 +398,13 @@ impl Collector<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether a picture or foreign content is hit. It has no fill or stroke, so
+/// only visibility matters, and not for every value.
+fn boxed(events: PointerEvents, style: &Style) -> bool {
+    use PointerEvents::*;
+    !matches!(events, None | BoundingBox) && (style.visible || matches!(events, Painted | Fill | Stroke | All))
 }
 
 /// Whether the interior and the perimeter of a shape can be hit.

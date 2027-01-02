@@ -443,10 +443,21 @@ fn svg_text_runs_downward() {
     letters("<text x='200' y='10' writing-mode='vertical-rl'>\u{4e2d}\u{4e2d}</text>", &two);
     letters("<text x='200' y='10' style='writing-mode:tb;text-orientation:upright'>VV</text>", &two);
     letters("<text x='200' y='10' writing-mode='vertical-lr' glyph-orientation-vertical='0'>V\u{5d0}</text>", &two);
+    // Angles count by value.
+    for zero in ["0.0", "0DEG", "0turn", "calc(1deg - 1deg)"] {
+        letters(&format!("<text x='200' y='10' writing-mode='vertical-rl' glyph-orientation-vertical='{zero}'>VV</text>"), &two);
+    }
     letters("<text x='200' y='110' writing-mode='vertical-rl' text-anchor='middle'>\u{4e2d}\u{4e2d}</text>", &two);
     letters("<text x='100 250' y='10 60' writing-mode='vertical-rl'>\u{4e2d}\u{4e2d}</text>", &[(66., up), (216., up + 50.)]);
     letters("<text x='200' y='10' dx='0 40' writing-mode='vertical-rl'>\u{4e2d}\u{4e2d}</text>", &[(166., up), (206., up + 100.)]);
     // Other letters turn. Their middle is on the line.
+    let same = |one: &str, two: &str| {
+        let text = |angle: &str| image(&format!("<svg xmlns='http://www.w3.org/2000/svg' width='60' height='90'><text x='30' y='5' font-size='20' style='writing-mode:vertical-rl;glyph-orientation-vertical:0;glyph-orientation-vertical:{angle}'>VL</text></svg>"));
+        text(one).pixels == text(two).pixels
+    };
+    for right in ["90", "90.0deg", "9e1", "100grad", ".25turn", "calc(45deg * 2)"] { assert!(same(right, "90deg"), "{right}"); }
+    for other in ["45deg", "180", "1.57rad", "90px"] { assert!(same(other, "0"), "{other}"); }
+    assert!(!same("90", "0"));
     let turn = |body: &str, places: &[(f64, f64)], degrees: f64| {
         let image = decode_mapping(LETTERS, body).unwrap();
         assert!(places.iter().all(|&place| turned(&image, place, degrees, 100.)), "{body}");

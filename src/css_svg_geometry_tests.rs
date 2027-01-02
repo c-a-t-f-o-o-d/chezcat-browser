@@ -52,7 +52,7 @@ fn svg_shared_geometry_variables_font_context_noninheritance_and_explicit_inheri
 }
 #[test]
 fn svg_shared_geometry_unsupported_winners_and_coordinate_guard_stay_unavailable() {
-    let doc=crate::html::parse("<style>#a{width:calc(2px*sibling-index())}#b{width:revert}#c{r:100000000px}#d{r:-3px}</style><svg><rect id=a></rect><rect id=b></rect><circle id=c></circle><circle id=d></circle></svg><div id=html></div>");
+    let doc=crate::html::parse("<style>#a{width:calc-size(auto,size)}#b{width:revert}#c{r:100000000px}#d{r:-3px}</style><svg><rect id=a></rect><rect id=b></rect><circle id=c></circle><circle id=d></circle></svg><div id=html></div>");
     let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
     for (name, key) in [("a", "width"), ("c", "r")] {
         assert!(
@@ -74,7 +74,7 @@ fn svg_shared_geometry_unsupported_winners_and_coordinate_guard_stay_unavailable
 }
 #[test]
 fn svg_shared_geometry_unknown_values_are_per_property_and_explicit_inheritance_recovers() {
-    let doc=crate::html::parse("<style>#parent{width:calc(2px*sibling-index());height:12px}#a{width:inherit;height:inherit;width:garbage}#b{width:inherit;width:7px}path{width:calc(3px*sibling-index());x:4px}</style><svg><g id=parent><rect id=a></rect><rect id=b></rect><path id=p d='M0 0L10 0L0 10Z'></path></g></svg>");
+    let doc=crate::html::parse("<style>#parent{width:calc-size(auto,size);height:12px}#a{width:inherit;height:inherit;width:garbage}#b{width:inherit;width:7px}path{width:calc-size(auto,size);x:4px}</style><svg><g id=parent><rect id=a></rect><rect id=b></rect><path id=p d='M0 0L10 0L0 10Z'></path></g></svg>");
     let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
     assert!(out
         .computed_properties
@@ -182,4 +182,18 @@ fn svg_font_attributes_inherit_and_yield_to_every_rule() {
     assert_eq!(face("inner"), ("\"Ruled\"".into(), true, 700));
     assert_eq!(face("named"), ("\"Shared\"".into(), true, 700));
     assert_ne!(face("html").0, "\"Drawn\"");
+}
+
+/// Keywords that take declarations back, and numbers of siblings, in rules and
+/// in attributes.
+#[test]
+fn svg_shared_geometry_reverts_and_counts() {
+    let doc=crate::html::parse("<style>@layer low,high;@layer low{rect{x:3px}}@layer high{#b{x:revert-layer}#d{x:9px}}rect{height:calc(1px*sibling-index() + 1%*sibling-count())}#a{width:7px;width:revert}#c{width:8px;width:unset}ellipse{rx:calc(1px*sibling-index())}</style><svg>
+        <rect id=a width=30></rect>text<rect id=b width='calc(2px*sibling-index())'></rect><rect id=c width=30></rect><rect id=d width='var(--w,calc(4px*sibling-count()))' y='sibling-index(1)'></rect><ellipse id=e></ellipse></svg>");
+    let out = compute_with_environment_and_properties(&doc, &HashMap::new(), None, None);
+    let all = |name: &str, key: &str| value(&out, &doc, name, key, 100.);
+    assert_eq!(["a", "b", "c", "d"].map(|name| all(name, "height")), [Some(6.), Some(7.), Some(8.), Some(9.)]);
+    assert_eq!(["a", "b", "c", "d"].map(|name| all(name, "width")), [None, Some(4.), None, Some(20.)]);
+    assert_eq!(["a", "b", "d"].map(|name| all(name, "x")), [Some(3.), Some(3.), Some(9.)]);
+    assert_eq!((all("e", "rx"), all("e", "ry"), all("d", "y")), (Some(5.), None, Some(0.)));
 }

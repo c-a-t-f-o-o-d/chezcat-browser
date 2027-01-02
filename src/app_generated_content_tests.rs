@@ -335,3 +335,31 @@ fn a_marker_is_drawn_like_a_text() {
         assert!(own.draw().pixels == like.draw().pixels, "{style} {around}");
     }
 }
+
+/// The numbers of siblings follow every change of the list, in sizes, boxes,
+/// drawings and what scripts read.
+#[test]
+fn numbers_of_siblings_follow_the_changes_of_scripts() {
+    let sheet = "li{display:block;height:10px;width:calc(sibling-index() * 10px + sibling-count() * 1px);position:relative;opacity:calc(sibling-index() / 6);z-index:sibling-index()}li::before{content:'';display:block;height:5px;width:calc(1px * sibling-index())}rect{width:calc(5px * sibling-index())}";
+    window(&format!("<style>{sheet}</style><ul id=list><li><li><li></ul><svg width=100 height=20><rect height=5></rect><rect id=box height=5></rect></svg>"), r#"
+        document.addEventListener('mousedown', function () { try { run(); } catch (e) { document.title = 'error ' + e; } });
+        function run() {
+        var list = by('list'), all = function () { var out = []; for (var i = 0; i < list.children.length; i++) out.push(list.children[i].offsetWidth); return out.join(); };
+        var said = [all()];
+        list.insertBefore(document.createElement('li'), list.firstChild); said.push(all());
+        list.children[1].remove(); said.push(all());
+        list.append(list.firstChild); list.append('text'); said.push(all());
+        list.children[0].style.display = 'none'; said.push(all());
+        said.push(getComputedStyle(list.children[2]).zIndex, getComputedStyle(list.children[2]).opacity);
+        list.children[1].style.width = '7px'; list.children[1].style.width = 'calc(sibling-index() * 20px)'; said.push(list.children[1].offsetWidth);
+        list.children[1].style.zIndex = 'sibling-index(2)'; said.push(list.children[1].style.zIndex || 'none');
+        list.children[1].style.width = 'sibling-index()'; said.push(list.children[1].offsetWidth);
+        said.push(CSS.supports('z-index', 'sibling-index()'), CSS.supports('z-index', 'sibling-index(2)'), CSS.supports('width', 'sibling-count()'));
+        said.push(by('box').getBBox().width); document.querySelector('rect').remove(); said.push(by('box').getBBox().width);
+        document.title = said.join(' ');
+        }
+    "#, |app| {
+        press(app, 5, 5);
+        logged(app, "13,23,33 14,24,34,44 13,23,33 13,23,33 0,23,33 3 0.5 40 none 40 true false false 10 5");
+    });
+}

@@ -167,6 +167,8 @@ mod white_space_trim_tests;
 #[cfg(test)]
 #[path="css_text_wrap_mode_tests.rs"]
 mod text_wrap_mode_tests;
+#[path="css_tree_counting.rs"]
+pub(crate) mod tree_counting;
 #[path="css_svg_geometry.rs"]
 mod svg_geometry;
 #[path="css_svg_paint.rs"]
@@ -1546,6 +1548,7 @@ fn cascade_pass(
     let mut first_lines: Vec<pseudo_elements::Asked> = Vec::new();
     let mut lists = vec![list_style::Around::default(); doc.nodes.len()];
     let mut variables = vec![custom_properties::Variables::default(); doc.nodes.len()];
+    let sibling_places = tree_counting::Places::new(doc, rules);
     let mut eligible = vec![false; doc.nodes.len()];
     let mut complete = true;
     let root = display::root(doc);
@@ -1601,7 +1604,8 @@ fn cascade_pass(
                 if !(node.namespace == crate::html::Namespace::None
                     && (parent == 0 || matches!(tag.as_str(), "#document" | "#fragment"))))
         });
-        let inherited_variables = parents[index].and_then(|parent|variables.get(parent)).cloned().unwrap_or_default();
+        let mut inherited_variables = parents[index].and_then(|parent|variables.get(parent)).cloned().unwrap_or_default();
+        inherited_variables.place = sibling_places.as_ref().map(|places| places.of(index));
         let parent_overflow_known = parents[index].map_or([true; 2], |parent| overflow_known[parent]);
         let parent_position_known = parents[index].map_or(true, |parent| position_known[parent]);
         let parent_transform_known = parents[index].and_then(|parent| transform_known.get(parent)).copied().unwrap_or(true);
@@ -1696,13 +1700,16 @@ fn cascade_pass(
         if letter_rules.iter().any(|rules| !rules.is_empty()) { first_letters.push((index, letter_rules)); }
         // An earlier element with the same inputs already has the result.
         let no_margins = if quirks { margin_edges.without_margins(doc, parents[index], index, tag) } else { [false; 2] };
-        // The place among the siblings is no input of a shared result.
-        let inputs = if complete && no_margins == [false; 2] { shared.inputs(doc, &parents, index, paint_needed.get(index) == Some(&true)) } else { None };
+        // The place among the siblings is no input of a shared result, except
+        // for values that count.
+        let inputs = if complete && no_margins == [false; 2] { shared.inputs(doc, &parents, index, paint_needed.get(index) == Some(&true), sibling_places.as_ref().and_then(|places| places.used(index, &matched))) } else { None };
         if let Some(origin) = inputs.as_ref().and_then(|inputs| shared.find(inputs, &matched)) {
             shared.origins[index] = origin;
             computed[index] = computed[origin].clone();
             owns[index] = owns[origin];
+            // The boxes of the element have its own place.
             variables[index] = variables[origin].clone();
+            variables[index].place = inherited_variables.place;
             overflow_known[index] = overflow_known[origin];
             position_known[index] = position_known[origin];
             if !transform_known.is_empty() { transform_known[index] = transform_known[origin]; }
@@ -4461,7 +4468,8 @@ fn parse_declarations_inner(source:&str,maximum:usize,validate_values:bool,
                 && (name != "position" || position::valid_declaration(value))
                 && (name != "all" || defaulting::valid_all(value))
                 && (name != "touch-action" || touch_action::specified(value).is_some())
-                && (!(custom || syntax::substituted(&value)) || custom_properties::valid_syntax(&value)) {
+                && (!(custom || syntax::replaced(value)) || custom_properties::valid_syntax(value))
+                && (custom || !tree_counting::contains(value) || tree_counting::valid(&name, value)) {
                 if matches!(name.as_str(), "transform" | "translate") && validate_values {
                     if let Some(meter) = transform_meter.as_deref_mut() {
                         translate::preflight(meter, name.len().saturating_add(value.len()))?;

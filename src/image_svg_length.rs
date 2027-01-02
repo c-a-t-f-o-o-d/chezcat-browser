@@ -106,7 +106,7 @@ impl Length {
 
 /// Functions that are valid but have no implementation here.
 fn open(text: &str) -> bool {
-    const FUNCTIONS: [&str; 8] = ["env", "attr", "var", "calc-size", "progress", "random", "sibling-index", "sibling-count"];
+    const FUNCTIONS: [&str; 6] = ["env", "attr", "var", "calc-size", "progress", "random"];
     text.split('(').any(|part| {
         let start = part.rfind(|c: char| !c.is_ascii_alphanumeric() && c != '-').map_or(0, |at| at + 1);
         FUNCTIONS.iter().any(|name| name.eq_ignore_ascii_case(&part[start..]))
