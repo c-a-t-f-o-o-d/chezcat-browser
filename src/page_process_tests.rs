@@ -15,20 +15,19 @@ const SERVES: &str = "CHEZCAT_TEST_PAGE_PROCESS";
 /// The harness writes to the same pipe before a page process greets.
 const START: &[u8] = b"\x01page process\x02";
 
-pub(super) fn command() -> Result<Command, String> { command_for("orders") }
+pub(super) fn program() -> Result<Program, String> { Ok(program_for("orders")) }
 
 /// Page sides whose program cannot be found.
 pub(crate) static MISSING: Mutex<Vec<Side>> = Mutex::new(Vec::new());
 
 pub(super) fn may_start(side: Side) -> Result<(), String> {
     if !held(&MISSING).contains(&side) { return Ok(()); }
-    Process::start(side, &mut Command::new("a program that is missing")).map(drop)
+    Process::start(side, &Program { path: "a program that is missing".into(), ..program_for("orders") }).map(drop)
 }
 
-fn command_for(work: &str) -> Result<Command, String> {
-    let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
-    command.args(["loader::page_process::tests::a_page_process_serves", "--exact", "--nocapture", "--test-threads=1"]).env(SERVES, work);
-    Ok(command)
+fn program_for(work: &str) -> Program {
+    Program { path: std::env::current_exe().unwrap(), variables: vec![(SERVES.into(), work.into())],
+        arguments: ["loader::page_process::tests::a_page_process_serves", "--exact", "--nocapture", "--test-threads=1"].map(String::from).into() }
 }
 
 #[test]
@@ -37,6 +36,8 @@ fn a_page_process_serves() {
     let mut results = pipes().unwrap().1;
     results.write_all(START).unwrap();
     if work == "orders" { serve() }
+    #[cfg(windows)]
+    if let Some(address) = work.strip_prefix("network ") { return container::tests::use_network(address, &mut results); }
     // This one never looks at its orders, and does not end with their pipe.
     results.write_all(GREETING.as_bytes()).unwrap();
     if work == "babble" { results.write_all(&framed(|out| (1u64, Said::Result).write(out))).unwrap(); }
@@ -55,7 +56,7 @@ pub(super) fn skip_the_harness(results: &mut impl Read) -> io::Result<()> {
 /// The number of the process of a page side while it runs.
 pub(crate) fn running(side: Side) -> Option<u32> {
     let process = held(&PROCESSES).get(&side)?.running.upgrade()?;
-    let number = held(&process.child).id();
+    let number = process.child.id();
     process.ended().is_none().then_some(number)
 }
 
@@ -136,6 +137,9 @@ fn wrong_message(what: &str, task: &Task) -> Output {
         "loads" => answer(Err(crate::loader::page_port::RUNNING.load(std::sync::atomic::Ordering::Relaxed).to_string())),
         "documents" => answer(Err(crate::loader::DocumentNumber::count(lines::to_window().unwrap().side()).to_string())),
         "next number" => answer(Err(crate::loader::numbered::next(&std::sync::atomic::AtomicU64::new(0)).to_string())),
+        "local time" => answer(Err(crate::scripting::script_timezone::times())),
+        #[cfg(windows)]
+        "reach" => answer(Err(container::tests::reach(&std::env::var(container::tests::TARGETS).unwrap()))),
         "twice" => { let mut whole = answer(picture(1, 1, 1)); let again = whole.to_vec(); whole.extend_from_slice(&again); whole }
         other => panic!("unknown: {other}"),
     }
@@ -156,6 +160,27 @@ impl Page {
         running(self.side).expect("the process of an owner goes on")
     }
 }
+
+/// A process that gets these targets, and what it says about reaching them.
+#[cfg(windows)]
+pub(super) fn reached_by(targets: &str) -> (Arc<Process>, String) {
+    let mut program = program_for("orders");
+    program.variables.push((container::tests::TARGETS.into(), targets.into()));
+    let process = Process::start(Side::new(), &program).unwrap();
+    let said = process.run(wrong("reach"), &mut |never| match never {}, &|| Ok(())).err().unwrap();
+    (process, said)
+}
+
+#[cfg(windows)]
+pub(super) fn greeted(results: &mut File) { assert!(super::greeted(results).unwrap()); }
+
+/// The number of a process, and its container.
+#[cfg(windows)]
+pub(super) fn contained(process: &Process) -> &Contained { &process.child }
+
+/// A program that serves, or one that never looks at its orders.
+#[cfg(windows)]
+pub(super) fn serves(work: &str) -> Program { program_for(work) }
 
 const PPM: &[u8] = b"P3 1 1 255 255 0 0";
 
@@ -276,11 +301,11 @@ fn a_page_process_goes_with_its_owner_and_without_one_after_its_order() {
 
 #[test]
 fn a_process_that_does_not_listen_is_ended_too() {
-    let start = |work: &str| Process::start(Side::new(), &mut command_for(work).unwrap()).unwrap();
+    let start = |work: &str| Process::start(Side::new(), &program_for(work)).unwrap();
     // It sends a result that nobody has ordered.
     let babbles = start("babble");
     until(|| babbles.ended() == Some(BROKEN));
-    until(|| held(&babbles.child).try_wait().unwrap().is_some());
+    until(|| babbles.child.has_ended());
     let deaf = start("silence");
     let waiting = deaf.waiting.clone();
     assert!(deaf.ended().is_none());
@@ -681,6 +706,12 @@ fn both_sides_have_one_time_and_numbers_of_their_own() {
     let [one, two] = pages.each_ref().map(|page| told(page.side, "next number"));
     assert!(one != two && one % (1 << 32) == 1 && two % (1 << 32) == 1 && one > 1 << 32 && two > 1 << 32, "{one} {two}");
     assert_eq!(crate::loader::numbered::next(&std::sync::atomic::AtomicU64::new(0)), 1);
+}
+
+#[test]
+fn a_page_process_has_the_local_time_of_its_window() {
+    let page = with_pages();
+    assert_eq!(page.picture(wrong("local time")).err().unwrap(), crate::scripting::script_timezone::times());
 }
 
 #[test]
