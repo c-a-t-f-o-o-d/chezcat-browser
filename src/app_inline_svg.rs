@@ -41,7 +41,7 @@ struct SourceBudget {
 
 impl SourceBudget {
     fn admit(&mut self, content: &DrawnSource, limit: usize) -> Option<usize> {
-        let DrawnSource { text, geometry, elements, links, moves: _, given } = content;
+        let DrawnSource { text, geometry, elements, links, moves: _, given, begun: _ } = content;
         let mut bytes = text.capacity().checked_add(std::mem::size_of::<Source>())?
             .checked_add(elements.capacity().checked_mul(std::mem::size_of::<DrawnElement>())?)?
             .checked_add(links.iter().try_fold(0usize, |sum, (_, address)| sum.checked_add(address.capacity())?.checked_add(32))?)?
@@ -292,7 +292,8 @@ fn source<'a>(doc: &'a Document, root: usize, computed:&css::ComputedProperties,
         writer.elements.iter().enumerate().filter(|(_, element)| doc.is_animation(element.node))
             .map(|(at, element)| (at, doc.svg_times.given(element.node))).filter(|(_, given)| *given != Default::default()).collect()
     };
-    Ok(DrawnSource { given, text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links, moves: writer.moves })
+    let begun = (writer.moves && doc.nodes.animated()).then(|| doc.svg_times.clock(root).begun());
+    Ok(DrawnSource { given, begun, text: writer.out, geometry: writer.geometry, elements: writer.elements, links: writer.links, moves: writer.moves })
 }
 
 /// The content of one drawing as the painter would read it, for scripts that

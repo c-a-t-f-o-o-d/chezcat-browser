@@ -116,7 +116,7 @@ struct Step {
 /// Elements that are not rendered have a place as well.
 fn walk<'a>(source: &'a DrawnSource, view: &'a View, playhead: Option<animation::Playhead<'a>>, only: Option<usize>, check: &'a dyn Fn() -> ImageResult<()>,
     visit: &mut dyn FnMut(&mut Renderer<'a>, usize, Step) -> ImageResult<()>) -> ImageResult<()> {
-    let target = Target { playhead, given: &source.given, ..view.target() };
+    let target = Target { playhead, given: &source.given, begun: source.begun, ..view.target() };
     let (mut renderer, matrix) = match prepare(source.text.as_bytes(), target, Some(&source.geometry), check)? {
         Prepared::Ready(renderer, matrix) => (*renderer, matrix),
         // A document without a scale has no coordinates.

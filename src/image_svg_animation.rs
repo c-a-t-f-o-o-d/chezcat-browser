@@ -478,7 +478,7 @@ fn reference(node: &Node) -> Option<&str> {
 
 impl Timeline {
     /// A drawing without animation elements can still have moving pictures.
-    fn new(nodes: &[Node], rules: &[Vec<stylesheet::Block>], given: &[(usize, Given)]) -> Self {
+    fn new(nodes: &[Node], rules: &[Vec<stylesheet::Block>], given: &[(usize, Given)], begun: f64) -> Self {
         let elements: Vec<usize> = (0..nodes.len()).filter(|&at| animates(&nodes[at].name)).collect();
         let mut ids: HashMap<&str, usize> = HashMap::new();
         for (at, node) in nodes.iter().enumerate() {
@@ -500,7 +500,7 @@ impl Timeline {
         let schedule = Schedule::new(elements.iter().map(|&at| {
             let extra = numbers.get(at).and_then(|number| given.iter().find(|(element, _)| element == number));
             (Timing::read(|key| nodes[at].attr(key)), extra.map(|(_, given)| given.clone()).unwrap_or_default())
-        }), &find);
+        }), &find, begun);
         let parts = tracks.iter().map(|track| track.as_ref().and_then(Track::parts)).collect();
         let bases = tracks.iter().map(|track| {
             let Some(Track { target, effect: Effect::Set(key), .. }) = track else { return (None, false) };
@@ -601,7 +601,11 @@ impl Playhead<'_> {
     pub(super) fn begins(self) -> bool { self.timeline.borrow().is_none() }
 
     /// Read the animations of a document, whose rules give the first values.
-    pub(super) fn begin(self, nodes: &[Node], rules: &[Vec<stylesheet::Block>], given: &[(usize, Given)]) { *self.timeline.borrow_mut() = Some(Timeline::new(nodes, rules, given)); }
+    /// Without `begun` its clock has never stopped.
+    pub(super) fn begin(self, nodes: &[Node], rules: &[Vec<stylesheet::Block>], given: &[(usize, Given)], begun: Option<f64>) {
+        let begun = begun.unwrap_or_else(|| clock::wallclock::now() - self.time * 1000.);
+        *self.timeline.borrow_mut() = Some(Timeline::new(nodes, rules, given, begun));
+    }
 
     /// The pixels of pictures that wait for the next frame.
     pub(super) fn held(self) -> usize { self.timeline.borrow().as_ref().map_or(0, |timeline| timeline.held) }

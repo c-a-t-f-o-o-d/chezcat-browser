@@ -87,8 +87,8 @@ fn svg_animation_begins_follow_lists_and_other_elements() {
         assert_eq!([0.5, 1., 2.5, 3., 4.5].map(|time| film.left(turn + time)), [10, 20, 30, 20, 0], "{turn}");
     }
     let early = Film::bar("<animate id='a' attributeName='y' to='0' begin='3s' dur='1s'/><set attributeName='x' to='30' begin='a.begin-1s' dur='1s'/>");
-    // The begin is known only when the other element begins.
-    assert_eq!([2.5, 3.5].map(|time| early.left(time)), [0, 0]);
+    // The begin of the other element is known while it waits.
+    assert_eq!([1.5, 2., 2.5, 3.5].map(|time| early.left(time)), [0, 30, 30, 0]);
     let negative = Film::bar("<animate attributeName='x' from='0' to='40' begin='-1s' dur='4s'/>");
     assert_eq!([0., 1.].map(|time| negative.left(time)), [10, 20]);
     let over = Film::bar("<set attributeName='x' to='40' begin='-3s' dur='2s' fill='freeze'/>");
@@ -377,11 +377,14 @@ fn svg_animation_starts_from_the_rules_of_its_file() {
     assert_eq!(bar("@media (width:100px){rect{width:20px}}@media (width:9px){rect{width:60px}}", "", by), 40);
 }
 
+/// 2000-01-01T00:00:00Z, when the time of a schedule is zero.
+const MILLENNIUM: f64 = 946_684_800_000.;
+
 /// A schedule of `(id, begin, end, dur, repeatCount)` that keeps its log.
 fn schedule(elements: &[(&str, &str, Option<&str>, Option<&str>, Option<&str>)]) -> timing::Schedule {
     let mut out = timing::Schedule::new(elements.iter().map(|&(_, begin, end, dur, count)| (timing::Timing::read(|key| match key {
         "begin" => Some(begin), "end" => end, "dur" => dur, "repeatCount" => count, _ => None,
-    }), timing::Given::default())), &|id| elements.iter().position(|element| element.0 == id));
+    }), timing::Given::default())), &|id| elements.iter().position(|element| element.0 == id), MILLENNIUM);
     out.log_after(f64::NEG_INFINITY);
     out
 }
@@ -468,4 +471,89 @@ fn a_value_with_a_substitution_is_no_start_for_an_animation() {
         let film = Film::new(&format!("<rect width='10' height='20' fill='red' x='10' style='{style}'><animate attributeName='x' to='50' dur='4s'/></rect>"));
         assert_eq!([2., 3.].map(|time| film.left(time)), [30, 40], "{style}");
     }
+}
+
+#[test]
+fn schedule_follows_the_date() {
+    use timing::Cue::{Begin, End};
+    let mut film = schedule(&[("a", "wallclock(2000-01-01T00:00:03Z); wallclock( 2000-01-01T02:00:07.5+02:00 )", Some("wallclock(2000-01-01T00:00:05Z);a.begin+2s"), None, None),
+        ("b", "wallclock(1999-12-31T23:59Z)", None, None, None), ("c", "wallclock(1999-12-31T23:59Z)", None, Some("60s"), None), ("d", "wallclock(1999-12-31T23:59Z)", None, Some("61s"), None),
+        ("e", "wallclock(3s)", None, None, None), ("f", "wallclock(2000-01-01T00:00Z)+1s", None, None, None), ("g", "wallclock(2000-01-01T00:00Z", None, None, None)]);
+    assert_eq!(film.upcoming().is_some(), true);
+    film.advance(0., &mut || Ok(())).unwrap();
+    // What has passed is running or over when the document begins.
+    assert_eq!(["a", "b", "c", "d", "e", "f", "g"].iter().enumerate().filter(|(at, _)| film.live(*at)).map(|(_, id)| *id).collect::<String>(), "bd");
+    assert_eq!((film.start(0), film.start(1), film.start(4), film.start(6)), (Some(3.), Some(-60.), None, None));
+    film.take_log();
+    assert_eq!(told(&mut film, 20.).into_iter().filter(|entry| entry.1 == 0).collect::<Vec<_>>(), [(3., 0, Begin), (5., 0, End), (7.5, 0, Begin), (9.5, 0, End)]);
+}
+
+#[test]
+fn a_file_shows_what_its_date_says() {
+    let bar = |begin: &str| Film::bar(&format!("<animate attributeName='x' from='0' to='80' dur='8s' fill='freeze' begin='{begin}'/>"));
+    let set = |begin: &str| Film::bar(&format!("<set attributeName='x' to='40' begin='{begin}'/>"));
+    assert_eq!((set("wallclock(2000-01-01)").left(0.), set("wallclock(9999-12-31)").left(0.)), (40, 0));
+    // SMIL 3: what has ended before the document begins was never there.
+    assert_eq!(bar("wallclock(2000-01-01)").left(0.), 0);
+    // The time of the user has a zone, and both ways of writing it agree.
+    assert_eq!((set("wallclock(2000-01-01T12:00)").left(0.), set("wallclock(9999-12-30T12:00)").left(0.)), (40, 0));
+    // No key reaches a picture.
+    let waits = bar("accessKey(a)");
+    assert_eq!((waits.left(0.), waits.left(9.), waits.next()), (0, 0, None));
+}
+
+#[test]
+fn keys_stand_between_other_conditions() {
+    let found = |begin: &'static str, key: char| {
+        let timing = timing::Timing::read(|name| (name == "begin").then_some(begin));
+        assert_eq!(timing.events().map(|event| event.name).collect::<Vec<_>>(), ["click"], "{begin}");
+        timing.keys(key).collect::<Vec<_>>()
+    };
+    for (begin, key, offsets) in [
+        ("accessKey(a); click", 'a', &[0.][..]), ("click;accesskey(a) + 1s;accessKey(a)-500ms", 'a', &[1., -0.5]), ("accessKey(a); click", 'A', &[]),
+        ("click; accessKey(;);accessKey(;)+2s", ';', &[0., 2.]), ("accessKey(.);click", '.', &[0.]), ("accessKey()) ; click", ')', &[0.]), ("accessKey(+)+1s;click", '+', &[1.]),
+        ("accessKey( );click", ' ', &[0.]), ("accessKey(\u{e9});click", '\u{e9}', &[0.]), ("accessKey(ab);click", 'a', &[]), ("accessKey(a;click", 'a', &[]), ("accessKey(a)1s;click", 'a', &[]),
+        ("ACCESSKEY(a);click", 'a', &[]), ("accessKey();click", ')', &[]),
+    ] {
+        assert_eq!(found(begin, key), offsets.iter().map(|offset| (*offset, false)).collect::<Vec<_>>(), "{begin}");
+    }
+}
+
+#[test]
+fn a_begin_is_known_through_the_elements_before_it() {
+    let mut film = schedule(&[("a", "3s", None, Some("2s"), Some("3")), ("b", "a.begin+1s", None, Some("1s"), None), ("c", "b.end", None, None, None), ("d", "a.repeat(2)", None, None, None),
+        ("e", "f.begin", None, None, None), ("f", "e.begin", None, None, None), ("g", "click;a.end+1s", None, None, None), ("h", "g.end", None, None, None)]);
+    film.advance(0., &mut || Ok(())).unwrap();
+    let starts = |film: &timing::Schedule| (0..8).map(|at| film.start(at)).collect::<Vec<_>>();
+    assert_eq!(starts(&film), [Some(3.), Some(4.), Some(5.), Some(7.), None, None, Some(10.), None]);
+    film.advance(4.5, &mut || Ok(())).unwrap();
+    assert_eq!(starts(&film), [Some(3.), Some(4.), Some(5.), Some(7.), None, None, Some(10.), None]);
+    film.advance(8.5, &mut || Ok(())).unwrap();
+    // What has run is over, and what waits without an end goes on.
+    assert_eq!(starts(&film), [Some(3.), None, Some(5.), Some(7.), None, None, Some(10.), None]);
+}
+
+#[test]
+fn a_condition_can_come_before_the_moment_that_it_waits_for() {
+    use timing::Cue::{Begin, End};
+    let of = |film: &mut timing::Schedule, time: f64, at: usize| told(film, time).into_iter().filter(|entry| entry.1 == at).map(|entry| (entry.0, entry.2)).collect::<Vec<_>>();
+    let first = ("a", "3s;click", None, Some("4s"), None);
+    for (begin, end, time) in [("a.begin-1s", None, 2.), ("a.end-1s", None, 6.), ("a.begin-10s", None, -7.), ("b.begin-2s;a.end-2s", None, 5.), ("0s", Some("a.end-1s"), 0.)] {
+        let mut film = schedule(&[first, ("b", begin, end, None, None)]);
+        // Going there in small steps and at once is the same.
+        let mut steps = schedule(&[first, ("b", begin, end, None, None)]);
+        let mut seen = Vec::new();
+        for step in 0..40 { seen.extend(of(&mut steps, f64::from(step) / 4., 1)); }
+        let wanted = if end.is_some() { vec![(time, Begin), (6., End)] } else { vec![(time, Begin)] };
+        assert_eq!((of(&mut film, 9.75, 1), seen), (wanted.clone(), wanted), "{begin} {end:?}");
+    }
+    // The next frame is at that time.
+    let mut film = schedule(&[first, ("b", "a.end-1s", None, Some("500ms"), None)]);
+    assert_eq!((told(&mut film, 4.), film.upcoming(), film.start(1)), (vec![(3., 0, Begin)], Some(6.), Some(6.)));
+    // An end that is known to come sooner takes the begin with it.
+    film.give(0, true, 5.25);
+    assert_eq!(told(&mut film, 9.), [(4.25, 1, Begin), (4.75, 1, End), (5.25, 0, End)]);
+    // Short intervals do not run twice.
+    let mut film = schedule(&[first, ("b", "a.end-1s", None, Some("500ms"), None)]);
+    assert_eq!(told(&mut film, 9.), [(3., 0, Begin), (6., 1, Begin), (6.5, 1, End), (7., 0, End)]);
 }

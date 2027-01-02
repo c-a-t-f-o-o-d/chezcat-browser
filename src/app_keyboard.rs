@@ -44,6 +44,9 @@ impl App {
             input.meta,
         );
         let mut prevented = false;
+        if !self.native_page_active() && self.page_takes_keys(key, ctrl, shift, alt, meta) && self.document.press_animation_key(&input) {
+            self.reflow();
+        }
         if self.page_keyboard_allowed(key, ctrl, shift, alt, meta) {
             if self.native_page_active() { return self.native_key_event(input); }
             input.target = match self.focus {
@@ -83,12 +86,16 @@ impl App {
         &self,
         key: u32,
         ctrl: bool,
-        _shift: bool,
+        shift: bool,
         alt: bool,
         meta: bool,
     ) -> bool {
-        if (!self.native_page_active() && (!self.scripts_enabled || self.scripting.is_none()))
-            || self.view != View::Page
+        (self.native_page_active() || self.scripts_enabled && self.scripting.is_some()) && self.page_takes_keys(key, ctrl, shift, alt, meta)
+    }
+
+    /// Whether a key belongs to the page and not to the browser.
+    fn page_takes_keys(&self, key: u32, ctrl: bool, _shift: bool, alt: bool, meta: bool) -> bool {
+        if self.view != View::Page
             || self.browser_panel.is_some()
             || self.menu
             || self.downloads_open()

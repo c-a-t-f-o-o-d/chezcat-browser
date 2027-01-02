@@ -437,15 +437,15 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(super) fn to_local(utc: f64) -> Result<f64, String> { native::to_local(utc) }
+pub(crate) fn to_local(utc: f64) -> Result<f64, String> { native::to_local(utc) }
 #[cfg(windows)]
-pub(super) fn to_utc(local: f64) -> Result<f64, String> { native::to_utc(local) }
+pub(crate) fn to_utc(local: f64) -> Result<f64, String> { native::to_utc(local) }
 // The headless host has no configured regional time zone. Use the same
 // fixed offset for local calendar construction and the reverse conversion.
 #[cfg(not(windows))]
-pub(super) fn to_local(utc: f64) -> Result<f64, String> { Ok(utc) }
+pub(crate) fn to_local(utc: f64) -> Result<f64, String> { Ok(utc) }
 #[cfg(not(windows))]
-pub(super) fn to_utc(local: f64) -> Result<f64, String> { Ok(local) }
+pub(crate) fn to_utc(local: f64) -> Result<f64, String> { Ok(local) }
 
 /// Local times of many days and back, as this process has them.
 #[cfg(test)]

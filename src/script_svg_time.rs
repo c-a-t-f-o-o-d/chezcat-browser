@@ -125,8 +125,9 @@ struct Drawing {
 /// again after every change of the tree.
 #[derive(Default)]
 pub(super) struct Timelines {
-    /// The commits and the size of the tree that it was read from.
-    read: Option<(u64, usize)>,
+    /// The commits and the size of the tree that it was read from, and the
+    /// count of changes to its clocks.
+    read: Option<(u64, usize, u64)>,
     drawings: BTreeMap<usize, Drawing>,
     /// The drawing of each animation element, and its place there.
     places: HashMap<usize, (usize, usize)>,
@@ -183,10 +184,12 @@ impl Bridge<'_> {
 
     fn pause_drawing(&mut self, object: u32, paused: bool) -> Result<Value, String> {
         let root = self.drawing(object)?;
+        self.read_timelines()?;
         let mut clock = self.doc.svg_times.clock(root);
         if clock.paused() != paused {
             clock.pause(paused, Instant::now());
             self.doc.svg_times.set_clock(root, clock);
+            self.know_changes();
             self.state.layout_changed();
         }
         Ok(Value::Undefined)
@@ -200,14 +203,21 @@ impl Bridge<'_> {
         let mut clock = self.doc.svg_times.clock(root);
         clock.seek(time, now);
         self.doc.svg_times.set_clock(root, clock);
+        self.know_changes();
         if let Some(drawing) = self.state.svg_timelines.drawings.get_mut(&root) { drawing.schedule.log_after(time); }
         self.state.layout_changed();
         Ok(Value::Undefined)
     }
 
+    /// The timelines follow a change that a script has made. They have to be
+    /// read before it, since a key that the user presses changes the clocks too.
+    fn know_changes(&mut self) {
+        if let Some(read) = &mut self.state.svg_timelines.read { read.2 = self.doc.svg_times.changes(); }
+    }
+
     /// Read the animation elements of the document if it has changed.
     fn read_timelines(&mut self) -> Result<(), String> {
-        let state = self.state.dom_commits.map(|commits| (commits, self.doc.nodes.len()));
+        let state = self.state.dom_commits.map(|commits| (commits, self.doc.nodes.len(), self.doc.svg_times.changes()));
         if state.is_some() && self.state.svg_timelines.read == state { return Ok(()); }
         self.state.work(self.doc.nodes.len())?;
         let mut old = std::mem::take(&mut self.state.svg_timelines.drawings);
@@ -224,7 +234,8 @@ impl Bridge<'_> {
                 places.insert(node, (root, at));
                 if let Some(id) = self.doc.attr(node, "id") { ids.entry(id).or_insert(at); }
             }
-            let schedule = Schedule::new(elements.iter().map(|&node| (Timing::read(|key| self.doc.svg_attr(node, key)), self.doc.svg_times.given(node))), &|id| ids.get(id).copied());
+            let schedule = Schedule::new(elements.iter().map(|&node| (Timing::read(|key| self.doc.svg_attr(node, key)), self.doc.svg_times.given(node))), &|id| ids.get(id).copied(),
+                self.doc.svg_times.clock(root).begun());
             let mut found = Vec::new();
             for &node in &elements {
                 found.extend(Timing::read(|key| self.doc.svg_attr(node, key)).events()
@@ -303,12 +314,14 @@ impl Bridge<'_> {
         let Some(&(root, at)) = self.state.svg_timelines.places.get(&node) else { return Ok(()) };
         let Some(now) = self.advance_drawing(root)? else { return Ok(()) };
         let schedule = &mut self.state.svg_timelines.drawings.get_mut(&root).expect("a drawing that advanced").schedule;
-        if by_event && ends && !schedule.live(at) { return Ok(()); }
-        let mut time = now + offset;
-        // An interval that ends at once still has a begin before its end.
-        if ends && schedule.live(at) && schedule.start(at) == Some(time) { time = time.next_up(); }
+        let time = match schedule.time_from(at, ends, now, offset) {
+            Some(time) => time,
+            None if by_event => return Ok(()),
+            None => now + offset,
+        };
         if schedule.give(at, ends, time) {
             self.doc.svg_times.give(node, ends, time);
+            self.know_changes();
             self.advance_drawing(root)?;
             // An event without listeners is no job that would look for it.
             if self.state.svg_timelines.listened.is_some() { self.state.svg_timelines.due = Some(Instant::now()); }

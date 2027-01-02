@@ -2,7 +2,7 @@
 //! and events begin or end their animation elements. Scripts change them and
 //! the painter reads them, on the thread that owns the document.
 use super::{Document, Namespace, NodeKind};
-use crate::image::svg_timing::Given;
+use crate::image::svg_timing::{wallclock, Given};
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,10 +17,12 @@ pub(crate) struct Clock {
     time: f64,
     since: Instant,
     paused: bool,
+    /// When it began, in milliseconds since 1970. Pauses do not move it.
+    begun: f64,
 }
 
 impl Clock {
-    pub(crate) fn new(since: Instant) -> Self { Self { time: 0., since, paused: false } }
+    pub(crate) fn new(since: Instant) -> Self { Self { time: 0., since, paused: false, begun: wallclock::now() - since.elapsed().as_secs_f64() * 1000. } }
 
     pub(crate) fn at(&self, now: Instant) -> f64 {
         if self.paused { self.time } else { self.time + now.saturating_duration_since(self.since).as_secs_f64() }
@@ -35,9 +37,11 @@ impl Clock {
     /// The time at a moment, or None if the clock began later.
     pub(crate) fn passed(&self, moment: Instant) -> Option<f64> { (moment > self.since).then(|| self.at(moment)) }
 
+    pub(crate) fn begun(&self) -> f64 { self.begun }
+
     pub(crate) fn paused(&self) -> bool { self.paused }
 
-    pub(crate) fn pause(&mut self, paused: bool, now: Instant) { *self = Self { time: self.at(now), since: now, paused }; }
+    pub(crate) fn pause(&mut self, paused: bool, now: Instant) { *self = Self { time: self.at(now), since: now, paused, ..*self }; }
 
     pub(crate) fn seek(&mut self, time: f64, now: Instant) { *self = Self { time, since: now, ..*self }; }
 }
@@ -96,6 +100,9 @@ impl Document {
     /// Whether a node is an SVG element that animates another one.
     pub(crate) fn is_animation(&self, node: usize) -> bool { self.nodes.get(node).is_some_and(|node| super::animation_record(&node.kind, node.namespace)) }
 }
+
+#[path = "svg_access_keys.rs"]
+mod access_keys;
 
 #[cfg(test)]
 #[path = "svg_time_tests.rs"]
