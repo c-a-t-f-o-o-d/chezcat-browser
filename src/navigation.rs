@@ -401,7 +401,20 @@ pub fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
 pub fn read_limited_location(location: &Location, limit: usize) -> Result<Vec<u8>, String> {
     let path = location.path.as_ref().ok_or("This resource has no local file path.")?;
     let root = location.root.as_ref().ok_or("This resource has no content root.")?;
-    read_limited_open(open_local_file_in_root(path, root)?, limit)
+    let bytes = read_limited_open(open_local_file_in_root(path, root)?, limit)?;
+    if compressed_drawing(path) { unpacked(&bytes, limit) } else { Ok(bytes) }
+}
+
+/// Whether a local file is an SVG file that gzip has made smaller. It has no
+/// response whose fields could tell, so the name does.
+/// https://www.w3.org/TR/SVG2/conform.html#ConformingSVGInterpreters
+pub(crate) fn compressed_drawing(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("svgz"))
+}
+
+/// The limit of a file counts for what it unpacks to as well.
+fn unpacked(bytes: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    crate::compression::gzip(bytes, limit, &|| Ok(())).map_err(|error| format!("Cannot unpack this compressed SVG file: {error}"))
 }
 
 fn read_limited_open(file: File, limit: usize) -> Result<Vec<u8>, String> {
@@ -521,15 +534,27 @@ fn split_reference(input: &str) -> Result<(&str, Option<String>), String> {
         return Err("Queries are not supported for local files in this build.".to_owned());
     }
     let serialized = fragment.map(|fragment| {
-        percent_decode(fragment)?;
         url::serialize_fragment(fragment, fragment.len().saturating_mul(3))
             .ok_or_else(|| "The local fragment is too large to serialize.".to_owned())
     }).transpose()?;
     Ok((path, serialized))
 }
 
-pub(crate) fn decode_fragment(fragment: &str) -> Result<String, String> {
-    percent_decode(fragment)
+/// The text that a fragment names. A percent sign without two digits stands for
+/// itself, and bytes that are no UTF-8 become U+FFFD, so nothing here fails.
+/// https://html.spec.whatwg.org/multipage/browsing-the-web.html#find-a-potential-indicated-element
+pub(crate) fn decode_fragment(fragment: &str) -> String {
+    let bytes = fragment.as_bytes();
+    let digit = |at: usize| bytes.get(at).copied().and_then(hex_value);
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], digit(at + 1), digit(at + 2)) {
+            (b'%', Some(high), Some(low)) => { decoded.push(high * 16 + low); at += 3; }
+            (byte, ..) => { decoded.push(byte); at += 1; }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,7 +575,7 @@ pub(crate) fn indicated_part(
     }
     let decoded;
     let candidate = if fragment.contains('%') {
-        decoded = decode_fragment(fragment)?;
+        decoded = decode_fragment(fragment);
         if let Some(node) = document.indicated_fragment_element(&decoded, &check)? {
             return Ok(IndicatedPart::Element(node));
         }
@@ -913,7 +938,7 @@ mod tests {
         assert_eq!(fragment.path, start.path);
         assert_eq!(fragment.root, start.root);
         assert_eq!(fragment.fragment.as_deref(), Some("chapter%20two"));
-        assert_eq!(decode_fragment(fragment.fragment.as_deref().unwrap()).unwrap(), "chapter two");
+        assert_eq!(decode_fragment(fragment.fragment.as_deref().unwrap()), "chapter two");
         assert_eq!(address("about:home#top", &start).unwrap().fragment.as_deref(), Some("top"));
         for invalid in [
             "javascript:alert(1)",
@@ -923,11 +948,30 @@ mod tests {
             "/\\server/share/page.html",
             "\\\\?\\C:\\page.html",
             "index.html?x=1",
-            "index.html#%00",
         ] {
             assert!(resolve(invalid, &start).is_err(), "{invalid}");
             assert!(address(invalid, &start).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn a_fragment_with_a_wrong_escape_is_only_a_missing_target() {
+        for (fragment, text) in [("100%", "100%"), ("%zz%4", "%zz%4"), ("%41%", "A%"), ("%ff", "\u{fffd}"), ("%C3%A9%c3", "\u{e9}\u{fffd}"), ("%00", "\0")] {
+            assert_eq!(decode_fragment(fragment), text, "{fragment}");
+        }
+        let folder = Folder::new();
+        let start = explicit(&folder.file("index.html", b"index")).unwrap();
+        let document = crate::html::parse("<p id='100%'>a</p><p id='A%'>b</p><p id='\u{fffd}'>c</p>");
+        let part = |fragment: &str| {
+            let place = resolve(&format!("#{fragment}"), &start).unwrap();
+            assert_eq!(place.path, start.path);
+            indicated_part(&document, place.fragment.as_deref().unwrap(), || Ok(())).unwrap()
+        };
+        let found = |id: &str| IndicatedPart::Element((0..document.nodes.len()).find(|&node| document.attr(node, "id") == Some(id)).unwrap());
+        assert_eq!(part("100%"), found("100%"));
+        assert_eq!(part("%41%"), found("A%"));
+        assert_eq!(part("%ff"), found("\u{fffd}"));
+        for missing in ["%", "%zz", "%00"] { assert_eq!(part(missing), IndicatedPart::Missing, "{missing}"); }
     }
 
     #[test]
@@ -1105,6 +1149,26 @@ mod tests {
             assert!(stored_address(invalid).is_err(), "{invalid}");
         }
         assert!(stored_address(&format!("about:home#{}", "é".repeat(6000))).is_err());
+    }
+
+    #[test]
+    fn compressed_drawings_are_unpacked_within_the_limit() {
+        // 100,000 spaces.
+        const SPACES: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 237, 193, 49, 1, 0, 0, 0, 194, 160, 42, 235, 159, 210, 26, 30, 64, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 175, 6, 45, 240, 121, 202, 160, 134, 1, 0];
+        let folder = Folder::new();
+        let start = explicit(&folder.file("site/index.html", b"index")).unwrap();
+        for (name, bytes) in [("wide.svgz", SPACES), ("WIDE.SVGZ.SvgZ", SPACES), ("plain.svgz", &b"<svg/>"[..]), ("cut.svgz", &SPACES[..SPACES.len() - 9]), ("none.svgz", b""), ("wide.svg", SPACES), ("wide.gz", SPACES)] {
+            folder.file(&format!("site/{name}"), bytes);
+        }
+        let read = |name: &str, limit: usize| read_limited_location(&resolve(name, &start).unwrap(), limit);
+        for name in ["wide.svgz", "WIDE.SVGZ.SvgZ"] {
+            assert_eq!(read(name, 100_000).unwrap(), vec![b' '; 100_000]);
+            // A small file cannot fill the memory.
+            assert!(read(name, 99_999).unwrap_err().starts_with("Cannot unpack"), "{name}");
+        }
+        for name in ["plain.svgz", "cut.svgz", "none.svgz"] { assert!(read(name, 100_000).unwrap_err().starts_with("Cannot unpack"), "{name}"); }
+        // Other names say nothing about gzip.
+        for name in ["wide.svg", "wide.gz"] { assert_eq!(read(name, 100_000).unwrap(), SPACES, "{name}"); }
     }
 
     #[cfg(windows)]

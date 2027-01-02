@@ -489,3 +489,6 @@ fn svg_pictures_of_local_pages_come_from_local_files() {
 
 #[path = "app_svg_references_tests.rs"]
 mod references;
+
+#[path = "app_compressed_drawing_tests.rs"]
+mod compressed;
