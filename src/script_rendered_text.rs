@@ -150,6 +150,7 @@ impl Walk<'_> {
     /// Whether an element shows something else in place of its content.
     fn replaced(&self, node: usize) -> bool {
         self.html(node, &["img", "input", "textarea", "video", "audio", "iframe", "embed", "meter", "progress"])
+            || self.styles.replaced().binary_search_by_key(&node, |own| own.element).is_ok()
             || self.doc.scripting_enabled && crate::html_canvas::element(self.doc, node)
     }
 

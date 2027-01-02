@@ -76,6 +76,8 @@ fn absolute(unit: &str) -> Option<f64> {
 pub(super) struct Length {
     pub(super) pixels: f64,
     pub(super) percent: f64,
+    /// Whether a plain value was a percentage, which zero does not tell.
+    relative: bool,
     /// An expression that is no sum of a length and a percentage.
     math: Option<Arc<Calculation>>,
     /// The result of an expression, which is moved into the valid range
@@ -96,6 +98,19 @@ impl Length {
             return Err("SVG length exceeds its coordinate limit.".into());
         }
         Ok(if self.floor { value.max(0.) } else { value })
+    }
+
+    /// The computed value as CSS writes it. Numbers have the precision of all
+    /// lengths of a page.
+    /// https://www.w3.org/TR/css-values-4/#serialize-a-math-function
+    pub(super) fn text(&self) -> ImageResult<String> {
+        if let Some(math) = &self.math { return Ok(math.text()); }
+        // The bounds of a calculation are at the ends of the numbers.
+        let bounded = |value: f64| if self.floor { value.max(0.) } else { value };
+        if !self.relative && self.percent == 0. { return Ok(format!("{}px", self.resolve(0.)? as f32 + 0.)); }
+        if self.pixels == 0. { return Ok(format!("{}%", bounded(self.percent) as f32 + 0.)); }
+        let sign = if self.pixels < 0. { '-' } else { '+' };
+        Ok(format!("calc({}% {sign} {}px)", self.percent as f32 + 0., self.pixels.abs() as f32))
     }
 
     /// The value for a property without negative lengths.
@@ -184,7 +199,7 @@ pub(super) fn parse(text: &str, css: bool, units: Units) -> ImageResult<Option<L
         return Err("SVG coordinate exceeds its finite 10-million-unit limit.".into());
     }
     let value = number * factor;
-    Ok(Some(if unit == "%" { Length { percent: value, ..Length::default() } } else { Length { pixels: value, ..Length::default() } }))
+    Ok(Some(if unit == "%" { Length { percent: value, relative: true, ..Length::default() } } else { Length { pixels: value, ..Length::default() } }))
 }
 
 /// Split a value at separators outside of functions.

@@ -199,3 +199,13 @@ p.style.textTransform='uppercase';p.innerText='x';same(p.innerText,'X');p.hidden
 p.hidden=false;p.style.textTransform='';p.innerText='long and longer';var wide=p.getClientRects().length;same(wide,1);same(p.innerText,'long and longer');
 "#), "done");
 }
+
+#[test]
+fn an_element_that_is_a_picture_shows_no_text() {
+    assert_eq!(run("<!doctype html><style>.picture{content:url(data:image/gif;base64,R0lGODlhAQABAAAAACw=)}</style><body><div id=box></div>", "
+        text('a<p class=picture>b<b>c</b></p>d','a\\n\\nd');
+        text('a <span class=picture> b </span> d','a  d');
+        text('<p class=picture>b <b id=in> c </b></p>',' c ','in');
+        text('<p id=in class=picture>b</p>','','in');
+        box.firstChild.className='';same(box.innerText,'b','no picture');"), "done");
+}

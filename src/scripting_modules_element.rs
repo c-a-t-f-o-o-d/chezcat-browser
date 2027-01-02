@@ -42,6 +42,12 @@ mod script_element_sibling_tests;
 #[path = "script_element_sibling_protocol_tests.rs"]
 mod script_element_sibling_protocol_tests;
 #[cfg(test)]
+#[path = "script_sibling_kinds_tests.rs"]
+mod sibling_kinds_tests;
+#[cfg(test)]
+#[path = "script_computed_geometry_tests.rs"]
+mod computed_geometry_tests;
+#[cfg(test)]
 #[path = "script_element_sibling_security_tests.rs"]
 mod script_element_sibling_security_tests;
 #[cfg(test)]
