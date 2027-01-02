@@ -19,6 +19,20 @@ pub(super) fn step(doc: &mut PageDocument, node: usize) -> Outcome {
     Outcome { layout_changed: true, ..Outcome::default() }
 }
 
+/// Change the text of a part that the person types into. None means that it
+/// stays as it is.
+pub(super) fn type_text(doc: &mut PageDocument, node: usize, edit: crate::mathml::action::Edit, first: bool) -> Option<Outcome> {
+    let (place, text) = crate::mathml::action::edited(&doc.document, node, edit, first)?;
+    if let Some(page) = &mut doc.scripting {
+        page.begin_job();
+        return Some(page.type_formula(&mut doc.document, &mut doc.forms, place, text));
+    }
+    Some(match crate::mathml::action::write(&mut doc.document, place, text) {
+        Ok(()) => Outcome { layout_changed: true, ..Outcome::default() },
+        Err(_) => Outcome { errors: 1, ..Outcome::default() },
+    })
+}
+
 impl App {
     /// The texts of a formula at the pointer. The status line names where
     /// its text comes from, since the browser speaks there itself.
