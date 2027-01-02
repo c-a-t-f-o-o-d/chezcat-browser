@@ -152,6 +152,8 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "letter-spacing",
     "line-break",
     "line-height",
+    "list-style-image",
+    "list-style-position",
     "list-style-type",
     "margin",
     "margin-block",
@@ -164,6 +166,7 @@ pub(crate) const PROPERTIES: &[&str] = &[
     "margin-left",
     "margin-right",
     "margin-top",
+    "marker-side",
     "math-depth",
     "math-shift",
     "math-style",
@@ -514,8 +517,8 @@ fn selector(source: &str, names: &Namespaces) -> bool {
                 if !element && bytes.get(end) == Some(&b'(') && is(&["is", "where"]) { strict.push_str(":not"); at = end; continue; }
                 // A pseudo-element is the end of a selector, where a query for
                 // elements has no use for it.
-                let end = if is(&["first-letter"]) { super::pseudo_elements::part_at(source, end).map_or(end, |part| part.1) } else { end };
-                if is(&["before", "after", "first-letter", "first-line"]) && gap(source, end) == bytes.len() { strict.push_str(":hover"); at = bytes.len(); continue; }
+                let end = if is(&["before", "after"]) { super::pseudo_elements::marker_at(source, end).unwrap_or(end) } else if is(&["first-letter"]) { super::pseudo_elements::part_at(source, end).map_or(end, |part| part.1) } else { end };
+                if is(&["before", "after", "first-letter", "first-line", "marker"]) && gap(source, end) == bytes.len() { strict.push_str(":hover"); at = bytes.len(); continue; }
             }
         }
         strict.push_str(&source[start..end]);

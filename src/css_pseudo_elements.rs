@@ -3,6 +3,7 @@
 //! all elements have their styles. First lines get their styles here too.
 //! https://www.w3.org/TR/css-pseudo-4/#first-letter-pseudo
 use super::*;
+use super::generated_content::Side;
 use crate::javascript::regexp::in_categories;
 use crate::text_graphemes;
 use std::ops::Range;
@@ -30,7 +31,17 @@ pub(super) type AskedLetter = (usize, [Vec<(usize, (u16, u16, u16))>; 3]);
 
 /// The name of such a part right behind that of the letter in a selector.
 /// https://www.w3.org/TR/css-pseudo-4/#selectordef-first-letter-prefix
-pub(super) fn part_at(source: &str, mut at: usize) -> Option<(SelectorTarget, usize)> {
+pub(super) fn part_at(source: &str, at: usize) -> Option<(SelectorTarget, usize)> {
+    let (name, end) = element_at(source, at)?;
+    let target = if name.eq_ignore_ascii_case("prefix") { SelectorTarget::Prefix } else if name.eq_ignore_ascii_case("suffix") { SelectorTarget::Suffix } else { return None };
+    Some((target, end))
+}
+
+/// The end of `::marker` right behind the name of a box that is an item.
+pub(super) fn marker_at(source: &str, at: usize) -> Option<usize> { element_at(source, at).filter(|(name, _)| name.eq_ignore_ascii_case("marker")).map(|(_, end)| end) }
+
+/// The name behind two colons at a place, and where it ends.
+fn element_at(source: &str, mut at: usize) -> Option<(std::borrow::Cow<'_, str>, usize)> {
     let bytes = source.as_bytes();
     selector_comments::skip(bytes, &mut at);
     for _ in 0..2 {
@@ -38,9 +49,7 @@ pub(super) fn part_at(source: &str, mut at: usize) -> Option<(SelectorTarget, us
         at += 1;
         selector_comments::skip(bytes, &mut at);
     }
-    let (name, end) = syntax::name_at(source, at)?;
-    let target = if name.eq_ignore_ascii_case("prefix") { SelectorTarget::Prefix } else if name.eq_ignore_ascii_case("suffix") { SelectorTarget::Suffix } else { return None };
-    Some((target, end))
+    syntax::name_at(source, at)
 }
 
 /// The rules that match the first letter or the first line of a block.
@@ -137,6 +146,8 @@ fn find(doc: &Document, styles: &[Arc<Style>], block: usize) -> Option<(usize, [
                 // What floats or has a place of its own is not in the line.
                 if style.display == Display::None { continue; }
                 if style.display != Display::Contents && (style.float != FloatSide::None || matches!(style.position, Position::Absolute | Position::Fixed)) { continue; }
+                // The marker before the text is not its first letter.
+                if tag == generated_content::MARKER { continue; }
                 if stands_alone(doc, node, tag) { return None; }
                 if style.display.block_level() {
                     if !holds_lines(doc, styles, node) { return None; }
@@ -163,6 +174,26 @@ fn applies(name: &str) -> bool {
 /// https://www.w3.org/TR/2024/WD-css-inline-3-20241218/#initial-letter-box
 fn sizes(name: &str) -> bool {
     name == "box-sizing" || matches!(name.strip_prefix("min-").or_else(|| name.strip_prefix("max-")).unwrap_or(name), "width" | "height" | "inline-size" | "block-size")
+}
+
+/// Whether a property has an effect on a marker or on its text.
+/// https://www.w3.org/TR/css-lists-3/#marker-properties
+fn applies_to_marker(name: &str) -> bool {
+    name.starts_with("--") || ["font", "white-space", "text-wrap", "text-emphasis", "text-underline"].iter().any(|start| name.starts_with(start))
+        || matches!(name, "content" | "direction" | "unicode-bidi" | "text-combine-upright" | "text-orientation" | "all" | "color" | "quotes" | "visibility" | "line-height"
+            | "letter-spacing" | "word-spacing" | "text-transform" | "text-shadow" | "text-decoration-skip-ink" | "dominant-baseline"
+            | "line-break" | "word-break" | "overflow-wrap" | "word-wrap" | "hyphens" | "tab-size")
+}
+
+/// What the style sheet of the browser says about all markers.
+/// https://www.w3.org/TR/css-lists-3/#marker-properties
+pub(crate) fn marker_defaults(style: &mut Style) {
+    style.direction_scope = DirectionScope::Isolate;
+    style.white_space = WhiteSpace::Pre;
+    (style.math.auto, style.math.transform) = (false, Default::default());
+    font_settings::apply(&mut style.font_settings, None, "font-variant-numeric", "tabular-nums");
+    // The indentation of the first line of the item is not one of the marker.
+    style.text_indent = TextIndent::default();
 }
 
 fn applies_to_letter(name: &str) -> bool { applies(name) || sizes(name) }
@@ -233,8 +264,15 @@ impl Sources<'_, '_> {
     }
 
     /// The style of a box before or behind the content of an element.
-    pub(super) fn box_style(&self, asked: &Asked, after: bool, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
-        let mut style = self.style(asked, parent, budget, |_| true, Some(after));
+    pub(super) fn box_style(&self, asked: &Asked, side: Side, parent: &Arc<Style>, budget: &mut custom_properties::Budget) -> Style {
+        if side.is_marker() {
+            let mut style = self.style(asked, parent, budget, applies_to_marker, Some(side));
+            generated_content::computed(&mut style, parent, parent.language);
+            // One outside stands beside its item and is not in the line.
+            (style.display, style.float) = if parent.marker_inside() { (Display::Inline, FloatSide::None) } else { (Display::Block, FloatSide::Left) };
+            return style;
+        }
+        let mut style = self.style(asked, parent, budget, |_| true, Some(side));
         let around = self.parents[asked.block].map_or(parent.language, |around| self.styles[around].language);
         generated_content::computed(&mut style, parent, around);
         display::settle(&mut style, self.doc, asked.block, parent, false);
@@ -245,7 +283,7 @@ impl Sources<'_, '_> {
     /// The style of a part of an element in a box with the style `parent`.
     /// Boxes before and behind the content, which `side` tells apart, take
     /// every property.
-    fn style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget, applies: fn(&str) -> bool, side: Option<bool>) -> Style {
+    fn style(&self, asked: &Asked, parent: &Arc<Style>, budget: &mut custom_properties::Budget, applies: fn(&str) -> bool, side: Option<Side>) -> Style {
         let mut entries: Vec<defaulting::Entry<'_>> = asked.rules.iter().flat_map(|&(rule, specificity)| self.rules[rule].declarations.iter().enumerate()
             .filter(|(_, declaration)| applies(&declaration.name))
             .map(move |(at, declaration)| ((declaration.important, false, specificity, rule, at), declaration))).collect();
@@ -259,8 +297,9 @@ impl Sources<'_, '_> {
             else { custom_properties::Variables::cascade(given, entries.iter().map(|(_, declaration)| *declaration), budget) };
         let mut style = Style::inherited(parent);
         (style.root_font_size, style.spacing_rtl, style.writing) = (parent.root_font_size, parent.spacing_rtl, parent.writing);
-        if let Some(after) = side {
-            style.content = generated_content::default(self.doc, asked.block, after);
+        if let Some(side) = side {
+            style.content = generated_content::default(self.doc, asked.block, side);
+            if side.is_marker() { marker_defaults(&mut style); }
             let directions = if resets { defaulting::left(self.rules, &entries, "direction", &[]) } else { entries.iter().filter(|(_, declaration)| declaration.name == "direction").copied().collect() };
             if let Some(rtl) = directions.iter().rev().find_map(|(_, declaration)| box_spacing::direction(&declaration.value, parent.spacing_rtl, &variables, budget)) { style.spacing_rtl = rtl; }
             style.writing = Writing::cascade(parent.writing, self.rules, &entries, resets, &variables, budget);

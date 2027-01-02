@@ -73,6 +73,9 @@ const PROPERTIES: &[(&str, &[&str], &[&str])] = &[
     ("transform", &["translate(1px)", "translate(1px, 2%) translateX(3px)"], &["translate()", "translate(1px,2px,3px)", "rotate(3)", "none none", "scale(1px)", "matrix(1,2,3)", "translate(1px 2px)", "rotate(1deg,2deg)", "translate(1px),rotate(3deg)"]),
     ("translate", &["1px", "1px 2px"], &["1px,2px", "none 1px", "1"]),
     ("list-style", &["square", "none", "square inside url(a.png)", "inside square", "none inside"], &["inside outside", "square circle", "none none none", "none square circle"]),
+    ("list-style-image", &["url(a.png)", "url(\"A b.png\")", "src(\"a.png\")"], &["a.png", "url(a.png) none", "url(a.png) url(b.png)", "src(a.png)", "inside"]),
+    ("list-style-position", &["inside", "INSIDE"], &["inside outside", "left", "inside 1px"]),
+    ("marker-side", &["match-parent"], &["match-parent match-self", "left", "parent"]),
     ("list-style-type", &["decimal", "none", "upper-roman", "\"x\"", "armenian", "Own", "symbols('a')"], &["disc circle", "\"x\" \"y\"", "symbols()", "symbols('a' 1)"]),
     ("object-fit", &["cover", "contain", "scale-down"], &["cover contain"]),
     ("object-position", &["left", "1px 2px", "right 3px top 1px"], &["left left", "1px 2px 3px"]),
@@ -169,7 +172,7 @@ fn parts_stand_in_the_order_that_the_grammar_gives() {
     // a || b || c : one or more of them in any order.
     alike("border", &["3px solid red", "3px red solid", "solid 3px red", "solid red 3px", "red 3px solid", "red solid 3px"]);
     alike("flex-flow", &["column wrap", "wrap column"]);
-    alike("list-style", &["square inside url(a.png)", "inside url(a.png) square", "url(a.png) square inside", "square"]);
+    alike("list-style", &["square inside url(a.png)", "inside url(a.png) square", "url(a.png) square inside"]);
     alike("background", &["red url(a.png) no-repeat 1px 2px / 3px 4px", "url(a.png) 1px 2px / 3px 4px red no-repeat", "no-repeat red 1px 2px/3px 4px url(a.png)"]);
     alike("font", &["italic small-caps bold 12px a", "bold italic small-caps 12px a", "small-caps bold normal italic 12px a"]);
     // a && b : both of them in any order.

@@ -20,6 +20,7 @@ fn each_value_is_read_back_in_its_short_form() {
         ("table", "table"), ("block table", "table"), ("inline-table", "inline-table"), ("table inline", "inline-table"),
         ("list-item", "list-item"), ("list-item block flow", "list-item"), ("flow list-item", "list-item"), ("flow-root list-item", "flow-root list-item"),
         ("list-item block flow-root", "flow-root list-item"), ("BLOCK  Flow-Root", "flow-root"), ("math", "inline math"), ("block math", "block math"),
+        ("inline list-item", "inline list-item"), ("list-item flow inline", "inline list-item"), ("list-item inline flow-root", "inline flow-root list-item"),
         ("table-row", "table-row"), ("table-cell", "table-cell"), ("table-caption", "table-caption"), ("table-header-group", "table-header-group"),
         ("ruby", "ruby"), ("inline ruby", "ruby"), ("ruby block", "block ruby"), ("ruby-base", "ruby-base"), ("ruby-text", "ruby-text"), ("ruby-base-container", "ruby-base-container"), ("ruby-text-container", "ruby-text-container"),
     ] {
@@ -32,7 +33,7 @@ fn each_value_is_read_back_in_its_short_form() {
 
 #[test]
 fn other_words_are_no_value() {
-    for value in ["", "block inline", "flex grid", "none block", "contents flow", "flow flow-root", "list-item flex", "list-item list-item", "inline list-item",
+    for value in ["", "block inline", "flex grid", "none block", "contents flow", "flow flow-root", "list-item flex", "list-item list-item", "inline flex list-item",
         "block block", "table-row block", "inline-block flow", "run-in", "ruby flow", "block ruby-base", "ruby list-item", "math flow", "list-item math", "flow, block", "block/flow"] {
         assert!(!super::super::supports::declaration("display", value), "{value}");
         assert_eq!(computed(&format!("#x{{display:grid;display:{value}}}"), "<p id=x>"), "grid", "{value}");

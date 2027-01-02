@@ -331,6 +331,22 @@ impl Styles {
         }
     }
 
+    /// The text of the marker of an item. The triangles point to where its
+    /// lines go on, and to where its blocks do.
+    pub(crate) fn marker_of(&self, item: &Style, value: impl FnOnce() -> i32) -> Option<String> {
+        let typographic = item.writing.mode.typographic() && item.writing.orientation != TextOrientation::Sideways;
+        let sign = match (item.list_style.name(), typographic, item.spacing_rtl) {
+            (Some("disclosure-closed"), false, true) => Some('\u{25c2}'),
+            (Some("disclosure-closed"), true, false) => Some('\u{25be}'),
+            (Some("disclosure-closed"), true, true) => Some('\u{25b4}'),
+            (Some("disclosure-open"), true, _) => Some(if item.writing.mode == WritingMode::VerticalLr { '\u{25b8}' } else { '\u{25c2}' }),
+            _ => None,
+        };
+        if let Some(sign) = sign { return Some(format!("{sign} ")); }
+        let value = if item.list_style.is_fixed() { 1 } else { value() };
+        self.marker(&item.list_style, value).filter(|text| !text.is_empty())
+    }
+
     /// The text of a marker, with what the style puts around the number.
     pub(crate) fn marker(&self, style: &ListStyle, value: i32) -> Option<String> {
         if let ListStyle::None | ListStyle::Text(_) = style { return (*style != ListStyle::None).then(|| self.representation(style, value)); }

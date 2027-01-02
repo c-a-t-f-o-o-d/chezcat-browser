@@ -27,7 +27,6 @@ struct OpenBlock {
     reference: Option<i32>,
     specified_height: Option<i32>,
     drawing: Drawing,
-    marker: std::ops::Range<usize>,
     atom_start: usize,
     first_box: usize,
     first_line_completion: usize,
@@ -253,16 +252,7 @@ impl Engine<'_> {
         self.flow.floats = if geometry.own { self.floats.len() } else { previous.floats };
         self.flow.waiting = if previous.top.is_none() { previous.waiting } else { self.waiting.len() };
         if let Some(id) = self.anchor_label(index) { self.anchor(index, id, y); }
-        let marker = if style.list_item() {
-            let text = counter_style::marker(&self.layout.computed_properties, index, style);
-            text.map(|text| self.marker_runs(text, [left, left + width.max(1)], top, style))
-        } else {
-            None
-        }.unwrap_or_default();
-        if !marker.is_empty() {
-            self.wait(margins::Waiting::Marker(marker.clone()));
-            self.separate(" ");
-        }
+        if style.list_item() { self.open_marker(index, style); }
         let atom_start = self.atoms.len();
         // An earlier descendant flow must keep its first-baseline priority.
         let first_line_completion = self.line_completions;
@@ -283,7 +273,7 @@ impl Engine<'_> {
                 reference, style, vertical));
         self.flow.definite_height = specified_height;
         OpenBlock { vertical, reference, specified_height, drawing,
-            marker, atom_start, first_box: self.boxes.len(), first_line_completion, previous }
+            atom_start, first_box: self.boxes.len(), first_line_completion, previous }
     }
 
     #[inline(never)]
@@ -327,8 +317,9 @@ impl Engine<'_> {
     fn close_block(&mut self, index: usize, style: &Style, depth: usize, geometry: BlockGeometry, open: OpenBlock, formatting: Option<FormattingContext>) {
         let BlockGeometry { margin, padding, border, width, x, y, own, cleared, .. } = geometry;
         let OpenBlock { vertical, reference, specified_height, drawing,
-            marker, atom_start, first_box, first_line_completion, previous } = open;
+            atom_start, first_box, first_line_completion, previous } = open;
         self.finish_line(false, 0);
+        let marker = self.close_marker(index);
         // The lower margin meets that of the last child when neither the edges
         // nor a height of the box stand between them.
         let plain = !own && padding[2] == 0 && border[2] == 0
@@ -339,10 +330,6 @@ impl Engine<'_> {
         if !through && (!shared || self.flow.top.is_none()) { self.settle(); }
         let y = if through { self.here() } else { self.flow.top.map_or(y, |top| top - border[0] - padding[0]) };
         let top = if through { self.flow.y } else { y + border[0] + padding[0] };
-        // It belongs to the line beside a large letter and not to the letter.
-        if let Some(first) = self.atoms[atom_start..].iter().find(|atom| atom.context.is_none_or(|context| !self.initials.holds(context))) {
-            for run in marker { self.leaves.runs[run].y = first.y; }
-        }
         // A box with a flow of its own holds its floats.
         // https://www.w3.org/TR/2011/REC-CSS2-20110607/visudet.html#root-height
         let end = if own { self.flow.y.max(self.end_floats()) } else { self.flow.y };
@@ -351,6 +338,10 @@ impl Engine<'_> {
             specified_height.unwrap_or(natural_height), natural_height, style, reference, vertical);
         let outer_height =
             (border[0] + padding[0] + content_height + padding[2] + border[2]).clamp(0, MAX_HEIGHT);
+        if let Some(marker) = &marker {
+            let whole = [x, y, border[3] + padding[3] + width + padding[1] + border[1], outer_height];
+            self.place_marker(index, style, marker, [atom_start, first_line_completion], whole, std::array::from_fn(|side| border[side] + padding[side]));
+        }
         self.boxes.push(BoxKind::of(style.display), Some(index), first_box, BoxRecord {
             x,
             y,
@@ -384,7 +375,10 @@ impl Engine<'_> {
                 (self.flow.y, self.flow.floor) = (y.saturating_sub(inner.strut.sum()), i32::MIN);
             }
             if self.flow.top.is_some() { self.place_waiting(inner.waiting, y); }
-            else if let Some(id) = self.boxes.principal(index) { self.wait(margins::Waiting::Box(id)); }
+            else if let Some(id) = self.boxes.principal(index) {
+                self.wait(margins::Waiting::Box(id));
+                if let Some(marker) = marker { self.wait(margins::Waiting::Marker(marker, y)); }
+            }
         } else {
             self.flow.floor = i32::MIN;
             self.flow.top.get_or_insert(y);

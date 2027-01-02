@@ -115,8 +115,9 @@ fn every_property_takes_the_same_values_in_all_places() {
     let values = r##"var values=['"a"','"a;b!c{d}@e("',"'a' 'b'",'"<" ">" "{" "}"','"a" / "b"','attr(title) "x"','open-quote "x"','"a" x"','"a" "b" "c"','"a\nb"',
 '"a" url(b.png)','url(a.png)','url("a;b.png")','url(#a)','\\61uto','\\6eone','clip "-"','ell\\69psis','x\\;y','x\\','@x','zz-none','[a] 1px'];
 "##;
-    // Style sheets show pictures in `content`. Scripts cannot set them yet.
-    let scripts: Vec<String> = script_inline_style::PROPERTIES.iter().map(|name| format!(r#"{values}var name='{name}';if(name==='content')values=values.filter(function(value){{return !value.includes('url(');}});
+    // Style sheets show pictures in `content` and in markers. Scripts cannot
+    // set them yet.
+    let scripts: Vec<String> = script_inline_style::PROPERTIES.iter().map(|name| format!(r#"{values}var name='{name}';if(name==='content'||name==='list-style-image')values=values.filter(function(value){{return !value.includes('url(');}});
 for(var value of values){{
   t.removeAttribute('style');style.setProperty(name,value);var one=style.getPropertyValue(name)!=='';
   style.cssText=name+': '+value;var two=style.getPropertyValue(name)!=='';

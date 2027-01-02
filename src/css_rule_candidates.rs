@@ -112,7 +112,7 @@ impl RuleCandidates {
                 // Boxes before and behind an element are matched against the
                 // element itself during the cascade. If no rule gives them
                 // content, only quotations have some, which ask every rule.
-                if matches!((selector.target, filled), (SelectorTarget::Before, [false, _]) | (SelectorTarget::After, [_, false])) { continue; }
+                if matches!((selector.target, filled), (SelectorTarget::Before | SelectorTarget::BeforeMarker, [false, _]) | (SelectorTarget::After | SelectorTarget::AfterMarker, [_, false])) { continue; }
                 // A positive :is/:where in the subject still matches the host.
                 let group = selector.parts.last().and_then(|part| part.groups.first())
                     .filter(|_| selector_key(selector).is_none());

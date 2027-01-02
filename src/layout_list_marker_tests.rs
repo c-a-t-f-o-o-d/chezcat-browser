@@ -54,8 +54,8 @@ fn markers_are_texts_and_numbers_of_any_style() {
         let end = runs.iter().map(|run| run.x + run.width()).max();
         (runs.iter().map(|run| run.text.as_str()).collect::<String>(), end.map_or(0, |end| item - end))
     };
-    for (value, text, gap) in [("decimal", "2.", 8), ("hebrew", "\u{5d1}.", 8), ("cjk-decimal", "\u{4e8c}\u{3001}", 0), ("own", "<**>", 0), ("'->'", "->", 0), ("'-> '", "->", 8), ("symbols('a' 'b')", "b", 8),
-        ("disclosure-open", "\u{25be}", 8), ("none", "", 0), ("''", "", 0), ("unknown", "2.", 8)] {
+    for (value, text, gap) in [("decimal", "2.", 12), ("hebrew", "\u{5d1}.", 12), ("cjk-decimal", "\u{4e8c}\u{3001}", 0), ("own", "<**>", 0), ("'->'", "->", 0), ("'-> '", "->", 12), ("symbols('a' 'b')", "b", 12),
+        ("disclosure-open", "\u{25be}", 12), ("none", "", 0), ("''", "", 0), ("unknown", "2.", 12)] {
         assert_eq!(marker(&format!("li{{list-style-type:{value}}}"), ""), (text.into(), gap), "{value}");
         assert_eq!(marker(&format!("li{{list-style:inside;list-style:{value} outside}}"), ""), (text.into(), gap), "{value}");
     }

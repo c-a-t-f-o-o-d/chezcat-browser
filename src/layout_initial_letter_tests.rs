@@ -149,7 +149,9 @@ fn floats_go_to_the_edge_or_below_the_letter() {
 
 #[test]
 fn baselines_come_from_the_line_beside_the_letter() {
-    check(THREE, "<ol style='margin:0'><li><b>A</b>VA<li>VA</ol>", "1.@-12,0 A@32,8-82 VA@102,0 2.@-12,30 VA@102,30");
+    // The font has no digits. Those of the other one are higher, and stand on
+    // the same baseline.
+    check(THREE, "<ol style='margin:0'><li><b>A</b>VA<li>VA</ol>", "1.@-10,-3 A@32,8-82 VA@102,0 2.@-10,27 VA@102,30");
     check("b{initial-letter:3 2}td{vertical-align:baseline}", "<table cellspacing=0><tr><td><b>A</b>VA</td><td id=r>VA</td></tr></table>", "r:97,0 27x74 A@0,0-74 VA@70,22 VA@97,22");
     check("b{initial-letter:3 2}#p{display:inline-flex;align-items:baseline}", "VA<div id=p><div><b>A</b>VA</div><div>VA</div></div>VA", "p:27,0 124x74 VA@0,22 A@27,0-74 VA@97,22 VA@124,22 VA@151,22");
     check("b{initial-letter:3}#p{display:inline-block}", "VA<div id=p><b>A</b>VA</div>VA", "p:27,0 97x82 VA@0,0 A@27,8-82 VA@97,0 VA@124,0");

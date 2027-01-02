@@ -138,7 +138,7 @@ fn empty_subtree_strut_phantom_and_horizontal_edge_activation(){
 }
 #[test]
 fn empty_subtree_strut_real_hidden_and_atomic_children_do_not_prove_empty(){
- for child in ["<i style='line-height:10px'>q</i>","<i style='display:none'></i>","<i style='display:inline-block;line-height:10px'></i>","<i hidden=until-found style='line-height:10px'>q</i>","<i hidden=until-found style='line-height:10px'></i>","<details style='display:inline;line-height:10px'><summary style='line-height:10px'></summary>q</details>"] {
+ for child in ["<i style='line-height:10px'>q</i>","<i style='display:none'></i>","<i style='display:inline-block;line-height:10px'></i>","<i hidden=until-found style='line-height:10px'>q</i>","<i hidden=until-found style='line-height:10px'></i>","<details style='display:inline;line-height:10px'><summary style='line-height:10px;list-style:none'></summary>q</details>"] {
   let(d,p)=empty_leaf_page(&format!("<div id=box><span id=leaf><em style='line-height:10px'></em>{child}</span>a</div>"),"",1.0,&Book::empty());assert_eq!(empty_leaf_height(&d,&p,"box"),if child=="<i style='line-height:10px'>q</i>" || child.contains("display:inline-block"){80}else{20},"{child}");
  }
 }

@@ -96,10 +96,11 @@ impl<'a> PseudoTree<'a> {
         let (mut added, mut opacities) = (Vec::new(), Vec::new());
         // These keep their own numbers in the finished layout.
         let (mut numbers, mut boxes) = (Vec::new(), Vec::new());
-        css::generated_content::insert(&mut nodes, generated, |made, part| {
+        let (mut pictured, mut absent) = (false, Vec::new());
+        css::generated_content::insert(&mut nodes, generated, |made, _, part| {
             let own = styles.len();
             let part = part.map(|at| (at, &made.parts[at]));
-            let number = css::generated_content::Generated::picture(made.element, made.after, part.map(|part| part.0));
+            let number = css::generated_content::Generated::picture(made.element, made.side, part.map(|part| part.0));
             numbers.push(number);
             boxes.push(own - part.map_or(0, |part| part.0 + 1));
             added.push((own, made.element));
@@ -107,13 +108,19 @@ impl<'a> PseudoTree<'a> {
             if matches!(part, Some((_, css::generated_content::Part::Picture(_)))) {
                 // A picture that is not there yet, or never comes, is no box.
                 match sizes.get(&number).copied() {
-                    Some(size) => { sizes.to_mut().insert(own, size); }
+                    Some(size) => { sizes.to_mut().insert(own, size); pictured = true; }
                     None => Arc::make_mut(&mut style).display = Display::None,
                 }
+            }
+            if part.is_none() { pictured = false; }
+            if part.is_some_and(|(at, _)| at + 1 == made.parts.len()) {
+                // A marker shows its picture or a text.
+                absent.extend(made.left_out(pictured).map(|at| own + at + 1 - made.parts.len()));
             }
             styles.push(style);
             opacities.push(part.is_none().then_some(made.style.opacity));
         });
+        for node in absent { if matches!(nodes[node].kind, NodeKind::Text(_)) { nodes[node] = text_node(String::new()); } }
         for letter in letters {
             let parent = if letter.text < count { doc.nodes.parent(letter.text) } else { boxes.get(letter.text - count).copied() };
             let (Some(holder), Some(NodeKind::Text(text) | NodeKind::Cdata(text))) = (parent, nodes.get(letter.text).map(|node| &node.kind)) else { continue };
@@ -229,7 +236,10 @@ impl<'a> PseudoTree<'a> {
             let halves = std::mem::take(&mut round.halves);
             if halves.iter().any(|half| self.ruby.division(half.0).is_some()) { round.divide_ruby(ruby.get_or_insert_with(|| (*self.ruby).clone()), &halves)?; }
             if let Some(cut) = cut.filter(|cut| cut.at > 0) { round.marks.insert(cut.node, Mark::Ends(at)); }
-            let left = std::mem::take(&mut round.nodes[line.holder].children);
+            let mut left = std::mem::take(&mut round.nodes[line.holder].children);
+            // A marker beside the block is not in its line.
+            let beside = left.first().is_some_and(|&first| css::generated_content::is_marker(&round.nodes[first]) && round.styles[first].float != css::FloatSide::None);
+            let marker = beside.then(|| left.remove(0));
             // What is on the line has the style that it has there.
             let mut steps = left.clone();
             while let Some(node) = steps.pop() {
@@ -245,6 +255,7 @@ impl<'a> PseudoTree<'a> {
                 inside = vec![node];
             }
             inside.extend(right);
+            inside.splice(0..0, marker);
             round.nodes[line.holder].children = inside;
             round.marks.insert(line.holder, Mark::Holder(at));
         }
