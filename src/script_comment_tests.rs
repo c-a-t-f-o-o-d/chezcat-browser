@@ -166,7 +166,7 @@ fn comment_data_nullable_setters_and_readonly_length_preserve_comment_kind() {
     let (doc,_,_)=fixture("<html><head></head><body></body></html>",r#"
 var c=document.createComment(''),calls=0;
 c.data={toString:function(){calls++;return '雪🙂';}};if(calls!==1||c.data!=='雪🙂'||c.length!==3||c.nodeType!==8)throw 'data conversion and units';
-c.data=null;if(c.data!=='null')throw 'ordinary DOMString null';c.data=undefined;if(c.data!=='undefined')throw 'ordinary DOMString undefined';
+c.data=null;if(c.data!=='')throw 'empty data for null';c.data=undefined;if(c.data!=='undefined')throw 'ordinary DOMString undefined';
 c.nodeValue=null;if(c.data!=='')throw 'nullable nodeValue null';c.nodeValue=undefined;if(c.data!=='')throw 'nullable nodeValue undefined';
 c.textContent=null;if(c.data!=='')throw 'nullable textContent null';c.textContent=undefined;if(c.data!=='')throw 'nullable textContent undefined';
 c.nodeValue={toString:function(){calls++;return 'payload';}};if(calls!==2||c.textContent!=='payload')throw 'nodeValue object conversion';

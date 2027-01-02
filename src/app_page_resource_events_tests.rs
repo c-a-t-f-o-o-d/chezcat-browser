@@ -775,7 +775,8 @@ fn a_style_sheet_that_leaves_the_head_or_a_stop_shows_the_page() {
         both(|app| {
             let site = Site::new(&[("/page", &page), ("/held.css", "")]);
             site.open(app, "/page");
-            wait(app, "the document", |app| app.document.title == "1" && site.seen("/held.css"));
+            // A removal can come before the first look at the page.
+            wait(app, "the document", |app| site.seen("/held.css") && (app.document.title == "1" || !stop && app.document.title == "1 load"));
             if stop { assert!(!shows(app, BOX)); app.stop_loading(); }
             wait(app, if stop { "the picture after the stop" } else { "the picture after the removal" }, |app| shows(app, BOX));
         });

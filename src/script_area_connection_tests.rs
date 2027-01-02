@@ -32,8 +32,8 @@ fn area_connection_active_handler_and_foreign_namespace_refuse_without_owner_or_
 var target=document.getElementById('map'),areas=target.areas,first=areas[0],owner=new Document(),source=owner.createElementNS('http://www.w3.org/1999/xhtml','area');source.alt='held';var stop=owner.createElementNS('http://www.w3.org/1999/xhtml','iframe');source.appendChild(stop);source.setAttribute('is','x-area');var attr=source.getAttributeNode('alt'),watch=new MutationObserver(function(){});watch.observe(target,{childList:true});
 var caught=false;try{target.appendChild(source);}catch(e){caught=e instanceof DOMException&&e.name==='NotSupportedError';}
 if(!caught||source.ownerDocument!==owner||source.parentNode!==null||source.getAttributeNode('alt')!==attr||attr.ownerDocument!==owner||areas.length!==1||areas[0]!==first||watch.takeRecords().length)throw 'active area source cannot connect';
-var foreign=owner.createElementNS('urn:area','area');caught=false;try{target.appendChild(foreign);}catch(e){caught=e instanceof DOMException&&e.name==='NotSupportedError';}
-if(!caught||foreign.ownerDocument!==owner||foreign.parentNode!==null||areas.length!==1||watch.takeRecords().length)throw 'foreign area cannot activate';
+var foreign=owner.createElementNS('urn:area','area');target.appendChild(foreign);
+if(foreign.ownerDocument!==document||foreign.parentNode!==target||foreign.namespaceURI!=='urn:area'||areas.length!==1||areas[0]!==first||watch.takeRecords().length!==1)throw 'foreign area is no area of the map';target.removeChild(foreign);watch.takeRecords();
 source.removeChild(stop);target.appendChild(source);if(source.getAttribute('is')!=='x-area'||source.ownerDocument!==document||attr.ownerDocument!==document||areas[1]!==source||watch.takeRecords().length!==1)throw 'actual safe recovery';
 "#);assert!(!p.has_navigation_request());assert!(p.take_dynamic_scripts().is_empty()&&p.take_dynamic_stylesheets().is_empty());assert!(!p.state.images.has_changes());
 }

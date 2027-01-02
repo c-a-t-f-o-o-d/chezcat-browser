@@ -1584,12 +1584,9 @@ var p=document.getElementById('p');p.appendChild(document.createTextNode('left')
     bridge.doc.nodes[t].children.push(empty);
     bridge.state.detached_nodes.remove(&empty);
     bridge.state.dirty=true;
-    let error=bridge.normalize_node(DOCUMENT).unwrap_err();
-    assert!(error.contains("native control contents or inert resource"),"{error}");
-    assert_eq!(bridge.doc.nodes[p].children,original);
-    assert_eq!(bridge.doc.nodes[t].children.len(),2);
-    bridge.doc.nodes[t].children.pop();bridge.state.detached_nodes.insert(empty);bridge.state.dirty=true;
-    bridge.normalize_node(node_handle(p)).unwrap();
+    // The text of a button joins like any other.
+    bridge.normalize_node(DOCUMENT).unwrap();
+    assert_eq!(bridge.doc.nodes[t].children.len(),1);
     assert_eq!(bridge.doc.nodes[p].children,[original[0]]);
     assert!(matches!(&bridge.doc.nodes[original[0]].kind,NodeKind::Text(text) if text=="leftright"));
     assert!(matches!(&bridge.doc.nodes[original[1]].kind,NodeKind::Text(text) if text=="right"));
@@ -1915,7 +1912,7 @@ fn class_list_put_forwards_conversion_is_limited_to_known_html_and_svg_elements(
     let Value::Host(unknown) = bridge.call(DOCUMENT,"createElementNS",&[Value::String("urn:unknown".into()),Value::String("x".into())]).unwrap() else {unreachable!()};
     assert!(bridge.string_setter(node_handle(html),"classList"));
     assert!(bridge.string_setter(node_handle(foreign),"classList"));
-    assert!(!bridge.string_setter(unknown,"classList"));
+    assert!(bridge.string_setter(unknown,"classList"));
     assert!(!bridge.string_setter(DOCUMENT,"classList"));
     let text = bridge.call(DOCUMENT,"createTextNode",&[Value::String("text".into())]).unwrap();
     let Value::Host(text) = text else {unreachable!()};
@@ -2677,7 +2674,7 @@ var drawn=document.getElementById('foreign');if(drawn.tabIndex!==-1||!('tabIndex
     for handle in invalid {
         for property in ["tabIndex", "offsetLeft", "offsetTop"] {
             // SVG elements have no offsets. Their tab order comes from the prototype.
-            if handle == node_handle(foreign) && property == "tabIndex" {
+            if handle == node_handle(foreign) {
                 assert!(matches!(bridge.get(handle, property), Ok(Value::Undefined)));
                 continue;
             }

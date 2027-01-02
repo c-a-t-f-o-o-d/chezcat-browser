@@ -6,7 +6,7 @@ use output::RequestMarkup;
 
 #[path = "script_markup_output.rs"]
 mod output;
-pub(super) use output::Markup;
+pub(super) use output::{Markup, TagName};
 pub(super) const REQUEST_TEMPLATE_UNAVAILABLE: &str =
     "HTML request serialization of template contents is unavailable.";
 pub(super) const REQUEST_SVG_UNAVAILABLE: &str =
@@ -123,9 +123,9 @@ impl Bridge<'_> {
                 NodeKind::ProcessingInstruction { target, data } => out.processing_instruction(self.state, target, data)?,
                 NodeKind::Element { tag, attrs, expanded_name, .. } => {
                     if !matches!(item.namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg|crate::html::Namespace::Other) { return Err("HTML serialization of unsupported foreign content is not implemented.".into()); }
-                    let local = crate::html::element_names::local(item.namespace, tag, expanded_name)?;
-                    if end { out.close_tag(self.state, local)?; continue; }
-                    out.open_tag(self.state, local, attrs)?;
+                    let name = TagName::of(item.namespace, tag, expanded_name)?;
+                    if end { out.close_tag(self.state, name)?; continue; }
+                    out.open_tag(self.state, name, attrs)?;
                     if item.namespace==crate::html::Namespace::Html && tag=="template" {
                         if matches!(out, Markup::Request(_)) {
                             return Err(REQUEST_TEMPLATE_UNAVAILABLE.into());
@@ -133,7 +133,7 @@ impl Bridge<'_> {
                         // Contents belong to the appropriate inert owner, not
                         // the loaded source's hidden children. Share total output.
                         self.template_html_into(node_handle(node), out)?;
-                        out.close_tag(self.state, crate::dom_string::DomStringRef::Scalar("template"))?;
+                        out.close_tag(self.state, TagName::TEMPLATE)?;
                         continue;
                     }
                     if item.namespace!=crate::html::Namespace::Html || !serializes_as_void(tag) {
@@ -177,7 +177,7 @@ impl Bridge<'_> {
             if crate::html::html_name(&self.doc.nodes[at])=="form"{in_form=true;break;}
             ancestor=self.doc.nodes.parent(at);
         }
-        Ok(crate::html::FragmentContext{name:tag(self.doc,node),namespace:self.doc.nodes[node].namespace,encoding:self.doc.attr(node,"encoding"),mode:self.doc.mode,in_form})
+        Ok(crate::html::FragmentContext{name:local_name(self.doc,node),namespace:self.doc.nodes[node].namespace,encoding:self.doc.attr(node,"encoding"),mode:self.doc.mode,in_form})
     }
 
     // Observation and native commit must predict the same actual parsed tree.
@@ -239,8 +239,8 @@ impl Bridge<'_> {
 
     fn set_inner_html_source(&mut self,node:usize,source:crate::dom_string::DomStringRef<'_>)->Result<(),String>{
         self.state.rebuild(self.doc)?;
-        if !matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[node]) {
-            return Err("innerHTML replacement requires an HTML, SVG or MathML element.".into());
+        if !self.doc.nodes[node].namespace.is_known() {
+            return Err("innerHTML replacement requires an element of a known namespace.".into());
         }
         let mut xml=if self.doc.kind==crate::html::DocumentKind::Xml{Some(self.parse_page_xml(node,source)?)}else{None};
         if self.takes_markup_as_text(node){
@@ -316,16 +316,18 @@ impl Bridge<'_> {
                 let href = match &item.kind { NodeKind::Element {href, ..} => href.as_ref().map_or(0, String::len), _ => 0 };
                 bytes = bytes.checked_add(name.len()).and_then(|bytes| bytes.checked_add(href)).ok_or("HTML fragment retained size overflow.")?;
                 let foreign = svg_dom::foreign_data(item);
+                // What the element does goes by its name only in HTML.
                 let style = crate::html::resource_name(item) == "style";
-                if item.namespace != crate::html::Namespace::Html && !foreign && !style
+                let name = crate::html::resource_name(item);
+                if item.namespace != crate::html::Namespace::Html && !foreign
                     || forms::kind(&staged, local).is_some() && name != "select" && name != "button" && !forms::fragment_text_input(&staged, local) && !forms::fragment_checkbox_input(&staged, local) && forms::textarea_content(&staged, local).is_none()
                     || name == "link" && !script_stylesheets::bare_fragment_link(&staged, local)
                     || name == "template" && (connected || self.doc.kind != crate::html::DocumentKind::Html
                         || staged.nodes.ancestors(local).any(|at| crate::html::html_name(&staged.nodes[at]) == "form"))
-                    || matches!(name.as_str(), "meta" | "iframe" | "audio" | "video") {
+                    || matches!(name, "meta" | "iframe" | "audio" | "video") {
                     return Err("HTML fragment replacement of native controls/forms or unsupported resources is not implemented.".into());
                 }
-                if (style || matches!(name.as_str(), "script" | "img" | "input" | "button" | "select" | "textarea" | "link"))
+                if (style || matches!(name, "script" | "img" | "input" | "button" | "select" | "textarea" | "link"))
                     && parked.get(local - 1) == Some(&true) {
                     return Err("Active resources and controls in template fragments are not supported.".into());
                 }
@@ -347,7 +349,7 @@ impl Bridge<'_> {
                     if !connected {
                         if staged.attr(local, "src").is_some() || staged.attr(local, "srcset").is_some() { undecided.push(base + local - 1); }
                     } else if staged.attr(local, "srcset").is_some_and(crate::image_selection::has_srcset_tokens)
-                        || staged.nodes.parent(local).is_some_and(|parent| matches!(&staged.nodes[parent].kind, NodeKind::Element { tag, .. } if tag == "picture")
+                        || staged.nodes.parent(local).is_some_and(|parent| crate::html::html_name(&staged.nodes[parent]) == "picture"
                             || parent == 0 && tag(self.doc, node) == "picture") {
                         undecided.push(base + local - 1);
                     } else {

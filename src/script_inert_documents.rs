@@ -613,16 +613,15 @@ impl Bridge<'_> {
         for slot in 0..count {
             let handle=if single{source}else{self.inert_children(source).unwrap()[slot]};
             roots.push(node_index(handle).ok_or("Inert fragment root has no reserved document slot.")?);
-            pending.push((handle, parent));
+            pending.push(handle);
         }
         let mut plan = Vec::new();
         let mut indices = Vec::new();
         let mut stylesheets = Vec::new();
         let mut retained = 0usize;
         let mut released = 0usize;
-        while let Some((handle, parent)) = pending.pop() {
-            self.validate_svg_edge(node_handle(parent),handle)?;
-            self.state.work(1)?;
+        while let Some(handle) = pending.pop() {
+            self.state.work(2)?;
             let (inert, source, index) = self.parked_template_source(handle)
                 .ok_or("Inert fragment contains unsupported active markup.")?;
             if inert.owner!=source_owner{return Err("Inert insertion source ownership is inconsistent.".into());}
@@ -671,7 +670,7 @@ impl Bridge<'_> {
             for &child in &inert.children {
                 let slot = node_index(child).ok_or("Inert fragment contains unsupported active markup.")?;
                 node_children.push(slot);
-                pending.push((child, index));
+                pending.push(child);
             }
             let namespace=raw.namespace;
             let kind=if loaded {Rc::try_unwrap(raw).map_err(|_|"Private loaded promotion source unexpectedly shared.")?.kind}else{script_clone_node::copy_node_kind(&raw.kind)?};
@@ -1086,9 +1085,9 @@ impl Bridge<'_> {
                         if !matches!(node.namespace, Namespace::Html | Namespace::Svg | Namespace::Other) {
                             return Err("Serialization of foreign elements without a known namespace is unavailable.".into());
                         }
-                        let local = crate::html::element_names::local(node.namespace, tag, expanded_name)?;
-                        if end { output.close_tag(self.state, local)?; continue; }
-                        if !inside { output.open_tag(self.state, local, attrs)?; }
+                        let name = script_inner_html::TagName::of(node.namespace, tag, expanded_name)?;
+                        if end { output.close_tag(self.state, name)?; continue; }
+                        if !inside { output.open_tag(self.state, name, attrs)?; }
                         let html = node.namespace == Namespace::Html;
                         if html && serializes_as_void(tag) { continue; }
                         // Scripts do not run in these documents, so the text of
@@ -1722,16 +1721,12 @@ impl Bridge<'_> {
                     _ => None,
                 };
                 if namespace==Some("http://www.w3.org/2000/svg")&&!name.contains(':'){
-                    if args.get(2).is_some_and(|v|!matches!(v,Value::Null|Value::Undefined)){return Err("Inert SVG creation options are unavailable.".into());}
                     if !crate::html::svg_dom_name(&name){return Err("Inert SVG creation requires a supported passive shape/container.".into());}
                     return self.create_inert_svg(owner,name);
                 }
                 if namespace != Some(HTML_NAMESPACE) || name.contains(':') {
                     return Err("Inert createElementNS requires the HTML namespace and a null prefix.".into());
                 }
-            }
-            if args.get(1 + usize::from(namespace_aware)).is_some_and(|v| !matches!(v, Value::Null | Value::Undefined)) {
-                return Err("Inert element creation options are unavailable.".into());
             }
             if namespace_aware && !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')) {
                 return Err("Inert element name is outside the supported spelling subset.".into());
@@ -2021,7 +2016,7 @@ fn template_node_can_promote(node: &Node) -> bool {
 fn template_node_can_park(node: &Node) -> bool {
     match &node.kind {
         NodeKind::Text(_) | NodeKind::Cdata(_) | NodeKind::Comment(_) | NodeKind::ProcessingInstruction{..} => true,
-        NodeKind::Element { .. } if node.namespace != crate::html::Namespace::Html => svg_dom::foreign_data(node),
+        NodeKind::Element { .. } if node.namespace != crate::html::Namespace::Html => svg_dom::movable_foreign(node),
         NodeKind::Element { tag, .. } => {
             node.namespace == crate::html::Namespace::Html
                 && (matches!(tag.as_str(),"area"|"base"|"param"|"datalist"|"optgroup"|"style") || script_clone_node::ordinary_clone_element(tag)

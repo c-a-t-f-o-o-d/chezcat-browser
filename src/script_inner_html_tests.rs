@@ -19,12 +19,10 @@ var icon=mount.firstChild,shape=icon.firstChild;
 if(icon.namespaceURI!=='http://www.w3.org/2000/svg'||shape.namespaceURI!==icon.namespaceURI||icon.localName!=='svg'||shape.localName!=='path'||shape.getAttribute('d')!=='M0 0 L10 10'||old.parentNode!==null)throw 'passive SVG fragment';
 "##);
     assert_eq!(outcome.errors, 0, "{}", page.report());
-    let before = format!("{:?}", doc.nodes);
     page.begin_job();
-    let refused = page.console_eval(&mut doc, &mut forms,
-        "document.getElementById('mount').innerHTML='<svg><path><script></script></path></svg>';" );
-    assert_eq!(refused.errors, 1, "{}", page.report());
-    assert_eq!(format!("{:?}", doc.nodes), before);
+    let stored = page.console_eval(&mut doc, &mut forms,
+        "document.getElementById('mount').innerHTML='<svg><path><script>window.ran=1</script></path></svg>';if(window.ran!==undefined||mount.querySelector('script').namespaceURI!=='http://www.w3.org/2000/svg')throw 'script of written markup';");
+    assert_eq!(stored.errors, 0, "{}", page.report());
 }
 
 #[test]
@@ -296,7 +294,7 @@ var root=document.getElementById('root');
     let root=(0..doc.nodes.len()).find(|&node|doc.attr(node,"id")==Some("root")).unwrap();
     let children=doc.nodes[root].children.clone();
     let large="<br>".repeat(20_000);
-    for source in ["<b>x</b><template>x</template>","<svg><script></script></svg>",&large] {
+    for source in ["<b>x</b><template>x</template>",&large] {
         let nodes=doc.nodes.len();
         assert!(Bridge{doc:&mut doc,forms:&mut forms,state:&mut page.state}.set_inner_html(root,source).is_err(),"{source}");
         assert_eq!((doc.nodes.len(),&doc.nodes[root].children),(nodes,&children),"{source}");

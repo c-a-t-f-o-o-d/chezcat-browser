@@ -63,8 +63,8 @@ impl Bridge<'_> {
             self.caption_owner_at(Some(parent))?
         } else { None };
         self.checked_replacement_ancestors(parent, passive_text_roots, caption_owner)?;
-        if parent != 0 && !matches!(self.doc.nodes[parent].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) && !crate::html::is_mathml(&self.doc.nodes[parent]) && !self.fragment_receiver(node_handle(parent)) {
-            return Err("Fragment insertion requires a known HTML, SVG or fragment container; no tree was changed.".into());
+        if parent != 0 && !self.doc.nodes[parent].namespace.is_known() && !self.fragment_receiver(node_handle(parent)) {
+            return Err("Fragment insertion requires a container of a known namespace; no tree was changed.".into());
         }
         if matches!(tag(self.doc,parent),"link"|"iframe") {
             return Err("Fragment insertion into resource or native-control interiors is not implemented; no tree was changed.".into());
@@ -156,7 +156,7 @@ impl Bridge<'_> {
         let mut overrides=Vec::new();overrides.try_reserve(roots.len()+old_roots.len()).map_err(|_|"Fragment owner projection reservation failed.")?;
         for &root in &old_roots {overrides.push((root,None));}
         for &root in &roots {overrides.push((root,Some(parent)));}
-        for &root in &roots{self.validate_svg_edge(node_handle(parent),node_handle(root))?;}
+        self.state.work(roots.len())?;
         let connected=self.doc.nodes.connected(parent);
         if incoming.iter().any(|&node|tag(self.doc,node)=="style"){self.validate_style_destination(parent)?;}
         let link_plans = self.prepare_fragment_links(&links)?;

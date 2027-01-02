@@ -382,7 +382,6 @@ fn textarea_fragment_native_interiors_associations_and_contexts_remain_guarded()
     let before = Snapshot::capture(&doc, &forms, &page);
     for source in [
         "area.innerHTML='\\udfff\\ud800new default';",
-        "document.getElementById('foreign').innerHTML='<textarea>text</textarea>';",
     ] {
         let result = page.console_eval(&mut doc, &mut forms, source);
         assert_eq!(result.errors, 1, "{source}\n{}", page.report());

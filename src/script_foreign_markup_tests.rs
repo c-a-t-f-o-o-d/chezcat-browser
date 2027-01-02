@@ -78,23 +78,27 @@ x.removeAttribute('mathvariant');if(x.hasAttribute('mathvariant'))throw 'removed
 }
 
 #[test]
-fn active_foreign_content_is_still_refused_without_changing_the_page() {
-    for source in [
-        "<svg><script>window.ran=1</script></svg>",
-        "<svg><iframe src='/f'></iframe></svg>",
-        "<math><script>window.ran=1</script></math>",
-        "<math><mtext><iframe src='/f'></iframe></mtext></math>",
+fn foreign_markup_with_names_of_html_starts_nothing() {
+    for (source, scripts) in [
+        ("<svg><script>window.ran=1</script></svg>", true),
+        ("<svg><iframe src=\"/f\"></iframe></svg>", false),
+        ("<math><script>window.ran=1</script></math>", false),
+        ("<math><mi><iframe src='/f'></iframe></mi></math>", true),
     ] {
-        for way in [
+        for (at, way) in [
             "host.innerHTML=SOURCE;",
-            "var r=document.createRange();r.selectNodeContents(host);host.appendChild(r.createContextualFragment(SOURCE));",
-            "var m=document.createElement('template');m.innerHTML=SOURCE;host.appendChild(document.importNode(m.content,true));",
-            "var m=document.createElement('template');m.innerHTML=SOURCE;host.appendChild(m.content);",
-        ] {
+            "var r=document.createRange();r.selectNodeContents(host);host.replaceChildren(r.createContextualFragment(SOURCE));",
+            "var m=document.createElement('template');m.innerHTML=SOURCE;host.replaceChildren(document.importNode(m.content,true));",
+            "var m=document.createElement('template');m.innerHTML=SOURCE;host.textContent='';host.appendChild(m.content);",
+        ].into_iter().enumerate() {
             let (mut doc, mut forms, mut page) = page("<!doctype html><body><div id=host><b>kept</b></div></body>");
             let result = page.console_eval(&mut doc, &mut forms, &format!("var host=document.getElementById('host'),SOURCE={source:?};{way}"));
-            assert_eq!(result.errors, 1, "{source}: {way}\n{}", page.report());
-            let result = page.console_eval(&mut doc, &mut forms, "if(document.getElementById('host').innerHTML!=='<b>kept</b>'||window.ran!==undefined)throw 'changed';");
+            // A frame is refused. A script of a drawing stays data in the
+            // markup of a script, and is refused from another document.
+            let refused = scripts && (at != 0 || source.contains("iframe"));
+            assert_eq!(result.errors, usize::from(refused), "{source}: {way}\n{}", page.report());
+            let kept = if refused { if at == 3 { "" } else { "<b>kept</b>" } } else { source };
+            let result = page.console_eval(&mut doc, &mut forms, &format!("if(document.getElementById('host').innerHTML!=={kept:?}||window.ran!==undefined)throw 'changed '+document.getElementById('host').innerHTML;"));
             assert_eq!(result.errors, 0, "{source}: {way}\n{}", page.report());
             assert_no_requests(&mut page, source);
         }

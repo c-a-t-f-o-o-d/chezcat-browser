@@ -56,7 +56,6 @@ impl Bridge<'_>{
         if matches!(self.state.inert_documents.node(owner).map(|node|&node.kind),Some(Kind::Document(document)) if document.content_type=="application/xhtml+xml"){return self.create_raw_local_element(owner,args);}
         let name=self.text(args.first().ok_or("createElement requires a local name.")?)?;
         if !script_attribute_names::valid_element_local_name(&name){return Err("Invalid XML document element local name.".into());}
-        if args.get(1).is_some_and(|value|!matches!(value,Value::Null|Value::Undefined)){return Err("Element creation options are not implemented; no node was created.".into());}
         let mut expanded_name=Vec::new();expanded_name.try_reserve_exact(1).map_err(|_|"Cannot reserve null element namespace record.")?;
         expanded_name.push(crate::html::ExpandedElementName{namespace:crate::html::ElementNamespaceValue::Null,prefix:None,local:None});
         self.append_inert_source_leaf(owner,None,Node{kind:NodeKind::Element{tag:name,expanded_name,id:None,href:None,attrs:Vec::new()},namespace:crate::html::Namespace::Other,children:Vec::new()},0).map(Value::Host)

@@ -46,7 +46,7 @@ fn group_update_budget_refusals_are_atomic_and_funded_retry_recovers(){
 
 #[test]
 fn group_update_foreign_options_stay_out_and_other_content_moves(){
- let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','option');");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("g.appendChild(x);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','option');");let native=snapshot(&f);p.begin_job();run(&mut d,&mut f,&mut p,"var count=options.length;g.appendChild(x);if(x.parentNode!==g||options.length!==count)throw 'foreign element is no part of the list';");assert_eq!(snapshot(&f),native);
  for (markup,operation)in [
   (SELECT.to_string(),"g.appendChild(document.createElement('optgroup'));if(options.length!==3||s.value!=='b')throw 'group in a group';"),
   (SELECT.replace(">Alpha</option>",">Alpha<!--complex--></option>"),"g.appendChild(c);if(options[2]!==c||s.value!=='b'||a.text!=='Alpha')throw 'option beside one with a comment';"),

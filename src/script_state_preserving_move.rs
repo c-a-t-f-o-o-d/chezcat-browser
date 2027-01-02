@@ -53,7 +53,7 @@ impl Bridge<'_>{
   let old=self.doc.nodes.parent(child).ok_or("Native move old parent unavailable.")?;
   self.text_child_mutation_ancestors(parent,child)?;self.text_child_mutation_ancestors(old,child)?;
   let descendants=self.checked_mutation_subtree(child,false,false)?;
-  self.validate_svg_edge(node_handle(parent),handle)?;self.validate_button_children(parent,&descendants)?;self.validate_resource_children(parent,&descendants)?;self.validate_source_parent(parent,&[child])?;
+  self.state.work(1)?;self.validate_button_children(parent,&descendants)?;self.validate_resource_children(parent,&descendants)?;self.validate_source_parent(parent,&[child])?;
   let plan=self.prepare_select_form_change(None,&[(child,Some(parent))])?;
   let available=self.state.retained_limit.saturating_sub(self.state.retained).checked_sub(plan.retained_bytes).ok_or("Native move control storage exhausted.")?;
   let(growth,bytes)=if old==parent{(None,0)}else{retained_storage::grow(&self.doc.nodes[parent].children,1,available)?};

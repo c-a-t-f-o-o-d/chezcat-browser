@@ -7,7 +7,7 @@ impl SelectView<'_> {
     fn source(&self, node: usize) -> (&Document, usize) {
         match self.fragment { Some((fragment, base)) if node >= base => (fragment, node - base + 1), _ => (self.document, node) }
     }
-    fn tag(&self, node: usize) -> &str { let (doc, node) = self.source(node); tag(doc, node) }
+    fn tag(&self, node: usize) -> &str { let (doc, node) = self.source(node); crate::html::known_name(&doc.nodes[node]) }
     fn attr(&self, node: usize, name: &str) -> Option<&str> { let (doc, node) = self.source(node); doc.attr(node, name) }
 }
 impl Bridge<'_> {
@@ -172,12 +172,12 @@ impl Bridge<'_> {
                 if index >= count { return Err("Select parent projection is invalid.".into()); }
                 if input && index != 0 {
                     let (doc, local) = view.source(index);
-                    if doc.nodes[local].namespace != crate::html::Namespace::Html
+                    if !doc.nodes[local].namespace.is_known()
                         && !(doc.nodes[local].namespace == crate::html::Namespace::None && matches!(doc.nodes[local].kind,NodeKind::DocumentFragment)) {
                         return Err(if kind == Some(Kind::Hidden) {
-                            "Hidden input connection requires known HTML ancestry; no tree was changed."
+                            "Hidden input connection requires a known ancestry; no tree was changed."
                         } else {
-                            "Native control connection requires known HTML ancestry; no tree was changed."
+                            "Native control connection requires a known ancestry; no tree was changed."
                         }.into());
                     }
                 }

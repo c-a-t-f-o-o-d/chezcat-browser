@@ -79,10 +79,9 @@ pub(super) fn method(name: &str) -> Option<&'static str> {
     }
 }
 
-/// HTML, SVG and MathML elements have the class list and the box methods.
-fn class_namespace(node: &crate::html::Node) -> bool {
-    matches!(node.namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg) || crate::html::is_mathml(node)
-}
+/// Every element has the class list and the box methods.
+/// https://dom.spec.whatwg.org/#dom-element-classlist
+fn class_namespace(node: &crate::html::Node) -> bool { node.namespace.is_known() }
 
 impl Bridge<'_> {
     pub(super) fn html_class_element(&self,node:usize)->bool {

@@ -77,9 +77,9 @@ fn form_tree_keeps_foreign_forms_guarded_and_moves_grouping_descendants() {
     {
         let (mut doc,mut forms,mut page)=fixture(SOURCE);
         run(&mut doc,&mut forms,&mut page,"var blocked=document.createElementNS('urn:foreign','form');");
-        let before=format!("{:?}",doc.nodes);
-        run(&mut doc,&mut forms,&mut page,"var refused=false;try{document.getElementById('mount').appendChild(blocked);}catch(e){refused=e instanceof DOMException&&e.name==='NotSupportedError';}if(!refused||blocked.parentNode!==null||blocked.isConnected)throw 'foreign form authority refusal';");
-        assert_eq!(format!("{:?}",doc.nodes),before);
+        let forms_before=forms.controls.len();
+        run(&mut doc,&mut forms,&mut page,"document.getElementById('mount').appendChild(blocked);if(!blocked.isConnected||blocked.elements!==undefined||blocked.submit!==undefined)throw 'foreign form is data';");
+        assert_eq!(forms.controls.len(),forms_before);
     }
     for tag_name in ["object","fieldset","legend"] {
         let (mut doc,mut forms,mut page)=fixture(&format!("<html><body><form id=whole><{tag_name} id=inside></{tag_name}></form><div id=mount></div></body></html>"));

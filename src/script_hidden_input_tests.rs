@@ -138,16 +138,16 @@ fn hidden_input_control_limit_refuses_attribute_admission_without_partial_native
 }
 
 #[test]
-fn hidden_input_html_parent_succeeds_and_foreign_parent_refusal_is_atomic() {
+fn hidden_input_keeps_its_value_under_html_and_foreign_parents() {
     let (mut doc,mut forms,mut page,outcome)=run("var input=document.createElement('input');input.type='hidden';input.id='new';input.name='D';input.value='retained';document.getElementById('host').appendChild(input);if(input.form!==document.getElementById('f'))throw 'HTML owner';");
     assert_eq!(outcome.errors,0,"{}",page.report());
     let input=id(&doc,"new");let host=id(&doc,"host");let foreign=id(&doc,"foreign");
     assert_ne!(doc.nodes[foreign].namespace,crate::html::Namespace::Html,"Original foreign parser provenance must be retained");
-    let original_html=doc.nodes[host].children.clone();let original_foreign=doc.nodes[foreign].children.clone();
     let outcome=page.console_eval(&mut doc,&mut forms,"document.getElementById('foreign').appendChild(input);");
-    assert_ne!(outcome.errors,0,"Native hidden form state must not cross an unimplemented foreign ancestry boundary");
-    assert_eq!(doc.nodes[host].children,original_html);assert_eq!(doc.nodes[foreign].children,original_foreign);
-    assert_eq!(forms.controls[&input].owner,Some(id(&doc,"f")));
+    assert_eq!(outcome.errors,0,"{}",page.report());
+    assert!(!doc.nodes[host].children.contains(&input));assert!(doc.nodes[foreign].children.contains(&input));
+    let form=doc.nodes.ancestors(foreign).find(|&node|tag(&doc,node)=="form");
+    assert_eq!(forms.controls[&input].owner,form);
     assert_eq!(forms.controls[&input].value.text(),"retained");
 }
 

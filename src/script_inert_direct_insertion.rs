@@ -25,7 +25,6 @@ impl Bridge<'_>{
    visited=visited.checked_add(1).filter(|&count|count<=maximum).ok_or(("NotSupportedError","Direct insertion topology is inconsistent.".into()))?;
    let(node,raw,_)=self.parked_template_source(handle).ok_or(("NotSupportedError","Direct insertion requires an existing reserved native identity; this producer is not materialized.".into()))?;
    if handle!=source&&node.parent!=Some(parent){return Err(("NotSupportedError","Direct insertion source parent link is inconsistent.".into()));}
-   self.validate_svg_activation_edge(parent,handle).map_err(|message|("NotSupportedError",message))?;
    if node.owner!=owner{return Err(("NotSupportedError","Direct insertion source owners are inconsistent.".into()));}
    let raw=self.parsed_source(raw).ok_or(("NotSupportedError","Direct insertion source payload is unavailable.".into()))?.0;
    if !template_node_can_promote(raw){return Err(("NotSupportedError","Direct insertion requires unsupported activation capabilities or namespace provenance.".into()));}

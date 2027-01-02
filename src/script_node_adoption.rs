@@ -34,10 +34,10 @@ impl Bridge<'_>{
     let item=&self.doc.nodes[index];
     if matches!(item.namespace,crate::html::Namespace::UnknownForeign){return Err(failure("Adoption requires known namespace provenance."));}
     if self.doc.native_focus.get()==Some(index){return Err(failure("Adopting the native focused subtree requires focus lifecycle integration."));}
-    if self.forms.controls.contains_key(&index)||matches!(&item.kind,NodeKind::Element{tag,..} if matches!(tag.as_str(),"html"|"head"|"body"|"title"|"meta"|"form"|"fieldset"|"legend"|"input"|"button"|"select"|"option"|"textarea"|"img"|"iframe"|"object"|"embed"|"script"|"style"|"link"|"canvas"|"video"|"audio"|"source") || tag=="optgroup" && item.namespace!=crate::html::Namespace::Html){
+    if self.forms.controls.contains_key(&index)||matches!(crate::html::resource_name(item),"html"|"head"|"body"|"title"|"meta"|"form"|"fieldset"|"legend"|"input"|"button"|"select"|"option"|"textarea"|"img"|"iframe"|"object"|"embed"|"script"|"style"|"link"|"canvas"|"video"|"audio"|"source") {
      return Err(failure("Adopting native structural, resource or control state requires its dedicated lifecycle hooks."));
     }
-    if item.namespace==crate::html::Namespace::Svg&&!svg_dom::foreign_data(item){return Err(failure("Adopting unsupported SVG native state is unavailable."));}
+    if item.namespace==crate::html::Namespace::Svg&&!svg_dom::movable_foreign(item){return Err(failure("Adopting unsupported SVG native state is unavailable."));}
     if let Some(id)=self.doc.attr(index,"id").filter(|id|!id.is_empty()){if self.forms.controls.keys().any(|&control|self.doc.attr(control,"form")==Some(id)){return Err(failure("Adopting an id used by a native form association requires form ownership integration."));}}
     let actual=self.doc.nodes.parent(index).map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});if actual!=expected{return Err(failure("Native adoption parent changed."));}
     self.doc.dom_children(index).len()
@@ -63,7 +63,7 @@ impl Bridge<'_>{
  }
  fn validate_adopted_tree(&self,document:u32,source:u32)->Result<(),(&'static str,String)>{
   let(native,_,parent)=self.adoption_source(source)?;
-  if native{let mut ancestor=parent;let mut steps=0usize;while let Some(handle)=ancestor{steps+=1;if steps>self.doc.nodes.len(){return Err(("NotSupportedError","Native adoption ancestor topology is inconsistent.".into()));}let index=if handle==DOCUMENT{0}else{node_index(handle).ok_or(("NotSupportedError","Native adoption ancestor is unavailable.".into()))?};let name=tag(self.doc,index);if self.forms.controls.contains_key(&index)||matches!(name,"title"|"script"|"style"|"iframe"|"object"|"select"|"option"|"optgroup"|"textarea"|"video"|"audio"|"source"){return Err(("NotSupportedError","Adopting from a native control or resource subtree requires its content hooks.".into()));}ancestor=self.doc.nodes.parent(index).map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});}}
+  if native{let mut ancestor=parent;let mut steps=0usize;while let Some(handle)=ancestor{steps+=1;if steps>self.doc.nodes.len(){return Err(("NotSupportedError","Native adoption ancestor topology is inconsistent.".into()));}let index=if handle==DOCUMENT{0}else{node_index(handle).ok_or(("NotSupportedError","Native adoption ancestor is unavailable.".into()))?};let name=crate::html::resource_name(&self.doc.nodes[index]);if self.forms.controls.contains_key(&index)||matches!(name,"title"|"script"|"style"|"iframe"|"object"|"select"|"option"|"optgroup"|"textarea"|"video"|"audio"|"source"){return Err(("NotSupportedError","Adopting from a native control or resource subtree requires its content hooks.".into()));}ancestor=self.doc.nodes.parent(index).map(|parent|if parent==0{DOCUMENT}else{node_handle(parent)});}}
   self.adoption_tree(source,document).map(|_|())
  }
  pub(in crate::scripting) fn adopt_node(&mut self,document:u32,args:&[Value])->Result<Value,String>{

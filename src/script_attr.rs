@@ -436,7 +436,7 @@ impl Bridge<'_> {
 
     pub(super) fn attr_element_node(&mut self, object: u32) -> Result<usize, String> {
         let node = self.node(object)?;
-        if !matches!(self.doc.nodes[node].namespace, crate::html::Namespace::Html | crate::html::Namespace::Svg | crate::html::Namespace::Other) {
+        if !self.doc.nodes[node].namespace.is_known() {
             return Err("Attr namespace provenance for foreign parser contexts is unavailable.".into());
         }
         Ok(node)
@@ -605,6 +605,12 @@ impl Bridge<'_> {
     pub(super) fn public_dom_attribute(&mut self,node:usize,name:AttributeName,value:Option<DomString>,input:InputPreparation)->Result<(),String>{
         if name.html_is("style") {
             if let Some(value) = &value { validate_style(value, self.state.limits.host.string_bytes)?; }
+        }
+        if self.doc.nodes[node].namespace == crate::html::Namespace::Svg && value.is_some() && self.supports_script_preparation(node)
+            && (name.html_is("href") || name.matches(Some("http://www.w3.org/1999/xlink"), "href")) {
+            self.attribute_dom_named_prepared(node, name, value, input)?;
+            if self.doc.nodes.connected(node) { self.queue_dynamic_script(node)?; }
+            return Ok(());
         }
         if self.doc.nodes[node].namespace != crate::html::Namespace::Html || !name.namespace.is_empty() {
             return self.attribute_dom_named_prepared(node, name, value, input);

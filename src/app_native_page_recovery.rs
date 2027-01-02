@@ -486,9 +486,16 @@ mod tests {
         }).unwrap();
         assert!(session.next_deadline().is_some_and(|deadline| deadline <= Instant::now()));
         session.with_active(window, |app| {
-            app.test_wait_for_native_page();
+            // The head of the answer and its end are separate news.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.test_wait_for_native_page();
+                let title = app.test_page_read(|document, _, _| document.title.clone());
+                if title == "owned" { break; }
+                assert!(title == "Committed" && Instant::now() < deadline, "{title}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
             assert!(!app.native_script_result_ready());
-            assert_eq!(app.test_page_read(|document, _, _| document.title.clone()), "owned");
         }).unwrap();
         server.join().unwrap();
     }
@@ -857,7 +864,10 @@ mod tests {
                 assert_ne!(reader.read_line(&mut line).unwrap(), 0);
                 if line == "\r\n" { break; }
             }
-            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nowned").unwrap();
+            stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\n").unwrap();
+            // The head of an answer is news of its own.
+            std::thread::sleep(Duration::from_millis(50));
+            stream.write_all(b"owned").unwrap();
         });
         (location, server)
     }

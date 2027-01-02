@@ -19,7 +19,7 @@ pub(super) fn content_event<'a>(doc: &Document, node: usize, name: &'a crate::ht
         crate::html::Namespace::Html => tag(doc, node),
         crate::html::Namespace::Svg => "",
         // The elements of formulas have the same handlers.
-        crate::html::Namespace::Other if svg_dom::foreign_data(&doc.nodes[node]) => "",
+        crate::html::Namespace::Other if crate::html::is_mathml(&doc.nodes[node]) => "",
         _ => return None,
     };
     script_element_properties::event_handler_content_attribute(tag, name).then(|| &name.qualified[2..])
