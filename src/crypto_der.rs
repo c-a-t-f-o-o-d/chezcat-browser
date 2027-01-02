@@ -4198,6 +4198,71 @@ pub fn encode_ia5_string(positions: &[u8]) -> Result<Vec<u8>, String> {
     encode(IA5_STRING_TAG, positions)
 }
 
+/// Constraints supplied by an admitted IA5String consuming type. Each byte
+/// remains one fixed-table character; control positions are not interpreted
+/// as transfer instructions while these restrictions are checked.
+pub enum Ia5StringConstraint<'a> {
+    Size { min: usize, max: usize },
+    PermittedAlphabet(&'a [u8]),
+    SingleValue(&'a [u8]),
+}
+
+pub fn validate_ia5_string_constraints(
+    positions: &[u8],
+    constraints: &[Ia5StringConstraint<'_>],
+) -> Result<(), String> {
+    ia5_string_contents(positions)?;
+    if constraints.len() > 128 {
+        return Err("IA5String constraint count limit exceeded.".into());
+    }
+    for constraint in constraints {
+        match constraint {
+            Ia5StringConstraint::Size { min, max } => {
+                if min > max {
+                    return Err("Invalid IA5String SIZE bounds.".into());
+                }
+                if positions.len() < *min || positions.len() > *max {
+                    return Err("IA5String SIZE constraint failed.".into());
+                }
+            }
+            Ia5StringConstraint::PermittedAlphabet(alphabet) => {
+                ia5_string_contents(alphabet)?;
+                let mut allowed = [false; 128];
+                for &position in *alphabet {
+                    allowed[position as usize] = true;
+                }
+                if positions.iter().any(|&position| !allowed[position as usize]) {
+                    return Err("IA5String alphabet constraint failed.".into());
+                }
+            }
+            Ia5StringConstraint::SingleValue(expected) => {
+                ia5_string_contents(expected)?;
+                if positions != *expected {
+                    return Err("IA5String single-value constraint failed.".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn encode_ia5_string_constrained(
+    positions: &[u8],
+    constraints: &[Ia5StringConstraint<'_>],
+) -> Result<Vec<u8>, String> {
+    validate_ia5_string_constraints(positions, constraints)?;
+    encode_ia5_string(positions)
+}
+
+pub fn decode_ia5_string_constrained<'a>(
+    input: &'a [u8],
+    constraints: &[Ia5StringConstraint<'_>],
+) -> Result<&'a [u8], String> {
+    let positions = decode_ia5_string(input)?;
+    validate_ia5_string_constraints(positions, constraints)?;
+    Ok(positions)
+}
+
 const VISIBLE_STRING_TAG: Tag = Tag {
     class: TagClass::Universal, constructed: false, number: 26,
 };
@@ -8150,6 +8215,58 @@ mod tests {
                       &[22, 0, 22, 0][..], &[22, 0x80, 0, 0][..]] {
             assert!(decode_ia5_string(frame).is_err(), "accepted {frame:?}");
         }
+    }
+
+    #[test]
+    fn ia5_string_constraints_keep_exact_fixed_positions_and_character_counts() {
+        let all: Vec<u8> = (0..=127).collect();
+        let constraints = [Ia5StringConstraint::Size { min: 128, max: 128 },
+                           Ia5StringConstraint::PermittedAlphabet(&all)];
+        let frame = encode_ia5_string_constrained(&all, &constraints).unwrap();
+        assert_eq!(&frame[..3], &[0x16, 0x81, 0x80]);
+        assert_eq!(&frame[3..], &all);
+        assert_eq!(decode_ia5_string_constrained(&frame, &constraints).unwrap(), all);
+
+        for value in [&b"\x1b(B"[..], &b"A\0B"[..], &b"\x0eA\x0fB"[..],
+                      &b"\r\n\\n\x7f"[..]] {
+            let constraints = [Ia5StringConstraint::Size { min: value.len(), max: value.len() },
+                               Ia5StringConstraint::PermittedAlphabet(value),
+                               Ia5StringConstraint::SingleValue(value)];
+            let frame = encode_ia5_string_constrained(value, &constraints).unwrap();
+            assert_eq!(&frame[2..], value);
+            assert_eq!(decode_ia5_string_constrained(&frame, &constraints).unwrap(), value);
+        }
+        let empty = [Ia5StringConstraint::Size { min: 0, max: 0 },
+                     Ia5StringConstraint::PermittedAlphabet(b"")];
+        assert_eq!(encode_ia5_string_constrained(b"", &empty).unwrap(), [0x16, 0]);
+        assert_eq!(decode_ia5_string_constrained(&[0x16, 0], &empty).unwrap(), b"");
+    }
+
+    #[test]
+    fn ia5_string_constraints_refuse_excluded_or_invalid_values_without_rewriting() {
+        let escaped = [0x16, 3, 0x1b, b'(', b'B'];
+        for constraint in [Ia5StringConstraint::Size { min: 2, max: 2 },
+                           Ia5StringConstraint::PermittedAlphabet(b"(B"),
+                           Ia5StringConstraint::SingleValue(b"ABC")]
+        {
+            assert!(decode_ia5_string_constrained(&escaped, &[constraint]).is_err());
+        }
+        assert!(encode_ia5_string_constrained(b"\x1b(B",
+            &[Ia5StringConstraint::PermittedAlphabet(b"(B")]).is_err());
+        assert!(encode_ia5_string_constrained(b"ABC",
+            &[Ia5StringConstraint::Size { min: 4, max: 2 }]).is_err());
+        assert!(encode_ia5_string_constrained(b"A",
+            &[Ia5StringConstraint::PermittedAlphabet(&[0xff])]).is_err());
+        assert!(encode_ia5_string_constrained(b"A",
+            &[Ia5StringConstraint::SingleValue(&[0xff])]).is_err());
+        assert!(encode_ia5_string_constrained(&[0x80], &[]).is_err());
+        assert!(decode_ia5_string_constrained(&[0x16, 1, 0x80], &[]).is_err());
+        for frame in [&[0x36, 0][..], &[0x16, 0x81, 1, b'A'][..],
+                      &[0x16, 0x80, 0, 0][..], &[0x16, 2, b'A'][..]] {
+            assert!(decode_ia5_string_constrained(frame, &[]).is_err());
+        }
+        let many: Vec<_> = (0..129).map(|_| Ia5StringConstraint::Size { min: 0, max: 1 }).collect();
+        assert!(validate_ia5_string_constraints(b"A", &many).is_err());
     }
 
     #[test]
