@@ -144,10 +144,10 @@ impl Bridge<'_> {
                 {
                     return Err("Inert replacement fragment ownership is inconsistent.".into());
                 }
-                if !self.inert_document_children_receiver(parent){self.validate_svg_edge(parent, root)?;}
+                self.state.work(1)?;
             }
         } else {
-            if !self.inert_document_children_receiver(parent){self.validate_svg_edge(parent, incoming)?;}
+            self.state.work(1)?;
         }
         self.prepare_document_children_sync(parent,count)?;
         if let Some(old)=old_parent{self.prepare_document_children_sync(old,0)?;}

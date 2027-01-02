@@ -234,7 +234,7 @@ impl Bridge<'_> {
             let doc = self.contains_child_document(owner)?;
             let record = doc.nodes.get(node).ok_or("Unknown child collection node.")?;
             let NodeKind::Element { tag, expanded_name, attrs, .. } = &record.kind else { continue; };
-            let inert = dom_tree::inert_dom_tag(tag, doc.scripting_enabled);
+            let inert = dom_tree::inert_dom_tag(crate::html::resource_name(record), doc.scripting_enabled);
             if !inert {
                 if record.children.len() > count - stack.len() { return Err("Child collection topology exceeds its document.".into()); }
                 stack.extend(record.children.iter().rev().copied());

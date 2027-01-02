@@ -42,7 +42,7 @@ fn group_structure_budget_refusals_are_atomic_with_funded_retry(){
 
 #[test]
 fn group_structure_foreign_groups_stay_out_and_other_content_moves(){
- let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','optgroup');");let tree=format!("{:?}",d.nodes);let native=snapshot(&f);p.begin_job();assert!(p.runtime.execute("s.appendChild(x);",&mut Bridge{doc:&mut d,forms:&mut f,state:&mut p.state}).is_err());assert_eq!(format!("{:?}",d.nodes),tree);assert_eq!(snapshot(&f),native);
+ let(mut d,mut f,mut p)=fixture(SELECT);run(&mut d,&mut f,&mut p,SETUP);run(&mut d,&mut f,&mut p,"var x=document.createElementNS('urn:foreign','optgroup');");let native=snapshot(&f);p.begin_job();run(&mut d,&mut f,&mut p,"var count=options.length;s.appendChild(x);if(x.parentNode!==s||options.length!==count)throw 'foreign element is no part of the list';");assert_eq!(snapshot(&f),native);
  for (markup,operation)in [
   (SELECT.to_string(),"var x=document.createElement('select');x.appendChild(g);if(x.options.length!==2||x.value!=='b'||s.value!=='z'||options.length!==1)throw 'group of another list';"),
   (SELECT.to_string(),"var x=document.createElement('optgroup');c.appendChild(x);s.appendChild(c);if(s.lastChild!==c||options.length!==3||s.value!=='b')throw 'nested group';"),

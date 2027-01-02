@@ -19,8 +19,9 @@ pub(super) fn ordinary_clone_element(name:&str)->bool{
 }
 
 // AREA, BASE, LEGEND, PARAM, TRACK, DATALIST and OPTGROUP have no private control payload.
+// The outer elements of a document and its title have state only in their place.
 // Connection and adoption retain their separate lifecycle admission.
-fn cloneable_html_element(name:&str)->bool{matches!(name,"picture"|"area"|"base"|"legend"|"param"|"track"|"datalist"|"optgroup")||ordinary_clone_element(name)}
+fn cloneable_html_element(name:&str)->bool{matches!(name,"html"|"head"|"body"|"title"|"meta"|"picture"|"area"|"base"|"legend"|"param"|"track"|"datalist"|"optgroup")||ordinary_clone_element(name)}
 
 pub(super) fn copy_text(text:&str)->Result<String,String>{
     let mut copied=String::new();copied.try_reserve_exact(text.len()).map_err(|_|"Cannot reserve copied DOM text.")?;
@@ -55,6 +56,8 @@ struct DetachedCopy {
 }
 
 struct ClonedScript {
+    /// Markup that a script wrote made it, so neither it nor a copy runs.
+    never: bool,
     already_started: bool,
     force_async: bool,
 }
@@ -164,7 +167,7 @@ impl Bridge<'_> {
                 ImportSource::Parsed { node, .. } => {
                     let mut metadata = 0usize;
                     if let NodeKind::Element { tag, href, attrs, .. } = &node.kind {
-                        let foreign=svg_dom::foreign_data(node);
+                        let foreign=svg_dom::movable_foreign(node);
                         if foreign{for attr in attrs{if attr.name.html_is("style"){validate_style(&attr.value,self.state.limits.host.string_bytes)?;}}}
                         // Copy a source only as inert data under its picture.
                         // Connecting a source still requires resource admission.
@@ -173,13 +176,13 @@ impl Bridge<'_> {
                             parent.namespace == crate::html::Namespace::Html
                                 && matches!(&parent.kind, NodeKind::Element { tag, .. } if tag == "picture")
                         });
-                        if !foreign&&crate::html::resource_name(node)!="style"&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
+                        if !foreign&&(node.namespace != crate::html::Namespace::Html || !(cloneable_html_element(tag)||picture_source||passive_noscript||matches!(tag.as_str(),"input"|"textarea"|"select"|"option"|"optgroup"|"button"|"img"|"style"|"template"))) {
                             return Err("Import supports ordinary HTML containers and inert data nodes.".into());
                         }
-                        if tag == "img" && count != 0 {
+                        if !foreign && tag == "img" && count != 0 {
                             return Err("Image import requires a childless image.".into());
                         }
-                        if tag=="style"&&self.template_import_children(handle).unwrap().iter().take(count).any(|&child|!matches!(self.inert_node_type(child),Some(3|4))){return Err("Imported STYLE requires plain direct text children.".into());}
+                        if crate::html::resource_name(node)=="style"&&self.template_import_children(handle).unwrap().iter().take(count).any(|&child|!matches!(self.inert_node_type(child),Some(3|4))){return Err("Imported STYLE requires plain direct text children.".into());}
                         metadata = tag.len().saturating_add(href.as_ref().map_or(0, String::len));
                     }
                     copied_node_bytes(node).saturating_add(metadata)
@@ -289,11 +292,12 @@ impl Bridge<'_> {
             self.validate_svg_node(source)?;
             let image=tag(self.doc,source)=="img";
             let style=tag(self.doc,source)=="style";
-            let script = (self.dom_script(source)
-                && !self.state.dom.fragment_scripts.contains(&source)
-                && self.doc.attr(source, "nonce").is_none()
-                && crate::loader::script_kind(self.doc, source) == crate::loader::ScriptKind::Classic)
+            let never = self.state.dom.fragment_scripts.contains(&source);
+            let script = (self.dom_script(source) && (never
+                || self.doc.attr(source, "nonce").is_none()
+                    && crate::loader::script_kind(self.doc, source) == crate::loader::ScriptKind::Classic))
                 .then(|| ClonedScript {
+                    never,
                     already_started: self.dynamic_script_started(source),
                     force_async: self.doc.attr(source, "async").is_none(),
                 });
@@ -326,17 +330,17 @@ impl Bridge<'_> {
                 }
                 let radio = tag == "input" && self.owned_native_radio(source);
                 let checkbox = tag == "input" && self.owned_native_checkbox(source);
-                let foreign=item.namespace==crate::html::Namespace::Svg||svg_dom::foreign_data(item);
+                let foreign=matches!(item.namespace,crate::html::Namespace::Svg|crate::html::Namespace::Other);
                 // A copy starts like a created element with the same attributes.
                 // Only these have native state that has to come along.
-                let copied = match tag.as_str() {
+                let copied = match crate::html::resource_name(item) {
                     "input" => text_input || radio || checkbox || self.forms.copies_from_attributes(source),
                     "textarea" => textarea,
                     "noscript" => passive_noscript,
                     "script" => script.is_some(),
                     _ => true,
                 };
-                if !foreign && (item.namespace != crate::html::Namespace::Html || !copied) {
+                if !copied || !foreign && item.namespace != crate::html::Namespace::Html {
                     return Err("Cloning this element or its native state is not implemented.".into());
                 }
                 if textarea || text_input || radio || checkbox {
@@ -406,12 +410,12 @@ impl Bridge<'_> {
                     let offset = index.checked_sub(base).filter(|&i| i < staged.len())
                         .ok_or("Cloned native control ancestry escaped its staged tree.")?;
                     let item = &staged[offset].node;
-                    if item.namespace != crate::html::Namespace::Html
-                        && !(item.namespace == crate::html::Namespace::None && matches!(item.kind,NodeKind::DocumentFragment)) {
-                        return Err("Cloned native controls require known HTML ancestry.".into());
+                    if item.namespace == crate::html::Namespace::UnknownForeign {
+                        return Err("Cloned native controls require a known ancestry.".into());
                     }
-                    if let NodeKind::Element {tag,..} = &item.kind {
-                        if index != node && (matches!(tag.as_str(),"head"|"script"|"style"|"template"|"iframe"|"object"|"datalist")
+                    if matches!(item.kind, NodeKind::Element { .. }) {
+                        let tag = crate::html::known_name(item);
+                        if index != node && (matches!(tag,"head"|"script"|"style"|"template"|"iframe"|"object"|"datalist")
                             || tag == "noscript" && self.doc.scripting_enabled) {
                             return Err("Cloned native controls in an inert context are not implemented.".into());
                         }
@@ -488,7 +492,7 @@ impl Bridge<'_> {
             let (growth,bytes)=self.prepare_main_nodes(count,available)?;(Some(growth),bytes)
         };
         self.doc.nonce_unsafe_nodes.try_reserve(nonce_count).map_err(|_| "DOM clone nonce reservation failed.")?;
-        self.reserve_undecided(staged.iter().filter(|copy| matches!(&copy.node.kind, NodeKind::Element { tag, .. } if tag == "img")).count())?;
+        self.reserve_undecided(staged.iter().filter(|copy| crate::html::html_name(&copy.node) == "img").count())?;
         self.state.work(count)?;
         let owned = |copy: &DetachedCopy| copy.node.namespace == crate::html::Namespace::Html && !copy.node.children.is_empty()
             && matches!(&copy.node.kind, NodeKind::Element { tag, .. } if tag == "template");
@@ -513,6 +517,7 @@ impl Bridge<'_> {
             self.image_made(node);
             if copy.unsafe_nonce { self.doc.nonce_unsafe_nodes.insert(node); }
             if let Some(script) = copy.script {
+                if script.never { self.state.dom.fragment_scripts.insert(node); }
                 if script.force_async { self.state.dom.force_async.insert(node); }
                 if script.already_started { self.mark_reserved_dynamic_script_start(node); }
             }
@@ -570,8 +575,8 @@ impl Bridge<'_> {
             self.state.work(1+node.children.len())?;
             if let NodeKind::Element{tag:name,attrs,href,..}=&node.kind{
                 self.state.work(attrs.len())?;
-                let foreign=svg_dom::foreign_data(&node);
-                if !foreign&&crate::html::resource_name(&node)!="style"&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button"))){
+                let foreign=svg_dom::movable_foreign(&node)||crate::html::resource_name(&node)=="style";
+                if !foreign&&(node.namespace!=crate::html::Namespace::Html||!(ordinary_clone_element(name)||matches!(name.as_str(),"input"|"textarea"|"select"|"optgroup"|"option"|"noscript"|"button"))){
                     return Err("Contextual fragment native controls, resources or active elements are not implemented.".into());
                 }
                 if let Some(style)=attrs.iter().find(|a|a.name.html_is("style")){validate_style(style.value.as_str(),self.state.limits.host.string_bytes)?;}

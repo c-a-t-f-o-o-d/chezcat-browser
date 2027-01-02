@@ -2264,7 +2264,7 @@ impl Page {
                 self.state.error("Parser script preparation scan", &error);
                 break;
             }
-            if !doc.nodes.connected(node) || !html_script_element(doc, node) {
+            if !doc.nodes.connected(node) || !script_element(doc, node) {
                 continue;
             }
             if doc.nodes.cut_script() == Some(node) {
@@ -2874,7 +2874,9 @@ impl Page {
         let mut sequence = Vec::new();
         sequence.try_reserve_exact(count).map_err(|_| "Could not reserve the classic startup sequence.")?;
         let deferred = |node| {
-            html_script_element(doc, node)
+            script_element(doc, node)
+                // Only HTML has scripts that wait for the end of the markup.
+                && doc.nodes[node].namespace == crate::html::Namespace::Html
                 && doc.attr(node, "src").is_some()
                 && (doc.attr(node, "defer").is_some()
                     || crate::loader::script_kind(doc, node) == crate::loader::ScriptKind::Module)
@@ -4332,10 +4334,10 @@ impl Bridge<'_> {
         text_container(tag(self.doc,node)) || self.doc.is_template(node)
             || self.doc.nodes.get(node).is_some_and(|item| item.namespace==crate::html::Namespace::Html
                 && matches!(item.kind,NodeKind::Element{..}) && (matches!(tag(self.doc,node),"output"|"optgroup"|"option") || script_clone_node::ordinary_clone_element(tag(self.doc,node))))
-            // MathML and undrawn SVG text is ordinary DOM data without native state.
+            // Text of other namespaces and undrawn SVG text is ordinary DOM data without native state.
             || self.doc.nodes.get(node).is_some_and(|item| matches!(&item.kind,NodeKind::Element{tag,..}
-                if !matches!(tag.as_str(),"script"|"style") && (item.namespace==crate::html::Namespace::Other
-                    || item.namespace==crate::html::Namespace::Svg && !crate::html::svg_dom_name(tag))))
+                if item.namespace==crate::html::Namespace::Other
+                    || item.namespace==crate::html::Namespace::Svg && !matches!(tag.as_str(),"script"|"style") && !crate::html::svg_dom_name(tag)))
     }
 
     fn set_text_content(&mut self, node: usize, text: DomString) -> Result<(), String> {
@@ -4363,8 +4365,8 @@ impl Bridge<'_> {
             self.state.work(1)?;
             let passive_noscript = self.movable_noscript_host(child)?;
             if !self.doc.nodes[child].children.is_empty() { self.own_template_children(child)?; }
-            if let NodeKind::Element { tag, .. } = &self.doc.nodes[child].kind {
-                if !self.text_content_container(child) && !passive_noscript || matches!(tag.as_str(),"button") { plain = false; break; }
+            if matches!(self.doc.nodes[child].kind, NodeKind::Element { .. }) {
+                if !self.text_content_container(child) && !passive_noscript || tag(self.doc, child) == "button" { plain = false; break; }
             }
             let other=script_text_replacement::bytes(&[&stack],text.capacity())?;
             script_text_replacement::push(self.state,&mut descendants,child,other)?;
@@ -4460,7 +4462,7 @@ impl Bridge<'_> {
     fn element_result_handler_target(&self, handle: u32) -> bool {
         node_index(handle).is_some_and(|node| {
             tag(self.doc, node) == "img"
-                || html_script_element(self.doc, node)
+                || script_element(self.doc, node)
                 || self.dom_stylesheet(node)
                 || self.style_block(node)
         })
@@ -5508,7 +5510,8 @@ impl Host for Bridge<'_> {
             || self.canvas_context_receiver(object) || self.class_list_receiver(object)
             || self.video_interface_receiver(object) || self.audio_interface_receiver(object) || self.fragment_receiver(object)
             || self.node_list_receiver(object) || self.collection_receiver(object) || self.named_map_receiver(object) || self.concrete_html_interface(object).is_some()
-            || self.style_interface_receiver(object, true) || self.mathml_element(object)
+            || self.style_interface_receiver(object, true)
+            || node_index(object).is_some_and(|node| self.dom_accessible(node) && self.doc.nodes[node].namespace == crate::html::Namespace::Other)
             || self.slottable(object) == Some(Slottable::Text)
             || self.comment_receiver(object)
             || self.processing_instruction_receiver(object) || self.doctype_receiver(object)
@@ -6750,6 +6753,7 @@ impl Host for Bridge<'_> {
     }
     fn argument_conversions(&self, object: u32, method: &str, args: &[Value]) -> &'static [(usize, bool)] {
         if let Some(described) = script_interface_tables::operation(method) { return described.conversions(args.len()); }
+        if matches!(object, PLUGINS | MIME_TYPES) && method == "item" { return &[(0, false)]; }
         if object == LOCATION_ANCESTOR_ORIGINS || self.frame_ancestor_origin(object).is_some() {
             return match method { "item" => &[(0, false)], "contains" => &[(0, true)], _ => &[] };
         }
@@ -7305,6 +7309,8 @@ impl Host for Bridge<'_> {
         if self.font_color_member(object,property){return true;}
         if property=="style"&&self.html_element_receiver(object){return true;}
         if self.textarea_value_member(object,property) {return true;}
+        // https://dom.spec.whatwg.org/#interface-characterdata
+        if property == "data" && self.character_data_receiver(object) { return true; }
         property == "innerHTML" && self.markup_receiver(object)
             || property == "value" && self.input_accessor_member(object, property)
             || (STYLE_BASE..DATASET_BASE).contains(&object) && (property == "cssText" || supported_css_name(property).is_some())
@@ -7318,6 +7324,7 @@ impl Host for Bridge<'_> {
         if let Some(described) = script_interface_tables::operation(method) { return described.needed(); }
         if object == SUBTLE_CRYPTO { return match method { "digest" => 2, "importKey" => 5, "generateKey" => 3, "exportKey" => 2, "sign" => 3, "verify" => 4, "deriveBits" => 3, "deriveKey" => 5, "encrypt" | "decrypt" => 3, "wrapKey" => 4, "unwrapKey" => 7, _ => 0 }; }
         if object == CRYPTO && method == "getRandomValues" { return 1; }
+        if matches!(object, PLUGINS | MIME_TYPES) { return usize::from(matches!(method, "item" | "namedItem")); }
         if matches!(method, MEDIA_QUERY_ADD_LISTENER | MEDIA_QUERY_REMOVE_LISTENER) { return 1; }
         if node_walk_getter(method) { return 0; }
         if object == PERFORMANCE && matches!(method, "mark" | "getEntriesByType") { return 1; }
@@ -8351,7 +8358,7 @@ impl Host for Bridge<'_> {
                 return self.inert_implementation(receiver);
             }
         }
-        if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || method=="createDocumentFragment" && receiver==DOCUMENT; }
+        if self.inert_factory(object, method).is_some() { return self.inert_document(receiver) || receiver==DOCUMENT; }
         if script_content_editable::accessor(method) && self.event_target_interface(object) {return self.content_editable_receiver(receiver);}
         if matches!(method, ELEMENT_INNER_HTML_GET | ELEMENT_INNER_HTML_SET) {
             return self.event_target_interface(object) && self.markup_receiver(receiver);
@@ -8611,7 +8618,10 @@ impl Host for Bridge<'_> {
         if method=="dispatchEvent" {
             return (self.event_target_interface(object)||self.dispatch_receiver(object))&&self.dispatch_receiver(receiver);
         }
-        if object==DOCUMENT && matches!(method,"createAttribute"|"createAttributeNS"|"createElementNS") {return receiver==DOCUMENT;}
+        // An operation takes every object of its interface, whichever one it was
+        // read from. https://webidl.spec.whatwg.org/#dfn-create-operation-function
+        let document=|handle:u32|handle==DOCUMENT||self.inert_document(handle);
+        if document(object)&&document(receiver){return object==receiver||matches!(method,"querySelector"|"querySelectorAll"|"createAttribute"|"createAttributeNS")||self.method(receiver,method).is_some();}
         if object == HISTORY { return receiver == HISTORY && script_history::history_method_length(method).is_some(); }
         if matches!(method, "scrollIntoView" | "scrollTo" | "scrollBy") { return self.class_list_element_receiver(object) && self.class_list_element_receiver(receiver); }
         if script_named_map::element(object).is_some() { return self.named_map_receiver(object) && self.named_map_receiver(receiver); }
@@ -10296,7 +10306,7 @@ impl Host for Bridge<'_> {
             "then" | "" => Ok(Value::Undefined),
             _ => {
                 let property = prefix(property, 160);
-                let name = prefix(tag(self.doc, node), 80);
+                let name = prefix(local_name(self.doc, node), 80);
                 let namespace = self.doc.nodes[node].namespace.element_uri().unwrap_or("unknown");
                 Err(format!("Element property {property:?} is not supported. Receiver tag={name}, namespace={namespace}, owner=main document."))
             }
@@ -10666,7 +10676,7 @@ impl Host for Bridge<'_> {
             };
         }
         if property == "classList" {
-            if !matches!(self.doc.nodes[node].namespace,crate::html::Namespace::Html|crate::html::Namespace::Svg) { return Err("Class token list requires known namespace provenance.".into()); }
+            if !self.doc.nodes[node].namespace.is_known() { return Err("Class token list requires known namespace provenance.".into()); }
             if self.html_class_element(node){return self.html_class_set(node,&value);}
             let value = self.text(&value)?;
             return self.attribute(node,"class",Some(value));
@@ -11705,24 +11715,26 @@ fn node_index(handle: u32) -> Option<usize> {
         .contains(&handle)
         .then(|| (handle - NODE_BASE) as usize)
 }
-fn tag(doc: &Document, node: usize) -> &str {
+/// The name that decides what the element does. See `html::known_name`.
+fn tag(doc: &Document, node: usize) -> &str { doc.nodes.get(node).map_or("", crate::html::known_name) }
+
+/// The local name of an element of any namespace.
+fn local_name(doc: &Document, node: usize) -> &str {
     match doc.nodes.get(node).map(|n| &n.kind) {
         Some(NodeKind::Element { tag, .. }) => tag,
         _ => "",
     }
 }
 
-fn html_script_element(doc: &Document, node: usize) -> bool {
-    doc.nodes.get(node).is_some_and(|entry| {
-        entry.namespace == crate::html::Namespace::Html
-            && matches!(&entry.kind, NodeKind::Element { tag, .. } if tag == "script")
-    })
+/// A script of HTML or of a drawing.
+fn script_element(doc: &Document, node: usize) -> bool {
+    doc.nodes.get(node).is_some_and(|entry| crate::html::resource_name(entry) == "script")
 }
 
 fn parser_script_can_retry(doc: &Document, node: usize) -> bool {
     use crate::loader::{self, ScriptKind};
     match loader::script_kind(doc, node) {
-        ScriptKind::Classic => doc.attr(node, "src").is_none() && !loader::has_script_text(doc, node),
+        ScriptKind::Classic => loader::script_address(doc, node).is_none() && !loader::has_script_text(doc, node),
         ScriptKind::Inert => !doc.attr(node, "type").is_some_and(|kind|
             kind.eq_ignore_ascii_case("importmap") || kind.eq_ignore_ascii_case("speculationrules")),
         ScriptKind::Module => false,
@@ -11928,6 +11940,8 @@ fn validate_css_value(name: &str, value: &str, string_limit: usize) -> Result<()
     }
     // The check of a paint knows the addresses that it can have.
     if matches!(name, "fill" | "stroke") && value.len() <= string_limit && style_values::paint(value.trim()) { return Ok(()); }
+    // So do the checks of generated content and of the pictures of markers.
+    if matches!(name, "content" | "list-style-image") && value.len() <= string_limit && crate::css::syntax::whole(value) { return Ok(()); }
     if name == "background-image" {
         // Reuse the genuine single-image parser. Shared declaration boundaries
         // preserve semicolons and bangs inside URL payloads.
@@ -12507,7 +12521,7 @@ if(document.title!=='null'||p.title!=='null'||p.textContent!==''||field.value!==
 p.textContent=undefined; field.value=undefined; choice.selectedIndex=null;
 var text=document.createTextNode('old'); text.nodeValue=null;
 if(text.data!==''||p.textContent!==''||field.value!=='undefined'||choice.value!=='a')throw Error('existing defaults');
-text.data=null; if(text.data!=='null')throw Error('data null');
+text.data=null; if(text.data!=='')throw Error('data null');
 text.textContent=undefined; if(text.data!=='')throw Error('nullable textContent');
 text.data=undefined; if(text.data!=='undefined')throw Error('non-nullable CharacterData');
 p.addEventListener('click',function(){},symbol);
