@@ -80,3 +80,6 @@ var ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),rect
     app.pointer_up(220, y);
     assert_eq!(app.location.fragment.as_deref(), Some("destination"));
 }
+
+#[path = "app_path_data_tests.rs"]
+mod path_data;

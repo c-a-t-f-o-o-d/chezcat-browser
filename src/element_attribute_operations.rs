@@ -5,6 +5,8 @@ use super::{Fault, Host, PropertyKey, Runtime, Value};
 mod svg_text;
 #[path = "svg_geometry_operations.rs"]
 mod svg_geometry;
+#[path = "svg_path_data_operations.rs"]
+mod svg_path_data;
 pub(crate) use svg_geometry::BOX_OPTIONS;
 #[path = "client_rect_operations.rs"]
 mod client_rects;
