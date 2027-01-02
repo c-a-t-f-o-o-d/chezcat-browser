@@ -3743,13 +3743,14 @@ const VIDEOTEX_STRING_TAG: Tag = Tag {
 
 /// A character in the initial VideotexString state. An ISO-IR 102 nonspacing
 /// underline includes its immediately associated G0 graphic or SPACE.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VideotexInitialCharacter {
     Space,
     Delete,
     Ir102(u8),
     Ir73(u8),
     Ir102NonSpacingUnderline(u8),
+    Ir102NonSpacingUnderlineWithIr73 { controls: Vec<u8>, target: u8 },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -3770,31 +3771,44 @@ fn videotex_initial_ir73_direct_control(byte: u8) -> bool {
     (0x80..=0x9f).contains(&byte) && byte != 0x9b
 }
 
-/// Encode source-established initial G0 graphics, immediate underlining and
-/// direct C1 controls. Intervening controls, CSI and further registrations
-/// need their own semantics.
+/// Encode source-established initial G0 graphics, underlining and direct C1
+/// controls. CSI, C0 and further registrations need their own semantics.
 pub fn encode_videotex_initial_candidate(value: &VideotexInitialCandidate) -> Result<Vec<u8>, String> {
-    let extra = value.characters.iter().filter(|character|
-        matches!(character, VideotexInitialCharacter::Ir102NonSpacingUnderline(_))).count();
-    let needed = value.characters.len().checked_add(extra)
-        .filter(|length| *length <= MAX_VALUE_BYTES)
+    let needed = value.characters.iter().try_fold(0usize, |length, character| {
+        let width = match character {
+            VideotexInitialCharacter::Ir102NonSpacingUnderline(_) => 2,
+            VideotexInitialCharacter::Ir102NonSpacingUnderlineWithIr73 { controls, .. } =>
+                controls.len().checked_add(2)?,
+            _ => 1,
+        };
+        length.checked_add(width)
+    }).filter(|length| *length <= MAX_VALUE_BYTES)
         .ok_or_else(|| "VideotexString value limit exceeded.".to_owned())?;
     let mut contents = Vec::new();
     contents.try_reserve_exact(needed)
         .map_err(|_| "VideotexString allocation failed.".to_owned())?;
     for character in &value.characters {
-        match *character {
+        match character {
             VideotexInitialCharacter::Space => contents.push(b' '),
             VideotexInitialCharacter::Delete => contents.push(0x7f),
-            VideotexInitialCharacter::Ir102(byte) if videotex_initial_ir102_graphic(byte) => contents.push(byte),
+            VideotexInitialCharacter::Ir102(byte) if videotex_initial_ir102_graphic(*byte) => contents.push(*byte),
             VideotexInitialCharacter::Ir102(_) => return Err("Unassigned or conditional ISO-IR 102 graphic.".into()),
-            VideotexInitialCharacter::Ir73(byte) if videotex_initial_ir73_direct_control(byte) => contents.push(byte),
+            VideotexInitialCharacter::Ir73(byte) if videotex_initial_ir73_direct_control(*byte) => contents.push(*byte),
             VideotexInitialCharacter::Ir73(_) => return Err("Invalid or incomplete ISO-IR 73 control.".into()),
             VideotexInitialCharacter::Ir102NonSpacingUnderline(target)
-                if target == b' ' || videotex_initial_ir102_graphic(target) =>
-                    contents.extend_from_slice(&[0x5f, target]),
+                if *target == b' ' || videotex_initial_ir102_graphic(*target) =>
+                    contents.extend_from_slice(&[0x5f, *target]),
             VideotexInitialCharacter::Ir102NonSpacingUnderline(_) =>
                 return Err("ISO-IR 102 underline needs an admitted immediate graphic or SPACE.".into()),
+            VideotexInitialCharacter::Ir102NonSpacingUnderlineWithIr73 { controls, target } => {
+                if controls.is_empty() || !controls.iter().copied().all(videotex_initial_ir73_direct_control) ||
+                    (*target != b' ' && !videotex_initial_ir102_graphic(*target)) {
+                    return Err("ISO-IR 102 underline needs direct C1 controls and an admitted graphic or SPACE.".into());
+                }
+                contents.push(0x5f);
+                contents.extend_from_slice(controls);
+                contents.push(*target);
+            }
         }
     }
     encode(VIDEOTEX_STRING_TAG, &contents)
@@ -3811,13 +3825,29 @@ pub fn videotex_initial_candidate_value(tlv: Tlv<'_>) -> Result<VideotexInitialC
     while offset < tlv.value.len() {
         let byte = tlv.value[offset];
         if byte == 0x5f {
-            let target = *tlv.value.get(offset + 1)
+            let mut target_offset = offset + 1;
+            while tlv.value.get(target_offset).copied()
+                .is_some_and(videotex_initial_ir73_direct_control) {
+                target_offset += 1;
+            }
+            let target = *tlv.value.get(target_offset)
                 .ok_or_else(|| "Orphan ISO-IR 102 nonspacing underline.".to_owned())?;
             if target != b' ' && !videotex_initial_ir102_graphic(target) {
                 return Err("Unsupported ISO-IR 102 underline association.".into());
             }
-            characters.push(VideotexInitialCharacter::Ir102NonSpacingUnderline(target));
-            offset += 2;
+            if target_offset == offset + 1 {
+                characters.push(VideotexInitialCharacter::Ir102NonSpacingUnderline(target));
+            } else {
+                let controls_bytes = &tlv.value[offset + 1..target_offset];
+                let mut controls = Vec::new();
+                controls.try_reserve_exact(controls_bytes.len())
+                    .map_err(|_| "VideotexString allocation failed.".to_owned())?;
+                controls.extend_from_slice(controls_bytes);
+                characters.push(VideotexInitialCharacter::Ir102NonSpacingUnderlineWithIr73 {
+                    controls, target,
+                });
+            }
+            offset = target_offset + 1;
             continue;
         }
         characters.push(match byte {
@@ -5751,13 +5781,62 @@ mod tests {
             assert!(decode_videotex_initial_candidate(&[0x15, 2, 0x5f, target]).is_err());
         }
         for frame in [&[0x15, 1, 0x5f][..], &[0x15, 3, 0x5f, 0x5f, b'A'][..],
-                      &[0x15, 3, 0x5f, 0x80, b'A'][..], &[0x15, 2, 0x5f][..]] {
+                      &[0x15, 2, 0x5f][..]] {
             assert!(decode_videotex_initial_candidate(frame).is_err());
         }
         assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate {
             characters: vec![VideotexInitialCharacter::Ir102NonSpacingUnderline(b'A');
                              MAX_VALUE_BYTES / 2 + 1]
         }).is_err());
+    }
+
+    #[test]
+    fn videotex_initial_underline_retains_each_intervening_ir73_control() {
+        for control in 0x80..=0x9f {
+            if control == 0x9b { continue; }
+            for target in [b' ', b'A'] {
+                let value = VideotexInitialCandidate { characters: vec![
+                    VideotexInitialCharacter::Ir102NonSpacingUnderlineWithIr73 {
+                        controls: vec![control], target,
+                    },
+                ] };
+                let frame = [0x15, 3, 0x5f, control, target];
+                assert_eq!(encode_videotex_initial_candidate(&value).unwrap(), frame);
+                assert_eq!(decode_videotex_initial_candidate(&frame).unwrap(), value);
+            }
+        }
+        let value = VideotexInitialCandidate { characters: vec![
+            VideotexInitialCharacter::Ir102NonSpacingUnderlineWithIr73 {
+                controls: vec![0x80, 0x9a, 0x9f], target: b'Z',
+            },
+        ] };
+        let frame = [0x15, 5, 0x5f, 0x80, 0x9a, 0x9f, b'Z'];
+        assert_eq!(encode_videotex_initial_candidate(&value).unwrap(), frame);
+        assert_eq!(decode_videotex_initial_candidate(&frame).unwrap(), value);
+    }
+
+    #[test]
+    fn videotex_initial_underline_refuses_incomplete_or_unsupported_control_chain() {
+        for controls in [vec![], vec![0x9b], vec![0x80, 0x9b], vec![0x80, 0x1b],
+                         vec![0x80, 0x7f], vec![0x80, 0xa0]] {
+            let value = VideotexInitialCandidate { characters: vec![
+                VideotexInitialCharacter::Ir102NonSpacingUnderlineWithIr73 {
+                    controls, target: b'A',
+                },
+            ] };
+            assert!(encode_videotex_initial_candidate(&value).is_err());
+        }
+        for frame in [&[0x15, 2, 0x5f, 0x80][..], &[0x15, 3, 0x5f, 0x9b, b'A'][..],
+                      &[0x15, 4, 0x5f, 0x80, 0x9b, b'A'][..],
+                      &[0x15, 4, 0x5f, 0x80, 0x7f, b'A'][..],
+                      &[0x15, 4, 0x5f, 0x80, 0x5c, b'A'][..]] {
+            assert!(decode_videotex_initial_candidate(frame).is_err(), "{frame:?}");
+        }
+        assert!(encode_videotex_initial_candidate(&VideotexInitialCandidate { characters: vec![
+            VideotexInitialCharacter::Ir102NonSpacingUnderlineWithIr73 {
+                controls: vec![0x80; MAX_VALUE_BYTES - 1], target: b'A',
+            },
+        ] }).is_err());
     }
 
     #[test]
