@@ -104,14 +104,18 @@ fn receive_response(
             download: true,
             events,
             skipped: 0,
-            notice: "Download received.".into(),
+            notice: String::new(),
         }));
     }
     if matches!(response.status, 204 | 205) {
-        return Err(format!(
-            "HTTP {} supplied no new document; the current page is retained.",
-            response.status
-        ));
+        // The server did what was asked and has nothing to show for it.
+        // https://www.rfc-editor.org/rfc/rfc9110#section-15.3.5
+        return Ok(Received::Download(LoadEnd {
+            download: true,
+            events: response.events,
+            skipped: 0,
+            notice: format!("HTTP {} supplied no new document; the current page is retained.", response.status),
+        }));
     }
     if response.status == 304 {
         return Err("HTTP 304 requires a cached response, and this build has no HTTP cache; the current page is retained.".to_owned());
@@ -256,7 +260,7 @@ fn file_kind(path: &std::path::Path) -> (DocumentKind, &'static str) {
         "mkv" => (DocumentKind::AudioAndVideo, "video/x-matroska"),
         "txt" => (DocumentKind::Text, "text/plain"),
         "xhtml" | "xht" => (DocumentKind::Xml, "application/xhtml+xml"),
-        "svg" => (DocumentKind::Xml, "image/svg+xml"),
+        "svg" | "svgz" => (DocumentKind::Xml, "image/svg+xml"),
         "xml" => (DocumentKind::Xml, "text/xml"),
         _ => image_file_type(path).map_or((DocumentKind::Html, "text/html"), |mime| (DocumentKind::Image, mime)),
     }

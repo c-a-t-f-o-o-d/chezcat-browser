@@ -1508,6 +1508,12 @@ impl App {
                 match completion.result {
                     Ok(end) if end.download => {
                         self.address.set(&self.location.display());
+                        // A download has told its own news.
+                        if !end.notice.is_empty() {
+                            self.events.extend(end.events);
+                            self.status = end.notice;
+                            self.failed = false;
+                        }
                     }
                     Ok(end) if pending.committed => {
                         self.events.extend(end.events);
@@ -6586,6 +6592,8 @@ mod tests {
                                     "/assets/pixel.ppm" => { mime = "image/x-portable-pixmap"; "P3\n1 1\n255\n255 0 0\n".to_owned() }
                                     "/slow" | "/slow2" => { std::thread::sleep(std::time::Duration::from_millis(600)); "<title>Stale slow page</title><p>Slow</p>".to_owned() }
                                     "/empty" => { status = 204; String::new() }
+                                    "/reset" => { status = 205; String::new() }
+                                    "/unknown-type" => { mime = "application/x-unknown"; "data".to_owned() }
                                     "/initial-viewport" => concat!(
                                         "<!doctype html><style>body{margin:0}#probe{display:block;width:40px;height:20px;background:#228844}",
                                         "@media (min-width:700px){#probe{width:120px}}</style><a id=probe href=/next>Go</a>",
@@ -6601,7 +6609,9 @@ mod tests {
                                     path if path == "/form" || path.starts_with("/form?") => "<title>Live form</title><form action='/form' method=get><label for=q>Query</label><input id=q name=q value=hello required><input type=hidden name=source value=fixture><label><input type=checkbox name=details value=yes checked>Details</label><button name=go value=send>Submit</button><button type=reset>Reset</button></form>".to_owned(),
                                     _ => "<title>Next page</title><p>Fast</p>".to_owned(),
                                 };
-                                let response = format!("HTTP/1.1 {status} Test\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}", body.len());
+                                // An answer without content says nothing of its length.
+                                let length = if status == 204 { String::new() } else { format!("Content-Length: {}\r\n", body.len()) };
+                                let response = format!("HTTP/1.1 {status} Test\r\nContent-Type: {mime}\r\n{length}{extra}Connection: close\r\n\r\n{body}");
                                 let _ = stream.write_all(response.as_bytes());
                             }));
                         }
@@ -7180,7 +7190,17 @@ mod tests {
         let access = app.resource_network.document_access(false).unwrap().unwrap();
         assert_eq!(access.generation, app.local_network_access.generation().unwrap(),
             "stopped provisional navigation must restore the retained page's network authority");
+        // No content is no failure, and a type that cannot be shown is one.
+        // The document keeps its address after both.
         app.open_address(&format!("{}/empty", site.url));
+        app.wait_for_load();
+        assert!(!app.failed, "{}", app.status);
+        let access = app.resource_network.document_access(false).unwrap().unwrap();
+        assert_eq!(access.generation, app.local_network_access.generation().unwrap(),
+            "a navigation without a document must restore the retained page's network authority");
+        app.activate_control(read);
+        assert_eq!(app.document.title, next);
+        app.open_address(&format!("{}/unknown-type", site.url));
         app.wait_for_load();
         assert!(app.failed);
         let access = app.resource_network.document_access(false).unwrap().unwrap();
@@ -7225,11 +7245,14 @@ mod tests {
         let site = LiveSite::new();
         let mut app = App::new();
         let title = app.document.title.clone();
-        app.open_address(&format!("{}/empty", site.url));
-        app.wait_for_load();
-        assert!(app.failed);
-        assert!(app.status.contains("204"));
-        assert_eq!(app.document.title, title);
+        for (path, status) in [("empty", "204"), ("reset", "205")] {
+            app.open_address(&format!("{}/{path}", site.url));
+            app.wait_for_load();
+            assert!(!app.failed && app.last_failed_navigation.is_none(), "{}", app.status);
+            assert!(app.status.contains(status), "{}", app.status);
+            assert_eq!(app.document.title, title);
+            assert_eq!(app.address.text(), app.location.display());
+        }
     }
 
     #[test]
